@@ -16,8 +16,12 @@ events. The synchronous builder remains available to offline
 tools. Ranking uses the event salience described in `NEWS_QUALITY.md`: what happened,
 to whom, how large it is, whether it already happened, and how many independent
 publishers confirm it. Regional interest and long-term source-quality weight are
-small adjustments. When model review is enabled, up to 40 leading events are
+small adjustments. When model review is enabled, the leading events are
 reviewed first and the opinion counts for half of the value.
+
+A digest has up to three sections: news, technology (reserved places, see
+`NEWS_QUALITY.md`) and social topics (`SOCIAL_TOPICS.md`). The social section is
+stored with the digest version, so later changes to a topic do not rewrite it.
 
 Stable event identities are unique within a digest. If conservative batch
 clusters resolve to the same historical identity, their evidence is recombined

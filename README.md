@@ -10,6 +10,12 @@ words, grouped with other publishers' coverage of the same event, and only event
 that matter, really happened and have not been reported to the reader before may
 interrupt. See [docs/NEWS_QUALITY.md](docs/NEWS_QUALITY.md).
 
+Topics that matter less by their consequences than by what they stand for are
+collected from public hot lists at home and abroad and shown separately
+([docs/SOCIAL_TOPICS.md](docs/SOCIAL_TOPICS.md)). Models help with judgement,
+grouping and selection, chosen on a console page from what the gateway offers;
+nothing stops when none answers ([docs/AI_MODELS.md](docs/AI_MODELS.md)).
+
 Observations carry explicit importance, urgency, relevance, confidence,
 region, topic, source tier, information type, handling route, and processing
 state. Deterministic triage remains authoritative; optional local and remote
