@@ -23,7 +23,7 @@ Matching and scoring belong to the event domain, not the React client or HTTP ad
 Schema 30 introduces the attention boundary: `attention.py` is a pure policy over
 event evidence, `attention_engine.py` applies it, and `SQLiteAttention` stores the
 outcome together with its outbox row. Collectors and rules no longer decide
-interruptions for ordinary news; three broad headline rules only leave a hint. The
+interruptions for ordinary news; four headline rules only leave a hint. The
 optional model reviewer is an advisory port with its own call log and daily cap.
 See `NEWS_QUALITY.md`.
 

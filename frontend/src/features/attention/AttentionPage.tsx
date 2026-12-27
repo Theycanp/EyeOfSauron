@@ -97,6 +97,7 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
       <section className="panel"><div className="panel-header"><div><h2>推送策略</h2><p>分数范围 0–100。保存后几秒内生效，不需要重启。</p></div></div>
         <div className="attention-settings">
           <label className="attention-switch"><input type="checkbox" checked={draft.enabled} disabled={disabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>启用事件推送</span></label>
+          {!draft.enabled && <p className="attention-note">停用后会退回旧的标题规则推送，误报会明显增多。</p>}
           <div className="attention-grid">{numberFields.map(([name, label, hint, min, max]) => <label key={name}><span>{label}</span>
             <input type="number" min={min} max={max} step="1" aria-label={label} value={draft[name]} disabled={disabled} onChange={(event) => setDraft({ ...draft, [name]: Number(event.target.value) })} /><small>{hint}</small></label>)}</div>
         </div></section>

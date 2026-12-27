@@ -33,7 +33,8 @@ class AttentionSettings:
     story_cooldown_hours: int = 20
     # Broad headline rules only hint; they no longer notify by themselves.
     # Rules not listed here are explicit subscriptions and still notify directly.
-    gated_rules: tuple[str, ...] = ("bloomberg_breaking", "global_breaking", "official_news_critical")
+    gated_rules: tuple[str, ...] = (
+        "bloomberg_breaking", "global_breaking", "official_news_critical", "fed_policy_release")
     ai_push_enabled: bool = False
     ai_digest_enabled: bool = False
     ai_daily_calls: int = 24

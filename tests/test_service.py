@@ -639,6 +639,15 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(stored["salience"])
         self.assertIn("reasons", json.loads(stored["assessment_json"]))
 
+    async def test_learned_prior_ignores_events_grouped_by_older_versions(self) -> None:
+        service = self._service(_Collector(FeedFetchResult((), None, None)), _Notifier())
+        now = int(time.time())
+        service.prepare_news_quality(now)
+        bundled = self.database.coverage_model
+        self.assertIsNotNone(bundled)
+        self.assertFalse(await service.train_coverage_once(now + 86400))
+        self.assertIs(bundled, self.database.coverage_model)
+
     async def test_upgrade_regroups_quietly_then_starts_watching(self) -> None:
         recent = int(time.time()) - 900
         titles = ("Bank of Japan raises rates to 31-year high", "Belgian Prime Minister Resigns as Budget Woes Topple Government")

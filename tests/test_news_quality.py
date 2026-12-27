@@ -7,7 +7,7 @@ import math
 import unittest
 
 from argus.analysis import analyze_observation, merge_advisory_analysis
-from argus.coverage_model import CoverageExample, CoverageModel, train_coverage_model
+from argus.coverage_model import CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from argus.event_similarity import CorpusWeights, EventGrouper, GroupingPolicy, group_reports, report_similarity, vectorize
 from argus.news_assessment import (
     ReportSignal, assess_news, event_salience, extract_casualties, importance_from_salience, largest_amount_usd_billions,
@@ -181,6 +181,11 @@ class CoverageModelTests(unittest.TestCase):
                         json.dumps({"kind": "coverage-lr-1", "bias": 0, "mean": 0, "spread": 1, "weights": {"a": "b"}})):
             with self.assertRaises(ValueError):
                 CoverageModel.from_json(payload)
+
+    def test_bundled_prior_is_loadable_and_holds_no_text(self) -> None:
+        model = bundled_coverage_model()
+        self.assertGreater(model.examples, 8000)
+        self.assertTrue(all(" " not in token and len(token) <= 40 for token in model.weights))
 
     def test_influence_is_bounded(self) -> None:
         model = CoverageModel(0.0, {"boom": 1000.0}, 0.0, 1.0)

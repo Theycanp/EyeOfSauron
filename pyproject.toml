@@ -32,7 +32,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-argus = ["admin_web/**/*", "news_background.json"]
+argus = ["admin_web/**/*", "news_background.json", "news_prior.json"]
 
 [project.scripts]
 argus = "argus.cli:main"

@@ -13,7 +13,8 @@ Semantic Versioning and the Keep a Changelog structure.
   whether it already happened) and store a 0-100 salience with readable reasons.
 - Decide pushes per event through an attention engine with independent-publisher
   confirmation, story cooldown, freshness and a daily limit. Three broad headline
-  rules become hints; explicit subscriptions still notify directly.
+  rules and the content-free Fed release rule become hints; explicit subscriptions
+  still notify directly.
 - Learn a vocabulary prior daily from local cross-publisher coverage, without any
   external service.
 - Optional model review of candidate events with Chinese headlines and reasons,

@@ -19,7 +19,7 @@ from .adapters import build_collector
 from .analysis import NEWS_SOURCE_KINDS, analyze_observation
 from .analysis_orchestrator import AnalysisOrchestrator
 from .attention_engine import AttentionEngine
-from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, train_coverage_model
+from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from .content import ContentFetchError, PublicDocumentFetcher
 from .digest import DigestScheduler
 from .event_judge import EventJudge
@@ -41,6 +41,9 @@ from .weather import (
 LOGGER = logging.getLogger("argus")
 EVENT_POOL_VERSION = "2"
 EVENT_POOL_REBUILD_SECONDS = 48 * 3600
+# The bundled prior saw three months of news; only a comparable local sample
+# may replace it.
+MINIMUM_LOCAL_EXAMPLES = 8000
 
 
 def _sd_notify(message: str) -> None:
@@ -875,6 +878,7 @@ class ArgusService:
         """Load the learned prior and let the attention engine take over broad rules."""
         store = self.database.attention
         saved = store.get_news_model(MODEL_KIND)
+        self.database.coverage_model = bundled_coverage_model()
         if saved is not None:
             try:
                 self.database.coverage_model = CoverageModel.from_json(saved[0])
@@ -914,7 +918,12 @@ class ArgusService:
         saved = store.get_news_model(MODEL_KIND)
         if saved is not None and now - saved[1] < 86400:
             return False
-        rows = store.list_coverage_examples(now - 60 * 86400, now - 36 * 3600, limit=30000)
+        # Events grouped by an older pool version are not evidence of coverage.
+        regrouped_at = store.get_state_time("event_pool_version") or now
+        rows = store.list_coverage_examples(
+            max(now - 60 * 86400, regrouped_at - EVENT_POOL_REBUILD_SECONDS), now - 36 * 3600, limit=30000)
+        if len(rows) < MINIMUM_LOCAL_EXAMPLES:
+            return False
         examples = [CoverageExample(title, publishers) for title, publishers in rows]
         model = await asyncio.to_thread(train_coverage_model, examples)
         if model is None:

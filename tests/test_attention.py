@@ -228,6 +228,14 @@ class AttentionEngineTests(unittest.TestCase):
         stored = json.loads(self.database.connection.execute("SELECT assessment_json FROM observations").fetchone()[0])
         self.assertEqual("bloomberg_breaking", stored["rule_hint"])
 
+    def test_fed_release_and_coverage_give_one_informative_push(self) -> None:
+        self.database.gated_rules = frozenset(AttentionSettings().gated_rules)
+        self.arrive("Federal Reserve issues FOMC statement", "Federal Reserve Board", source_id="fed_monetary")
+        self.arrive("Fed Raises Rates, Projects Two Additional Hikes in 2027", source_id="bloomberg_markets", at=NOW + 1)
+        self.assertEqual(1, self.run_once(NOW + 2))
+        self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])
+        self.assertIn("Raises Rates", self.alerts()[0]["title"])
+
     def test_subscription_alert_counts_as_already_told(self) -> None:
         self.arrive("Breaking: Prime Minister Resigns", source_id="bloomberg_markets")
         self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])

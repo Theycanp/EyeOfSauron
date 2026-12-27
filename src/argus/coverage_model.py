@@ -15,6 +15,7 @@ import math
 import random
 from collections import Counter
 from dataclasses import dataclass
+from importlib import resources
 from typing import Mapping, Sequence
 
 from .news_text import extract_features
@@ -66,6 +67,11 @@ class CoverageModel:
             raise ValueError("coverage model payload is invalid")
         return cls(float(data["bias"]), {str(key): float(value) for key, value in data["weights"].items()},
                    float(data["mean"]), float(data["spread"]), int(data.get("examples", 0)))
+
+
+def bundled_coverage_model() -> CoverageModel:
+    """Starting point shipped with a release: token weights only, no text."""
+    return CoverageModel.from_json(resources.files("argus").joinpath("news_prior.json").read_text(encoding="utf-8"))
 
 
 def train_coverage_model(examples: Sequence[CoverageExample], *, epochs: int = 6, l2: float = 3e-4,

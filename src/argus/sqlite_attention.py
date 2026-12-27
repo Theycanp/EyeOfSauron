@@ -106,6 +106,10 @@ class SQLiteAttention:
         row = self.connection.execute("SELECT value FROM attention_state WHERE name=?", (name,)).fetchone()
         return str(row[0]) if row is not None else None
 
+    def get_state_time(self, name: str) -> int | None:
+        row = self.connection.execute("SELECT updated_at FROM attention_state WHERE name=?", (name,)).fetchone()
+        return int(row[0]) if row is not None else None
+
     def set_state(self, name: str, value: str, now: int) -> None:
         with self.database.unit_of_work():
             self.connection.execute(
@@ -412,6 +416,8 @@ class SQLiteAttention:
     # --- learned prior ----------------------------------------------------------
     def list_coverage_examples(self, since: int, until: int, *, limit: int = 60000) -> list[tuple[str, int]]:
         """Newspaper headlines with the number of publishers that ran the event."""
+        if until <= since:
+            return []
         rows = self.connection.execute(
             "WITH coverage AS (SELECT er.event_id,COUNT(DISTINCT LOWER(TRIM(o.publisher))) AS publishers "
             "FROM event_reports er JOIN observations o ON o.id=er.observation_id "
