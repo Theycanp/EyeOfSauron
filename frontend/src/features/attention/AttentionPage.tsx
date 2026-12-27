@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BellRing, CircleAlert, Coins, GraduationCap, RefreshCw, Save, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { BellRing, CircleAlert, GraduationCap, RefreshCw, Save, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { AdminApi, ApiError } from '../../shared/api'
 import type { AttentionDecision, AttentionSettings, AttentionSnapshot, EventVerdict } from '../../shared/types'
 import { formatDate } from '../../shared/utils'
@@ -26,7 +26,9 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [verdicts, setVerdicts] = useState<Record<string, EventVerdict>>({})
-  const dirty = Boolean(snapshot && draft && JSON.stringify(snapshot.settings) !== JSON.stringify(draft))
+  // The draft keeps the revision it was made from; see AiPage.
+  const [base, setBase] = useState<{ settings: AttentionSettings; revision: number } | null>(null)
+  const dirty = Boolean(base && draft && JSON.stringify(base.settings) !== JSON.stringify(draft))
   const dirtyRef = useRef(false)
   useEffect(() => { dirtyRef.current = dirty }, [dirty])
 
@@ -40,7 +42,7 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
       const result = await api.attention()
       setSnapshot(result)
       setError('')
-      if (replace || !dirtyRef.current) setDraft(result.settings)
+      if (replace || !dirtyRef.current) { setDraft(result.settings); setBase({ settings: result.settings, revision: result.revision }) }
     } catch (cause) { failure(cause) }
   }, [api, failure])
 
@@ -51,10 +53,10 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
   }, [load])
 
   const save = async () => {
-    if (!draft || !snapshot) return
+    if (!draft || !base) return
     setBusy(true); setError(''); setMessage('')
     try {
-      await api.saveAttention(draft, snapshot.revision)
+      await api.saveAttention(draft, base.revision)
       setMessage('推送策略已保存，几秒内生效')
       await load(true)
     } catch (cause) { failure(cause) } finally { setBusy(false) }
@@ -70,13 +72,9 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
   const disabled = !canWrite || busy
   const pushes = snapshot?.decisions.filter((item) => item.last_push_at) || []
   const nearMisses = snapshot?.decisions.filter((item) => !item.last_push_at) || []
-  const usage = snapshot?.usage || []
-  const calls = usage.reduce((sum, item) => sum + item.calls, 0)
-  const today = new Date().toISOString().slice(0, 10)
-  const callsToday = usage.filter((item) => item.budget_day === today).reduce((sum, item) => sum + item.calls, 0)
 
   return <div className="page-stack attention-page">
-    <div className="attention-intro"><p>每个事件都按影响、事实是否落地、几家媒体确认、是否已经告诉过你来决定推不推。</p>
+    <div className="attention-intro"><p>每个事件都按影响、事实是否落地、几家媒体确认、是否已经告诉过你来决定推不推。AI 复核的模型和用量在<a href="#/ai">“AI 模型”</a>页。</p>
       <button className="icon-button" aria-label="刷新推送决策" title="刷新" disabled={busy} onClick={() => { void load(false) }}><RefreshCw size={18} /></button></div>
     {error && <div className="inline-error" role="alert"><CircleAlert size={17} /><span>{error}</span></div>}
     {message && <p role="status" className="attention-message">{message}</p>}
@@ -84,7 +82,6 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
       <section className="attention-facts" aria-label="概况">
         <div><BellRing size={17} /><strong>{pushes.length}</strong><span>过去 {snapshot.window_hours} 小时推送</span></div>
         <div><ShieldCheck size={17} /><strong>{(snapshot.totals.hold || 0) + (snapshot.totals.suppress || 0)}</strong><span>个事件判断后没有打断</span></div>
-        <div><Coins size={17} /><strong>{callsToday}</strong><span>次 AI 复核（今日，上限 {snapshot.settings.ai_daily_calls}）</span></div>
         <div><GraduationCap size={17} /><strong>{snapshot.learned ? snapshot.learned.examples : '—'}</strong><span>{snapshot.learned ? `篇报道训练了词汇模型，${formatDate(snapshot.learned.trained_at)}` : '词汇模型尚未训练'}</span></div>
       </section>
       {snapshot.unassessed > 0 && <p className="attention-message">还有 {snapshot.unassessed} 篇旧报道在后台重新评估，期间旧事件的分数可能变化。</p>}
@@ -102,16 +99,8 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
             <input type="number" min={min} max={max} step="1" aria-label={label} value={draft[name]} disabled={disabled} onChange={(event) => setDraft({ ...draft, [name]: Number(event.target.value) })} /><small>{hint}</small></label>)}</div>
         </div></section>
 
-      <section className="panel"><div className="panel-header"><div><h2>AI 复核</h2><p>规则先筛出候选，AI 只看这少数几条，给出中文标题、理由和是否值得打断。AI 出错或额度用完时退回规则判断。</p></div></div>
-        <div className="attention-settings">
-          <label className="attention-switch"><input type="checkbox" checked={draft.ai_push_enabled} disabled={disabled} onChange={(event) => setDraft({ ...draft, ai_push_enabled: event.target.checked })} /><span>推送前复核</span></label>
-          <label className="attention-switch"><input type="checkbox" checked={draft.ai_digest_enabled} disabled={disabled} onChange={(event) => setDraft({ ...draft, ai_digest_enabled: event.target.checked })} /><span>日报选题前复核</span></label>
-          <div className="attention-grid"><label><span>每日调用上限</span><input type="number" min={0} max={500} step="1" aria-label="每日调用上限" value={draft.ai_daily_calls} disabled={disabled} onChange={(event) => setDraft({ ...draft, ai_daily_calls: Number(event.target.value) })} /><small>按 UTC 日计算，达到后当天不再调用</small></label></div>
-          {usage.length > 0 && <div className="quality-table-wrap"><table className="quality-table"><thead><tr><th>日期（UTC）</th><th>用途</th><th>模型</th><th>调用</th><th>事件</th><th>输入 / 输出词元</th></tr></thead>
-            <tbody>{usage.slice(0, 14).map((item) => <tr key={`${item.budget_day}-${item.purpose}-${item.model}`}><td>{item.budget_day}</td><td>{item.purpose === 'push' ? '推送' : item.purpose === 'digest' ? '日报' : '试验'}</td><td>{item.model || '—'}</td><td>{item.calls}{item.failed > 0 && <small>失败 {item.failed}</small>}</td><td>{item.events}</td><td>{item.input_tokens} / {item.output_tokens}</td></tr>)}</tbody></table>
-            <p className="attention-note">近 30 天共 {calls} 次。实际费用以接口服务商账单为准。</p></div>}
-        </div></section>
-      <div className="dialog-actions"><button className="button primary" disabled={disabled || !dirty} onClick={() => { void save() }}><Save size={16} />保存推送策略</button></div>
+      {dirty && base && snapshot.revision !== base.revision && <p className="attention-message" role="alert">策略刚在别处改过，直接保存会被拒绝。请放弃修改后重新调整。</p>}
+      <div className="dialog-actions">{dirty && <button className="button secondary" disabled={busy} onClick={() => { void load(true) }}>放弃修改</button>}<button className="button primary" disabled={disabled || !dirty} onClick={() => { void save() }}><Save size={16} />保存推送策略</button></div>
     </>}
   </div>
 }
