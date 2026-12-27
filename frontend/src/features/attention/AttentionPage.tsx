@@ -76,8 +76,8 @@ export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi
   const callsToday = usage.filter((item) => item.budget_day === today).reduce((sum, item) => sum + item.calls, 0)
 
   return <div className="page-stack attention-page">
-    <section className="page-heading"><div><p className="eyebrow">什么值得打断你</p><h1>重要性与推送</h1><p>每个事件都按影响、事实是否落地、几家媒体确认、是否已经告诉过你来决定推不推。</p></div>
-      <button className="icon-button" aria-label="刷新推送决策" title="刷新" disabled={busy} onClick={() => { void load(false) }}><RefreshCw size={18} /></button></section>
+    <div className="attention-intro"><p>每个事件都按影响、事实是否落地、几家媒体确认、是否已经告诉过你来决定推不推。</p>
+      <button className="icon-button" aria-label="刷新推送决策" title="刷新" disabled={busy} onClick={() => { void load(false) }}><RefreshCw size={18} /></button></div>
     {error && <div className="inline-error" role="alert"><CircleAlert size={17} /><span>{error}</span></div>}
     {message && <p role="status" className="attention-message">{message}</p>}
     {!snapshot || !draft ? !error && <div className="loading-state"><RefreshCw className="spin" size={24} />正在读取推送决策…</div> : <>

@@ -144,6 +144,7 @@ class ArgusService:
         self._local_source_slots = asyncio.Semaphore(1)
         self._jitter = random.SystemRandom()
         self.reload_requested = False
+        self._event_pool_settled = False
 
     async def poll_source_once(self, source_id: str) -> bool:
         collector = self.collectors[source_id]
@@ -501,6 +502,7 @@ class ArgusService:
                 # Yield after every observation so large source bursts cannot
                 # starve source polling, delivery, shutdown or the watchdog.
                 projected = self.process_event_pool_once(limit=1)
+                self._event_pool_settled = self._event_pool_settled or not projected
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -881,6 +883,11 @@ class ArgusService:
         settings, _ = store.load_settings()
         self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
         if store.get_state("event_pool_version") != EVENT_POOL_VERSION:
+            # Assess the reports about to be regrouped first; otherwise routine
+            # notices would re-enter the pool under their old classification.
+            for _ in range(25):
+                if self.reassess_backlog_once(limit=100) < 100:
+                    break
             released = store.reset_recent_events(now - EVENT_POOL_REBUILD_SECONDS, now)
             store.set_state("event_pool_version", EVENT_POOL_VERSION, now)
             LOGGER.info("event_pool_rebuild_scheduled reports=%d", released)
@@ -938,11 +945,18 @@ class ArgusService:
     async def _attention_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
+                if not self._event_pool_settled:
+                    # Regrouping after an upgrade re-creates report rows. Deciding
+                    # now would announce yesterday's events as new ones.
+                    await asyncio.wait_for(self.stop_event.wait(), timeout=1.0)
+                    continue
                 settings, _ = self.database.attention.load_settings()
                 self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
                 await self.attention.process_once()
             except asyncio.CancelledError:
                 raise
+            except TimeoutError:
+                continue
             except Exception as exc:
                 LOGGER.error("attention_worker_failed error=%s", sanitize_error(exc))
             try:

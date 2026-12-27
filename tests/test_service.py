@@ -639,6 +639,27 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(stored["salience"])
         self.assertIn("reasons", json.loads(stored["assessment_json"]))
 
+    async def test_upgrade_regroups_quietly_then_starts_watching(self) -> None:
+        recent = int(time.time()) - 900
+        titles = ("Bank of Japan raises rates to 31-year high", "Belgian Prime Minister Resigns as Budget Woes Topple Government")
+        collector = _Collector(FeedFetchResult(tuple(
+            observation(str(index), title, timestamp=recent) for index, title in enumerate(titles)), None, None))
+        service = self._service(collector, _Notifier())
+        await service.poll_source_once(self.source.id)
+        self.database.connection.execute("UPDATE observations SET salience=NULL,assessment_json=NULL")
+        self.database.connection.commit()
+        service.process_event_pool_once()
+        service.prepare_news_quality(int(time.time()))
+        self.assertEqual(0, self.database.attention.unassessed_count())
+        self.assertEqual(0, self.database.connection.execute("SELECT COUNT(*) FROM event_reports").fetchone()[0])
+        loops = [asyncio.create_task(service._event_pool_loop()), asyncio.create_task(service._attention_loop())]
+        await asyncio.sleep(2.5)
+        service.stop_event.set()
+        await asyncio.gather(*loops)
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(*) FROM event_reports").fetchone()[0])
+        self.assertIsNotNone(self.database.attention.get_state("report_watermark"))
+        self.assertEqual(0, self.database.connection.execute("SELECT COUNT(*) FROM alerts WHERE rule_id='attention.event'").fetchone()[0])
+
     async def test_future_publication_dates_are_limited_to_collection_time(self) -> None:
         item = observation("scheduled", "Anniversary ceremony", timestamp=int(time.time()) + 26 * 86400)
         service = self._service(_Collector(FeedFetchResult((item,), None, None)), _Notifier())

@@ -86,7 +86,8 @@ def train_coverage_model(examples: Sequence[CoverageExample], *, epochs: int = 6
     squares = dict.fromkeys(vocabulary, 1.0)
     bias_square = 1.0
     order = list(range(len(rows)))
-    generator = random.Random(seed)  # nosec B311 - reproducible shuffling, not security
+    # Reproducible shuffling only; nothing here is security sensitive.
+    generator = random.Random(seed)  # nosec B311
     for _ in range(epochs):
         generator.shuffle(order)
         for index in order:
