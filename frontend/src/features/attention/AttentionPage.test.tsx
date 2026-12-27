@@ -8,9 +8,9 @@ import { AttentionPage } from './AttentionPage'
 const snapshot: AttentionSnapshot = {
   settings: {
     enabled: true, push_score: 66, corroborated_score: 60, corroborated_publishers: 3, urgent_score: 84, max_age_minutes: 480,
-    daily_limit: 8, story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'], ai_push_enabled: false, ai_digest_enabled: false, ai_daily_calls: 24,
+    daily_limit: 8, story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'],
   },
-  revision: 3, window_hours: 48, totals: { push: 1, hold: 4, suppress: 1 }, feedback: {}, learned: null, unassessed: 0, usage: [],
+  revision: 3, window_hours: 48, totals: { push: 1, hold: 4, suppress: 1 }, feedback: {}, learned: null, unassessed: 0,
   decisions: [
     { event_key: 'a', outcome: 'suppress', score: 91, push_score: 88, priority: 5, publishers: 3, reasons: ['停火进展'], headline: 'Truce extended', headline_zh: '休战延长六个月', reason_zh: '影响关税谈判', last_push_at: 1_800_000_000, decided_at: 1_800_000_100 },
     { event_key: 'b', outcome: 'hold', score: 55, push_score: null, priority: null, publishers: 1, reasons: ['未达到推送线 66'], headline: 'Bank merger', headline_zh: null, reason_zh: null, last_push_at: null, decided_at: 1_800_000_000 },

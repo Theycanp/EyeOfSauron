@@ -12,7 +12,9 @@ from typing import Any, Mapping, Protocol, runtime_checkable
 
 from .coverage_model import CoverageModel
 from .models import Observation
-from .news_assessment import KIND_ROUTINE, assess_news
+from .news_assessment import KIND_ROUTINE, assess_news, technology_subject
+from .news_text import extract_features
+from .regions import region_of_countries
 
 
 HANDLING_IMMEDIATE = "immediate"
@@ -88,10 +90,20 @@ def is_news_observation(observation: Observation) -> bool:
     return observation.attributes.get("source_kind") in NEWS_SOURCE_KINDS
 
 
+def _topic(title: str, found: str | None, source_topic: str) -> str:
+    """The subject of the headline; the desk that ran it is only a fallback."""
+    if source_topic not in {"general", "world", "markets", "business", "technology"}:
+        return source_topic
+    if found in {None, "business", "markets", "finance", "technology"} and technology_subject(title):
+        return "technology"
+    return found or source_topic
+
+
 def _analyze_news(observation: Observation, coverage: CoverageModel | None) -> InformationAnalysis:
     attributes = observation.attributes
     tier = _text(attributes.get("source_tier", observation.source_tier), "secondary", 24)
     source_topic = _text(attributes.get("topic", observation.topic), "general", 80)
+    source_region = _text(attributes.get("region", observation.region), "GLOBAL", 32).upper()
     prior = _bounded_int(attributes.get("importance", observation.importance), 3)
     result = assess_news(
         observation.title, observation.summary, source_id=observation.source_id,
@@ -109,8 +121,9 @@ def _analyze_news(observation: Observation, coverage: CoverageModel | None) -> I
         relevance=_bounded_int(attributes.get("relevance", observation.relevance), 3),
         confidence=max(_bounded_confidence(attributes.get("confidence", observation.confidence), 0.5),
                        0.8 if tier == "primary" else 0.0),
-        region=_text(attributes.get("region", observation.region), "GLOBAL", 16).upper(),
-        topic=(result.topic if result.topic and source_topic in {"general", "world"} else source_topic),
+        region=(source_region if tier == "primary" and source_region not in {"GLOBAL", "OTHER"} else region_of_countries(
+            (token[2:] for token in extract_features(observation.title).tokens if token.startswith("c:")), source_region)),
+        topic=_topic(observation.title, result.topic, source_topic),
         source_tier=tier,
         information_type=_text(attributes.get("information_type", observation.information_type), "report", 32),
         handling=handling, reasons=tuple(dict.fromkeys(reasons)), salience=result.salience, kind=result.kind,

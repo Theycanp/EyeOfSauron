@@ -5,6 +5,54 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-28
+
+### Added
+
+- “AI 模型” page: choose a first model and fallbacks for every AI task from the list
+  the gateway offers, follow the newest version of a family, try a model on a fixed
+  invented exam with its measured cost, and see health, pauses and use.
+- One router for all news-related model calls: ordered fallbacks, per-model and
+  account-wide pauses with automatic recovery, call accounting and strict parsing.
+  Events the rules held back during an outage are reviewed once it ends.
+- Same-event judgement: word similarity nominates pairs, a model decides, and the
+  result is an ordinary, audited merge that a person can split and AI will not redo.
+- “社会热点”: topics of public concern from ten public hot-list publishers at home and
+  abroad, sorted by what they stand for rather than by severity, on their own page
+  and in a separate digest section. They never cause pushes.
+- A technology section in the daily digest with reserved places.
+- 52 newsrooms and authorities after the first systematic coverage review, 12 hot lists, and first-party lists
+  whose dates stand beside the links. See `docs/SOURCES.md`.
+
+### Changed
+
+- Reports printed by several papers under one agency headline count as half a
+  confirmation each, for importance and for the push line.
+- The region of a report follows the countries in its headline.
+- Without a wanted model review the push line is six points higher.
+- News sources are reported as failing after an hour; a widespread outage produces one
+  message. The all-of-government UK feed is replaced by two ministries.
+- AI switches moved from the attention policy to the AI settings.
+
+### Fixed
+
+- Items that state only a day looked many hours old and could never interrupt.
+- Items a new source already carried at its first poll could be pushed as news.
+- Later analysis erased the breaking-rule hint and other collection facts.
+- Claiming one kind of background job marked running jobs of other kinds as failed.
+- Freshness-checked feeds were downloaded in full at every poll.
+- Labour strikes, lightning and cricket no longer read as military strikes, ousted
+  leaders and trials no longer as new coups, and traditional Chinese is understood.
+- One title a model refuses no longer costs the whole batch its answers, and a refusal
+  never rests a model that works.
+- While same-event judgement is available, weak word matches no longer join reports on
+  their own; two stories sharing one round number or place name stay apart.
+- Columns and commentary of Chinese state media are no longer read as summit news.
+- One outage met by several AI tasks at once is counted once, so pauses stay short.
+- Merged events are named after their clearest report instead of the latest reaction.
+- The settings page showed default values for a moment before the saved ones.
+- The source diagnostics tests were never executed.
+
 ## [0.30.1] - 2026-12-27
 
 ### Fixed

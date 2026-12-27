@@ -745,7 +745,7 @@ test('attention page explains pushes, saves policy and records feedback on deskt
   await mockAdminApi(page)
   const settings = {
     enabled: true, push_score: 66, corroborated_score: 60, corroborated_publishers: 3, urgent_score: 84, max_age_minutes: 480, daily_limit: 8,
-    story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'], ai_push_enabled: true, ai_digest_enabled: true, ai_daily_calls: 40,
+    story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'],
   }
   let revision = 2
   let saved: typeof settings | null = null
@@ -761,7 +761,6 @@ test('attention page explains pushes, saves policy and records feedback on deskt
     await route.fulfill({ json: {
       settings: saved || settings, revision, window_hours: 48, totals: { push: 2, hold: 31, suppress: 6 }, feedback: {}, unassessed: 0,
       learned: { trained_at: 1798380000, examples: 14689, vocabulary: 3352, rising: [] },
-      usage: [{ budget_day: '2026-12-27', purpose: 'push', model: 'gpt-6.1-terra', calls: 9, events: 14, failed: 0, input_tokens: 11800, output_tokens: 1450 }],
       decisions: [
         { event_key: 'truce', outcome: 'suppress', score: 94, push_score: 92, priority: 5, publishers: 4, reasons: ['停火进展', '大国协议或外交进展', '4 家独立媒体报道'], headline: 'US and China agree 6-month extension to trade truce', headline_zh: '中美同意将贸易休战延长六个月', reason_zh: '为关税谈判争取时间，直接影响两国贸易与供应链预期。', last_push_at: 1798372000, decided_at: 1798379000 },
         { event_key: 'bank', outcome: 'hold', score: 58, push_score: null, priority: null, publishers: 2, reasons: ['并购', '大额资金', '未达到推送线 66'], headline: 'Dubai lender takes control of Islamic bank in $4.8 billion share swap', headline_zh: '迪拜国民银行换股控股迪拜伊斯兰银行', reason_zh: '海湾银行业整合，影响范围有限。', last_push_at: null, decided_at: 1798378000 },
@@ -786,5 +785,80 @@ test('attention page explains pushes, saves policy and records feedback on deskt
   await page.getByRole('button', { name: '保存推送策略' }).click()
   await expect(page.getByText('推送策略已保存，几秒内生效')).toBeVisible()
   expect(saved).toEqual({ ...settings, daily_limit: 6 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('AI page lists gateway models, saves a chain and survives an empty account on desktop and mobile', async ({ page }, testInfo) => {
+  await mockAdminApi(page)
+  const now = Math.floor(Date.now() / 1000)
+  const model = (model_id: string, extra: Record<string, unknown> = {}) => ({ model_id, display_name: model_id, kind: 'text', available: true, first_seen_at: now - 90 * 86400, last_seen_at: now, failures: 0, blocked_until: 0, error_kind: null, error: null, last_ok_at: now - 90, last_failed_at: null, trial: null, ...extra })
+  const settings = { review_pushes: true, review_digest: true, link_events: true, sort_hot_topics: true, daily_calls: 1500, models: {} }
+  let saved: Record<string, unknown> | null = null
+  let resting = true
+  const chain = { default: ['gpt-6-luna', 'gpt-6.1-terra'], resolved: ['gpt-6-luna', 'gpt-6.1-terra'] }
+  await page.route('**/api/ai', async (route) => {
+    if (route.request().method() === 'POST') {
+      saved = route.request().postDataJSON() as Record<string, unknown>
+      await route.fulfill({ json: { revision: 6, restart_required: false } })
+      return
+    }
+    await route.fulfill({ json: {
+      settings: saved || settings, revision: saved ? 6 : 5, server_time: now, catalogue_at: now - 600, waiting_review: resting ? 4 : 0, links: { checked: 812, same: 96 },
+      models: [
+        model('gpt-7-luna', { first_seen_at: now - 3600, last_ok_at: null }),
+        model('gpt-6.1-terra', { trial: { tested_at: now - 7200, duration_ms: 6400, review_right: 12, review_total: 12, link_right: 15, link_total: 15, cost_usd: 0.0061 } }),
+        model('gpt-6-luna', { blocked_until: resting ? now + 900 : 0, error_kind: resting ? 'quota' : null }), model('gpt-image-2', { kind: 'image', last_ok_at: null }),
+      ],
+      families: [{ value: 'latest:luna', family: 'luna', current: 'gpt-7-luna' }, { value: 'latest:terra', family: 'terra', current: 'gpt-6.1-terra' }],
+      tasks: { review: chain, link: chain, social: chain, digest: { default: ['gpt-6.1-terra'], resolved: ['gpt-6.1-terra'] } },
+      gateway: { failures: resting ? 2 : 0, blocked_until: resting ? now + 900 : 0, kind: resting ? 'quota' : null, error: null, last_ok_at: now - 90, last_failed_at: resting ? now - 30 : null },
+      usage: [{ budget_day: new Date(now * 1000).toISOString().slice(0, 10), purpose: 'link', model: 'gpt-6-luna', calls: 214, items: 690, failed: 3, input_tokens: 142000, output_tokens: 21000, average_ms: 4300 }],
+    } })
+  })
+  await page.route('**/api/ai/resume', async (route) => { resting = false; await route.fulfill({ json: { resumed: true } }) })
+  await login(page)
+  const menu = page.getByRole('button', { name: '打开导航' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('button', { name: 'AI 模型', exact: true }).click()
+  await expect(page.getByText('AI 暂停中：额度用完')).toBeVisible()
+  await expect(page.getByText(/4 个事件等待补看/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('ai-resting.png'), fullPage: true })
+  await page.getByRole('button', { name: '立即再试' }).click()
+  await expect(page.getByText('AI 接口正常')).toBeVisible()
+  await page.getByLabel('重要性复核：首选').selectOption('latest:luna')
+  await page.getByRole('button', { name: '保存 AI 设置' }).click()
+  await expect(page.getByText('AI 设置已保存，几秒内生效')).toBeVisible()
+  expect(saved).toEqual({ ...settings, models: { review: ['latest:luna', 'gpt-6.1-terra'] } })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('social page shows why a topic matters at home and abroad in both themes', async ({ page }, testInfo) => {
+  await mockAdminApi(page)
+  const now = Math.floor(Date.now() / 1000)
+  const topic = (topic_id: number, title: string, reason: string, category: string, value: number, region: string, heat: number, boards: Array<[string, number]>) => ({
+    topic_id, title, reason, category, value, region, heat, url: 'https://example.com/topic', first_seen_at: now - 5 * 3600, last_seen_at: now - 300, original: title, detail: `${title}，当地已介入调查。`, reviewed: true,
+    boards: boards.map(([name, rank]) => ({ name, rank, last_rank: rank, url: 'https://example.com', last_seen_at: now - 300 })),
+  })
+  await page.route('**/api/social**', (route) => route.fulfill({ json: {
+    window_hours: 24, server_time: now, totals: { new: 120, accepted: 4, rejected: 260, merged: 5 },
+    topics: [
+      topic(1, '某超市用猪肉冒充卤牛腱出售', '以次充好触及食品诚信，也让人质疑日常监管是否有效。', '食品药品', 4, 'CN', 71, [['知乎热榜', 3], ['澎湃热榜', 6], ['百度热搜', 11]]),
+      topic(2, '出租车司机辱骂乘客并抢手机，警方立案', '出行服务中的冲突，折射乘客权益与行业管理问题。', '交通出行', 4, 'CN', 52, [['头条热榜', 9]]),
+      topic(3, '一名外籍厨师下班途中遇害', '个案背后是移民劳动者的安全处境。', '公共安全', 5, 'INTL', 48, [['Bluesky 趋势', 4], ['纽约时报最多阅读', 7]]),
+    ],
+  } }))
+  await login(page)
+  const menu = page.getByRole('button', { name: '打开导航' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('button', { name: '社会热点', exact: true }).click()
+  await expect(page.getByRole('region', { name: '国内' }).getByText('某超市用猪肉冒充卤牛腱出售', { exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '国外' }).getByText('触动普遍处境')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('social.png'), fullPage: true })
+  // Phones follow the system theme and show no switch.
+  const theme = page.getByRole('button', { name: /切换为(深色|浅色)主题/ })
+  if (await theme.isVisible()) {
+    await theme.click()
+    await page.screenshot({ path: testInfo.outputPath('social-other-theme.png'), fullPage: true })
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })

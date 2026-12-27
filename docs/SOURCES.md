@@ -91,6 +91,70 @@ retention and schema migration. It must record every completed poll, including
 304 and failures, survive restarts, and expose missing coverage before its rate
 can be displayed honestly.
 
+## 2026-12-27 coverage review
+
+The first systematic measurement of what EOS receives, and what it misses.
+
+**Against an independent list.** The day pages of Wikipedia's *Current events*
+portal for 27 November to 26 December 2026 name 180 events with citations. A model
+matched each against everything EOS had stored within a day and a half before and
+two and a half days after, and rated its importance for this reader:
+
+| Importance | Received |
+| --- | --- |
+| 4–5 (belongs in a daily digest) | 29 of 44 (66%) |
+| 3 | 38 of 83 (46%) |
+| Armed conflict, 4–5 | 13 of 26 (50%) |
+| Politics and elections, 4–5 | 8 of 8 |
+
+Missed events were mostly cited to Al Jazeera, Reuters and AFP: strikes in Yemen and
+Iraq, tankers in the Strait of Hormuz, eastern Ukraine. All English world news came
+from five newsrooms (Bloomberg, FT, New York Times, CNA, The Economist).
+
+**Against every candidate at once.** 213 candidate addresses were read from the
+production host. For the three days to 27 December all readable feeds and EOS were
+grouped together: 161 events were important by the same rules, EOS had 76 (47%).
+
+**What each existing source contributed** in 30 days showed one plain waste: the
+all-of-government UK feed delivered 6,381 items, 0.3% of them news.
+
+Changes, applied with `activate_news_sources.py --coverage` (idempotent; operator
+choices are kept; `--skip-failing` leaves out what cannot be read at that moment):
+
+- 17 newsrooms on every continent, among them BBC, Al Jazeera, France 24 and The
+  Straits Times (which carry AFP and Reuters copy), The Hindu, Yonhap, SCMP, RTHK and
+  China News Service; The Wall Street Journal under its new address; CNBC; six
+  technology desks;
+- first-party lists of the People's Bank of China, SAFE, MOFCOM, MIIT, the U.S.
+  Treasury and State Department; five more central banks and statistics offices, the
+  White House, USTR, the EU Council, and GDACS orange and red disaster alerts;
+- public hot lists for [社会热点](SOCIAL_TOPICS.md);
+- the UK feed is replaced by Downing Street and HM Treasury;
+- the newsrooms that break or confirm news are read every two to three minutes.
+
+Not connected, because the publisher refuses automated readers and this project does
+not work around that: Reuters (401), Associated Press (403), AFP (403), Politico
+Europe, The Times of Israel, Al Arabiya, Arab News, IMF, OPEC, NHC and China Customs
+(403/412), BLS (403 for this collector). Their news arrives through other outlets.
+
+### Collection rules added with this review
+
+- **A date is not a time.** Lists that print only a day, and feeds that stamp every
+  item with one fixed clock time, are marked `published_date_only`. After the first
+  poll such an item counts as published when it was first seen. Before, an
+  announcement of the Chinese statistics office looked ten hours old on arrival and
+  could never interrupt.
+- `index_format = "html_dated"` reads the most exact time a page offers: a second-exact
+  stamp inside the address, a `<time>` element, or the date printed beside the link.
+- The first successful poll is a baseline: its items may confirm an event but never
+  cause a push, and undated ones stay out of the day entirely.
+- An unchanged answer (HTTP 304) is trusted while the newest item seen is within the
+  feed's freshness limit, so freshness no longer costs a full download every poll.
+- A news source is reported as failing after three failures *and* an hour. Six or more
+  failing together produce one message about the connection instead.
+- The region of a report follows the countries in its headline; the desk's region is
+  only a fallback.
+
 ## 2026-09-15 additions
 
 - U.S. Embassy and Consulates in China official Alerts RSS remains a reviewed

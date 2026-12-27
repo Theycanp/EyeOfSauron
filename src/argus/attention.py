@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, Mapping, Sequence
 
 from .news_assessment import (
-    KIND_DATA, KIND_EVENT, KIND_MEDIA, ReportSignal, event_salience,
+    KIND_DATA, KIND_EVENT, KIND_MEDIA, ReportSignal, event_salience, independent_voices,
 )
 
 
@@ -35,26 +35,22 @@ class AttentionSettings:
     # Rules not listed here are explicit subscriptions and still notify directly.
     gated_rules: tuple[str, ...] = (
         "bloomberg_breaking", "global_breaking", "official_news_critical", "fed_policy_release")
-    ai_push_enabled: bool = False
-    ai_digest_enabled: bool = False
-    ai_daily_calls: int = 24
 
     def __post_init__(self) -> None:
         bounds: tuple[tuple[str, float, float], ...] = (
             ("push_score", 30, 100), ("corroborated_score", 30, 100), ("corroborated_publishers", 2, 10),
             ("urgent_score", 40, 100), ("max_age_minutes", 10, 2880), ("daily_limit", 0, 50),
-            ("story_cooldown_hours", 0, 168), ("ai_daily_calls", 0, 500),
+            ("story_cooldown_hours", 0, 168),
         )
         for name, low, high in bounds:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
                 raise ValueError(f"attention setting {name} must be between {low} and {high}")
-        for name in ("corroborated_publishers", "max_age_minutes", "daily_limit", "story_cooldown_hours", "ai_daily_calls"):
+        for name in ("corroborated_publishers", "max_age_minutes", "daily_limit", "story_cooldown_hours"):
             if type(getattr(self, name)) is not int:
                 raise ValueError(f"attention setting {name} must be an integer")
-        for name in ("enabled", "ai_push_enabled", "ai_digest_enabled"):
-            if type(getattr(self, name)) is not bool:
-                raise ValueError(f"attention setting {name} must be a boolean")
+        if type(self.enabled) is not bool:
+            raise ValueError("attention setting enabled must be a boolean")
         if self.corroborated_score > self.push_score or self.urgent_score < self.push_score:
             raise ValueError("attention scores must satisfy corroborated <= push <= urgent")
         if len(self.gated_rules) > 100 or any(not isinstance(item, str) or not 1 <= len(item) <= 64 for item in self.gated_rules):
@@ -159,11 +155,13 @@ def decide_attention(
     if not reports:
         raise ValueError("an attention decision needs at least one report")
     base, evidence = event_salience([
-        ReportSignal(report.salience, report.publisher, report.published_at, report.kind, report.source_tier)
+        ReportSignal(report.salience, report.publisher, report.published_at, report.kind, report.source_tier, report.title)
         for report in reports
     ])
-    publishers = len({report.publisher.strip().casefold() for report in reports
-                      if report.kind not in {"routine", "lifestyle"} and report.publisher.strip()})
+    confirming = [report for report in reports if report.kind not in {"routine", "lifestyle"} and report.publisher.strip()]
+    publishers = len({report.publisher.strip().casefold() for report in confirming})
+    # A reprinted agency story is one confirmation, whoever prints it.
+    voices = independent_voices([(report.publisher, report.title) for report in confirming])
     fresh = [report for report in reports
              if report.interruptible and 0 <= now - report.published_at <= settings.max_age_minutes * 60]
     headline = max(fresh or reports, key=lambda report: (
@@ -189,7 +187,7 @@ def decide_attention(
     # Once half of the daily allowance is used, later events must earn more.
     pressure = max(0, len(day) - settings.daily_limit // 2) * 2.0
     needed = settings.push_score
-    if publishers >= settings.corroborated_publishers:
+    if voices >= settings.corroborated_publishers:
         needed = settings.corroborated_score
     needed += pressure
     strongest = max(report.salience for report in fresh)

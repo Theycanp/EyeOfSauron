@@ -181,3 +181,66 @@ def plan_official_news(
             elif embassy_source_id not in embassy_rule.setdefault("source_ids", []):
                 embassy_rule["source_ids"].append(embassy_source_id)
     return result, additions
+
+
+# The December 2026 review measured a month of independently listed world events
+# and three days of all candidate feeds; see docs/SOURCES.md. The number is the
+# polling interval: two minutes for the newsrooms that break or confirm news.
+COVERAGE_SELECTION: tuple[tuple[str, str, int], ...] = (
+    ("bbc", "world", 120), ("al_jazeera", "all", 120), ("guardian", "world", 300), ("france24", "english", 180),
+    ("deutsche_welle", "top", 300), ("npr", "world", 600), ("straits_times", "world", 120), ("straits_times", "asia", 300),
+    ("the_hindu", "international", 300), ("anadolu", "world", 300), ("middle_east_eye", "all", 300), ("kyiv_independent", "news", 300),
+    ("africanews", "all", 600), ("mercopress", "all", 900),
+    ("south_china_morning_post", "china", 300), ("south_china_morning_post", "world", 600), ("yonhap", "english", 300),
+    ("focus_taiwan", "english", 300), ("nikkei_asia", "all", 600), ("rthk", "greater_china", 300), ("rthk", "international", 600),
+    ("china_news_service", "china", 300), ("china_news_service", "world", 600), ("china_news_service", "finance", 300),
+    ("wall_street_journal", "world", 180), ("wall_street_journal", "markets", 180), ("wall_street_journal", "business", 300),
+    ("wall_street_journal", "technology", 300), ("cnbc", "top", 120), ("techmeme", "top", 300), ("techcrunch", "all", 600),
+    ("bleeping_computer", "all", 600), ("ars_technica", "all", 600), ("the_verge", "all", 600), ("solidot", "all", 900),
+    ("hot_baidu", "realtime", 600), ("hot_toutiao", "board", 600), ("hot_zhihu", "board", 600), ("hot_douyin", "board", 900),
+    ("hot_tieba", "board", 1200), ("hot_thepaper", "board", 900), ("hot_tencent", "board", 900), ("hot_bluesky", "trending", 900),
+    ("hot_new_york_times", "most_viewed", 1800), ("hot_google_trends", "us", 1800), ("hot_google_trends", "gb", 3600),
+    ("hot_google_trends", "jp", 3600),
+    ("china_pboc", "announcements", 300), ("china_safe", "announcements", 900), ("china_mofcom", "announcements", 300),
+    ("china_miit", "announcements", 900), ("us_treasury", "announcements", 300), ("us_state_department", "announcements", 900),
+    ("hong_kong_monetary_authority", "press", 900), ("bank_of_canada", "press", 600), ("reserve_bank_of_australia", "media", 600),
+    ("swiss_national_bank", "news", 600), ("us_bea", "releases", 600), ("white_house", "presidential_actions", 600),
+    ("us_trade_representative", "press", 900), ("eu_council", "press", 900), ("uk_ministries", "downing_street", 900),
+    ("uk_ministries", "treasury", 900), ("gdacs", "alerts", 600),
+)
+# Seconds before and after; an interval the operator chose is left alone.
+COVERAGE_FASTER: Mapping[str, tuple[int, int]] = {
+    "ft_world": (300, 120), "channel_news_asia_news": (300, 120), "new_york_times_world": (300, 120),
+    "china_mfa_announcements": (900, 300), "china_state_council_announcements": (900, 300), "china_stats_announcements": (900, 300),
+    "china_ndrc_announcements": (900, 600), "china_mof_announcements": (900, 600),
+}
+# Two hundred routine notices a day, one in three hundred of them news.
+COVERAGE_RETIRED = ("uk_government_government",)
+
+
+def plan_coverage(current: Mapping[str, Any], base_sources: tuple[Any, ...] = ()) -> tuple[dict[str, Any], dict[str, list[Any]]]:
+    """Add the reviewed newsrooms and authorities; never touch other choices."""
+    result = deepcopy(dict(current))
+    sources = result.setdefault("sources", [])
+    ids = {source["id"] for source in sources} | {source.id for source in base_sources}
+    urls = {source.get("url") for source in sources} | {source.url for source in base_sources}
+    changes: dict[str, list[Any]] = {"added": [], "faster": [], "retired": []}
+    for source in sources:
+        expected = COVERAGE_FASTER.get(source["id"])
+        if expected is not None and source.get("poll_interval_seconds") == expected[0]:
+            source["poll_interval_seconds"] = expected[1]
+            changes["faster"].append(source["id"])
+        if source["id"] in COVERAGE_RETIRED and source.get("enabled", True):
+            source["enabled"] = False
+            changes["retired"].append(source["id"])
+    for entry_id, feed_id, interval in COVERAGE_SELECTION:
+        source_id = f"{entry_id}_{feed_id}"
+        source = NEWS_SOURCE_CATALOG.source_template(
+            entry_id, feed_id, source_id, enabled=True, user_confirmed=True, poll_interval_seconds=interval)
+        if source_id in ids or source["url"] in urls:
+            continue
+        sources.append(source)
+        changes["added"].append(source)
+        ids.add(source_id)
+        urls.add(source["url"])
+    return result, changes

@@ -1,5 +1,5 @@
 import type {
-  AttentionSettings, AttentionSnapshot, EventVerdict,
+  SocialSnapshot, AiJob, AiSettings, AiSnapshot, AttentionSettings, AttentionSnapshot, EventVerdict,
   AdminJob,
   AdminAuthAuditResponse,
   AdminUserResponse,
@@ -265,6 +265,15 @@ export class AdminApi {
   saveAttention(settings: AttentionSettings, revision: number): Promise<{ revision: number }> {
     return this.request('/api/attention', { method: 'POST', body: JSON.stringify(settings), headers: { 'If-Match': `"${revision}"` } })
   }
+  social(hours = 48): Promise<SocialSnapshot> { return this.request(`/api/social?hours=${hours}`) }
+  ai(): Promise<AiSnapshot> { return this.request('/api/ai') }
+  saveAi(settings: AiSettings, revision: number): Promise<{ revision: number }> {
+    return this.request('/api/ai', { method: 'POST', body: JSON.stringify(settings), headers: { 'If-Match': `"${revision}"` } })
+  }
+  refreshAiModels(): Promise<{ job: AiJob }> { return this.request('/api/ai/refresh', { method: 'POST', body: '{}' }) }
+  tryAiModel(model: string): Promise<{ job: AiJob }> { return this.request('/api/ai/trial', { method: 'POST', body: JSON.stringify({ model }) }) }
+  resumeAi(): Promise<{ resumed: boolean }> { return this.request('/api/ai/resume', { method: 'POST', body: '{}' }) }
+  aiJob(id: string): Promise<{ job: AiJob }> { return this.request(`/api/jobs/${encodeURIComponent(id)}`) }
   eventFeedback(key: string, verdict: EventVerdict): Promise<{ saved: boolean }> {
     return this.request(`/api/news-events/${encodeURIComponent(key)}/feedback`, { method: 'POST', body: JSON.stringify({ verdict }) })
   }

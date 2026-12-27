@@ -12,14 +12,19 @@ from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from . import __version__
+from .ai_gateway import GATEWAY_SCOPE
+from .ai_models import (
+    DEFAULT_CHAINS, LATEST_PREFIX, TASK_DIGEST, TASKS, AiSettings, digest_chain, latest_in_family, model_family, resolve_chain,
+)
 from .attention import AttentionSettings
 from .auth import AdminAuth, AuthContext, AuthError, LoginBlockedError
 from .config import AdminConfig, ConfigError, _parse_analysis, _parse_digest, _parse_rule, _parse_source
 from .coverage_model import MODEL_KIND, CoverageModel
 from .digest import DigestDocument
+from .digest_selection import is_technology
 from .events import EventListItem, EventWorkspaceConflict, event_lifecycle
 from .event_review import event_match_evidence, event_quality
 from .manual_events import ManualEventError, parse_manual_event
@@ -33,6 +38,8 @@ from .places import PlaceLookupError, PlaceLookupLimited, PlaceProvider, PlaceRe
 from .providers import DEFAULT_PROVIDER_REGISTRY, ProviderRegistry
 from .qweather import QWeatherError, QWeatherProvider
 from .reminders import ReminderError, parse_reminder
+from .social_topics import DIGEST_MIN_VALUE, present_topic
+from .sqlite_ai import AiSettingsConflict
 from .sqlite_attention import AttentionConflict
 from .util import sanitize_error
 
@@ -616,10 +623,12 @@ def _digest_payload(digest: DigestDocument, *, details: bool) -> dict[str, Any]:
         "published_at": digest.published_at,
         "item_count": len(digest.items),
         "source_count": len(digest.coverage),
+        "social_count": len(digest.social),
         "web_path": f"/digests/{urllib.parse.quote(digest.digest_key, safe='')}",
     }
     if not details:
         return payload
+    payload["social"] = [item.to_payload() for item in digest.social]
     items: list[dict[str, Any]] = []
     for item in digest.items:
         item_payload: dict[str, Any] = {
@@ -639,6 +648,7 @@ def _digest_payload(digest: DigestDocument, *, details: bool) -> dict[str, Any]:
             "links": list(item.links),
             "source_tiers": list(item.source_tiers),
             "handling": item.handling,
+            "section": "technology" if is_technology(item) else "news",
             "facts": asdict(item.facts) if item.facts is not None else None,
         }
         # Event-centric projections are optional during the migration. Keep the
@@ -736,6 +746,46 @@ def _news_event_payload(item: EventListItem) -> dict[str, Any]:
     }
 
 
+def _social_payload(database: ControlPlaneRepository, *, hours: int, now: int) -> dict[str, Any]:
+    """Accepted hot topics with where and how long they were seen."""
+    store = database.social
+    topics = [item for item in store.list_topics(since=now - hours * 3600, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE]
+    return {
+        "window_hours": hours, "server_time": now, "totals": store.totals(since=now - hours * 3600),
+        "topics": [{
+            **present_topic(item).to_payload(), "original": item.title, "detail": item.detail, "last_seen_at": item.last_seen_at,
+            "reviewed": item.judged_by is not None,
+            "boards": [{"name": board.board, "rank": board.best_rank, "last_rank": board.last_rank, "url": board.url, "last_seen_at": board.last_seen_at}
+                       for board in sorted(item.boards, key=lambda board: board.best_rank)],
+        } for item in topics],
+    }
+
+
+def _ai_payload(database: ControlPlaneRepository, *, summary_chain: Sequence[str], now: int) -> dict[str, Any]:
+    """Model choice, what the gateway offers, health and recent use."""
+    store = database.ai
+    settings, revision = store.load_settings()
+    catalogue = store.list_catalogue()
+    available = store.available_models()
+    defaults = {**DEFAULT_CHAINS, TASK_DIGEST: tuple(summary_chain)}
+    families = sorted({parsed[0] for item in available if (parsed := model_family(item)) is not None})
+    return {
+        "settings": settings.to_payload(), "revision": revision, "models": catalogue,
+        "catalogue_at": store.catalogue_time(), "server_time": now,
+        "families": [{"value": f"{LATEST_PREFIX}{family}", "family": family, "current": latest_in_family(family, available)}
+                     for family in families],
+        "tasks": {task: {
+            "default": list(defaults[task]),
+            "resolved": list(resolve_chain(settings.models.get(task) or defaults[task], available)
+                             or resolve_chain(defaults[task], available)),
+        } for task in TASKS},
+        "gateway": store.health_details(GATEWAY_SCOPE),
+        "usage": store.usage(since=now - 30 * 86400),
+        "links": store.link_totals(since=now - 7 * 86400),
+        "waiting_review": len(database.attention.list_events_needing_review(since=now - 86400, limit=200)),
+    }
+
+
 def _attention_payload(database: ControlPlaneRepository, *, hours: int, now: int) -> dict[str, Any]:
     """Settings, recent decisions and model use for the attention page."""
     store = database.attention
@@ -754,7 +804,6 @@ def _attention_payload(database: ControlPlaneRepository, *, hours: int, now: int
         "settings": settings.to_payload(), "revision": revision, "window_hours": hours,
         "decisions": store.list_decisions(since=now - hours * 3600, limit=80),
         "totals": store.decision_totals(since=now - hours * 3600),
-        "usage": store.judge_usage(since=now - 30 * 86400),
         "feedback": store.feedback_summary(since=now - 90 * 86400),
         "learned": learned, "unassessed": store.unassessed_count(),
     }
@@ -848,7 +897,7 @@ def make_handler(
                 return "operations:write"
             if path.startswith("/api/event-facts"):
                 return "events:write"
-            if path.startswith(("/api/weather/providers", "/api/attention")):
+            if path.startswith(("/api/weather/providers", "/api/attention", "/api/ai")):
                 return "settings:write"
             if path.startswith(("/api/sources", "/api/source-bundles", "/api/rules", "/api/test-source")):
                 return "sources:write"
@@ -1060,6 +1109,21 @@ def make_handler(
                     self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid source ID", "code": "invalid_source_id"})
                     return
                 self._json(HTTPStatus.OK, {"source_id": source_id, "audit": audit})
+                return
+            if path == "/api/social":
+                try:
+                    hours = int(query.get("hours", ["48"])[0])
+                    if not 1 <= hours <= 720:
+                        raise ValueError
+                except ValueError:
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": "social window must be between 1 and 720 hours", "code": "invalid_window"})
+                    return
+                self._json(HTTPStatus.OK, _social_payload(database, hours=hours, now=int(time.time())))
+                return
+            if path == "/api/ai":
+                analysis = store.read().get("analysis", {})
+                chain = digest_chain(str(item or "") for item in (analysis.get("api_model"), *analysis.get("api_model_fallbacks", ())))
+                self._json(HTTPStatus.OK, _ai_payload(database, summary_chain=chain, now=int(time.time())))
                 return
             if path == "/api/attention":
                 try:
@@ -1455,6 +1519,29 @@ def make_handler(
                         attention_settings, expected_revision=expected_revision, actor=actor, now=int(time.time()))
                     self._json(HTTPStatus.OK, {"revision": revision, "restart_required": False})
                     return
+                if path == "/api/ai":
+                    if expected_revision is None:
+                        raise AdminError("If-Match is required for AI settings changes")
+                    ai_settings = AiSettings.from_payload(data)
+                    revision = database.ai.save_settings(
+                        ai_settings, expected_revision=expected_revision, actor=actor, now=int(time.time()))
+                    self._json(HTTPStatus.OK, {"revision": revision, "restart_required": False})
+                    return
+                if path == "/api/ai/resume":
+                    database.ai.clear_pauses()
+                    self._json(HTTPStatus.OK, {"resumed": True})
+                    return
+                if path in {"/api/ai/refresh", "/api/ai/trial"}:
+                    request: dict[str, Any] = {}
+                    if path.endswith("/trial"):
+                        model = data.get("model")
+                        if not isinstance(model, str) or model not in database.ai.available_models():
+                            raise AdminError("trial needs a text model the gateway offers")
+                        request = {"model": model}
+                    job = database.create_admin_job(
+                        "ai_trial" if request else "ai_refresh", request, actor, int(time.time()), ttl_seconds=1800)
+                    self._json(HTTPStatus.ACCEPTED, {"job": _public(job)})
+                    return
                 if path.startswith("/api/news-events/") and path.endswith("/feedback"):
                     event_key = urllib.parse.unquote(path[len("/api/news-events/"):-len("/feedback")])
                     verdict = data.get("verdict")
@@ -1849,7 +1936,7 @@ def make_handler(
                     self._json(HTTPStatus.OK, {"changed": changed})
                     return
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not found", "code": "not_found"})
-            except AttentionConflict as exc:
+            except (AttentionConflict, AiSettingsConflict) as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "revision_conflict"})
             except EventWorkspaceConflict as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "event_revision_conflict"})

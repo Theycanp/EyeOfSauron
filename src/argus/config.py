@@ -41,7 +41,7 @@ class ServiceConfig:
     max_delivery_retry_seconds: int
     max_delivery_attempts: int = 12
     max_delivery_age_seconds: int = 604800
-    max_source_concurrency: int = 4
+    max_source_concurrency: int = 8
     source_start_jitter_seconds: int = 15
     heartbeat_interval_seconds: int = 15
     incident_retention_days: int = 365
@@ -263,7 +263,7 @@ def _parse_service(raw: Any) -> ServiceConfig:
         max_delivery_retry_seconds=_bounded_int(data, "max_delivery_retry_seconds", "service", 30, 86400),
         max_delivery_attempts=_bounded_int({"max_delivery_attempts": data.get("max_delivery_attempts", 12)}, "max_delivery_attempts", "service", 1, 1000),
         max_delivery_age_seconds=_bounded_int({"max_delivery_age_seconds": data.get("max_delivery_age_seconds", 604800)}, "max_delivery_age_seconds", "service", 60, 31536000),
-        max_source_concurrency=_bounded_int({"max_source_concurrency": data.get("max_source_concurrency", 4)}, "max_source_concurrency", "service", 1, 64),
+        max_source_concurrency=_bounded_int({"max_source_concurrency": data.get("max_source_concurrency", 8)}, "max_source_concurrency", "service", 1, 64),
         source_start_jitter_seconds=_bounded_int({"source_start_jitter_seconds": data.get("source_start_jitter_seconds", 15)}, "source_start_jitter_seconds", "service", 0, 3600),
         heartbeat_interval_seconds=_bounded_int({"heartbeat_interval_seconds": data.get("heartbeat_interval_seconds", 15)}, "heartbeat_interval_seconds", "service", 5, 300),
         incident_retention_days=_bounded_int({"incident_retention_days": data.get("incident_retention_days", 365)}, "incident_retention_days", "service", 1, 3650),

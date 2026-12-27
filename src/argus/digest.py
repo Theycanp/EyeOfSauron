@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from .config import DigestConfig
 from .digest_operations import DigestRunRepository
 from .digest_selection import present_judged_cluster, select_digest_clusters
+from .ai_models import AiUnavailable
 from .event_clustering import cluster_events, event_match_score
 from .event_pool import EventPoolProjector
 from .events import (
@@ -30,6 +31,7 @@ from .events import (
 )
 from .reminders import next_daily_occurrence
 from .regions import effective_region_weights, region_weight
+from .social_topics import DigestTopic, present_topic, select_for_digest
 from .runtime_io import run_network_call
 from .util import sanitize_error
 
@@ -41,6 +43,8 @@ _COVERAGE_STATUSES = frozenset(
 )
 DIGEST_RETRY_INTERVAL_SECONDS = 3600
 DIGEST_RETRY_WINDOW_SECONDS = 5 * 3600
+# How soon to look again when no model could be asked at all.
+DIGEST_WAIT_SECONDS = 600
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +184,8 @@ class DigestDocument:
     created_at: int
     status: str = "draft"
     published_at: int | None = None
+    # What moved the public that day, kept apart from the news by weight.
+    social: tuple[DigestTopic, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.digest_key or len(self.digest_key) > 128:
@@ -777,6 +783,9 @@ class DigestBuilder:
             )
         )
         summary = _digest_summary(clusters, coverage)
+        social = self._social_topics(period_start, period_end)
+        if social:
+            summary += f" 另有 {len(social)} 个社会热点。"
         return DigestDocument(
             digest_key=digest_key,
             version=0,
@@ -789,7 +798,16 @@ class DigestBuilder:
             items=clusters,
             coverage=coverage,
             created_at=created_at,
+            social=social,
         )
+
+    def _social_topics(self, period_start: int, period_end: int) -> tuple[DigestTopic, ...]:
+        store = getattr(self.repository, "social", None)
+        if store is None:
+            return ()
+        told = store.published_topic_ids(since=period_start - 3 * 86400)
+        topics = [item for item in store.list_topics(since=period_start, until=period_end) if item.topic_id not in told]
+        return tuple(present_topic(item) for item in select_for_digest(topics))
 
     def _clusters_from_event_pool(
         self, items: Sequence[Any], *, source_ids: Sequence[str] | None = None
@@ -1160,6 +1178,10 @@ class DigestScheduler:
             fallback = replace(document, summary=document.summary + " AI 总结暂时失败，已先发送算法版日报。")
             published = self._publish(fallback, now)
             self._start_retry(published, now, error)
+            if isinstance(exc, AiUnavailable):
+                retry = self._get_retry(published.digest_key)
+                if retry is not None:
+                    self._postpone_retry(retry, now, error)
             return published
         published = self._publish(polished, now)
         success = getattr(self.repository, "record_digest_success", None)
@@ -1183,6 +1205,12 @@ class DigestScheduler:
             raise ValueError("digest contains duplicate cluster keys before inference")
         if len({item.source_id for item in evidence.coverage}) != len(evidence.coverage):
             raise ValueError("digest contains duplicate source coverage before inference")
+        assert self.summarizer is not None
+        prepare, settle = getattr(self.summarizer, "prepare", None), getattr(self.summarizer, "settle", None)
+        if prepare is not None:
+            # Raises while every model rests. Nothing has been asked then, so it
+            # must neither use up an attempt nor appear in the run journal.
+            prepare()
         digest_reserver = getattr(repository, "reserve_digest_api_call", None)
         if digest_reserver is not None:
             allowed = digest_reserver(document.digest_key, limit=5, now=now)
@@ -1195,9 +1223,12 @@ class DigestScheduler:
         # connection owner's event-loop thread.
         journal = repository if isinstance(repository, DigestRunRepository) else None
         attempt_id = journal.start_digest_attempt(document.digest_key, now=now) if journal else None
-        assert self.summarizer is not None
         try:
-            summary = await run_network_call(self.summarizer.summarize, evidence)
+            try:
+                summary = await run_network_call(self.summarizer.summarize, evidence)
+            finally:
+                if settle is not None:
+                    settle()
             with_api_summary(document, summary, created_at=now)
         except BaseException as exc:
             if journal is not None and attempt_id is not None:
@@ -1224,6 +1255,9 @@ class DigestScheduler:
         try:
             summary = await self._summarize(document, now)
             polished = with_api_summary(document, summary, created_at=now)
+        except AiUnavailable as exc:
+            self._postpone_retry(retry, now, sanitize_error(exc))
+            return document
         except Exception as exc:
             error = sanitize_error(exc)
             attempts = retry.attempts + 1
@@ -1260,6 +1294,15 @@ class DigestScheduler:
             self._retry_memory[document.digest_key] = DigestRetryState(
                 document.digest_key, document.version, 1, now + DIGEST_RETRY_INTERVAL_SECONDS, deadline, "pending", error
             )
+
+    def _postpone_retry(self, retry: DigestRetryState, now: int, error: str) -> None:
+        """Look again soon; only the deadline ends a wait for the gateway."""
+        next_at = min(retry.retry_deadline_at, now + DIGEST_WAIT_SECONDS)
+        recorder = getattr(self.repository, "record_digest_retry", None)
+        if recorder is not None:
+            recorder(retry.digest_key, attempts=retry.attempts, status="pending", next_attempt_at=next_at, last_error=error, now=now)
+        else:
+            self._retry_memory[retry.digest_key] = replace(retry, next_attempt_at=next_at, last_error=error)
 
     def _record_retry_failure(
         self, digest_key: str, retry: DigestRetryState, attempts: int, now: int, error: str

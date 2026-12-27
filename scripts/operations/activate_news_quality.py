@@ -1,7 +1,8 @@
 """Preview and explicitly activate the news-quality operating choices.
 
 Two independent, reversible changes: poll a few leading sources more often, and
-switch the optional model review on with a small daily cap. Without ``--apply``
+switch the model tasks (push review, digest review, same-event judgement) on or
+off. Models themselves are chosen on the AI page. Without ``--apply``
 nothing is written. Operator-owned values that already differ are left alone.
 """
 from __future__ import annotations
@@ -24,7 +25,6 @@ POLL_SECONDS = {
     "channel_news_asia_news": (900, 300), "new_york_times_world": (900, 300), "financial_times_global_economy": (900, 300),
     "ecb_press_releases": (900, 300), "bank_of_japan_whats_new": (900, 300), "bank_of_england_news": (900, 300),
 }
-DAILY_CALLS = 40
 
 
 def plan_sources(payload: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -42,8 +42,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--expect-revision", type=int, required=True)
-    parser.add_argument("--review", choices=("keep", "on", "off"), default="keep", help="model review of candidate events")
-    parser.add_argument("--daily-calls", type=int, default=DAILY_CALLS)
+    parser.add_argument("--ai", choices=("keep", "on", "off"), default="keep", help="all optional model tasks")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     base = load_config(args.config, include_managed=False)
@@ -57,14 +56,12 @@ def main() -> None:
             parser.error(f"configuration changed: expected {args.expect_revision}, found {revision}")
         planned, changed = plan_sources(active["payload"] if active else {})
         config = load_config(args.config, managed_override=planned)
-        settings, attention_revision = database.attention.load_settings()
-        reviewed = settings if args.review == "keep" else replace(
-            settings, ai_push_enabled=args.review == "on", ai_digest_enabled=args.review == "on", ai_daily_calls=args.daily_calls)
-        print(json.dumps({
-            "revision": revision, "faster_sources": changed, "attention_revision": attention_revision,
-            "review_push": reviewed.ai_push_enabled, "review_digest": reviewed.ai_digest_enabled,
-            "daily_calls": reviewed.ai_daily_calls,
-        }, ensure_ascii=False), flush=True)
+        settings, ai_revision = database.ai.load_settings()
+        wanted = settings if args.ai == "keep" else replace(
+            settings, review_pushes=args.ai == "on", review_digest=args.ai == "on", link_events=args.ai == "on",
+            sort_hot_topics=args.ai == "on")
+        print(json.dumps({"revision": revision, "faster_sources": changed, "ai_revision": ai_revision,
+                          "ai": wanted.to_payload()}, ensure_ascii=False), flush=True)
         if not args.apply:
             print("Preview only; nothing changed.")
             return
@@ -75,9 +72,9 @@ def main() -> None:
             print("configuration revision", store.write(
                 planned, actor="operations:news-quality", reason="Poll leading news sources every five minutes",
                 expected_revision=revision))
-        if reviewed != settings:
-            print("attention revision", database.attention.save_settings(
-                reviewed, expected_revision=attention_revision, actor="operations:news-quality", now=int(time.time())))
+        if wanted != settings:
+            print("AI settings revision", database.ai.save_settings(
+                wanted, expected_revision=ai_revision, actor="operations:news-quality", now=int(time.time())))
     finally:
         database.close()
 

@@ -221,6 +221,24 @@ class EventGrouper:
             self._index.setdefault(token, set()).add(key)
         return group
 
+    def merge(self, sources: Sequence[str], target: str) -> None:
+        """Move the members of ``sources`` into ``target``."""
+        for key in sources:
+            group = self.groups.pop(key, None)
+            if group is None:
+                continue
+            for _, vector, _ in group.members:
+                for token in vector.title:
+                    keys = self._index.get(token)
+                    if keys is not None:
+                        keys.discard(key)
+                        if not keys:
+                            del self._index[token]
+            rows = {str(row["id"]): row for row in group.rows}
+            for identifier, vector, at in group.members:
+                row = rows.get(identifier)
+                self.insert(target, identifier, vector, at, str(row.get("publisher", "")) if row is not None else "", row)
+
     def expire(self, before: int) -> int:
         old = [key for key, group in self.groups.items() if group.last_at < before]
         for key in old:

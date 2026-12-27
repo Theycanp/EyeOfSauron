@@ -15,6 +15,7 @@ from typing import Any, Mapping
 from .config import SourceConfig
 from .market import MarketCollector
 from .host import HostHealthCollector
+from .hot_boards import HotBoardCollector
 from .models import FeedFetchResult, Observation, SourceState
 from .providers import (
     DEFAULT_PROVIDER_REGISTRY,
@@ -409,6 +410,7 @@ _COLLECTOR_FACTORIES = {
     "rss": RssCollector,
     "official_list": OfficialListCollector,
     "youtube": _build_youtube_collector,
+    "hot_board": HotBoardCollector,
     "market": MarketCollector,
     "imap": ImapCollector,
     "x": XCollector,

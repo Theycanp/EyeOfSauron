@@ -12,6 +12,7 @@ from argus.config import load_config, parse_source_config
 from argus.database import Database
 from argus.models import SourceState
 from argus.news_rollout import (
+    plan_coverage,
     plan_disaster_signal_policy,
     plan_event_metadata,
     plan_official_news,
@@ -31,6 +32,9 @@ def main() -> None:
         "--disaster-signal-policy", action="store_true",
         help="retain only globally significant JMA evidence while preserving global alerts",
     )
+    mode.add_argument("--coverage", action="store_true", help="broad coverage reviewed in December 2026")
+    parser.add_argument("--skip-failing", action="store_true",
+                        help="leave out additions that cannot be read now instead of refusing the whole rollout")
     args = parser.parse_args()
     base = load_config(args.config, include_managed=False)
     if base.service.managed_sources_path is None:
@@ -46,6 +50,10 @@ def main() -> None:
             planned, additions = plan_disaster_signal_policy(current)
         elif args.event_metadata:
             planned, additions = plan_event_metadata(current)
+        elif args.coverage:
+            planned, changes = plan_coverage(current, base.sources)
+            additions = changes["added"]
+            print(json.dumps({name: changes[name] for name in ("faster", "retired")}, ensure_ascii=False), flush=True)
         else:
             planned, additions = (plan_runtime_audit(current) if args.runtime_audit
                                   else plan_official_news(current, base.sources))
@@ -57,14 +65,34 @@ def main() -> None:
             source = parse_source_config(raw)
             state = SourceState(source.id, False, None, None, None, None, 0, False, None)
             result = build_collector(source).fetch(state)
-            return {"source": source.id, "items": len(result.observations),
+            return {"source": source.id, "items": len(result.observations) or len(result.hot_entries),
                     "newest": max((item.published_at for item in result.observations), default=None),
                     "warnings": result.warnings}
 
+        def attempt(raw):
+            try:
+                return probe(raw)
+            except Exception as exc:
+                if not args.skip_failing:
+                    raise
+                return {"source": raw["id"], "error": f"{type(exc).__name__}: {exc}"[:200]}
+
         # Every addition must fetch and parse successfully before any write.
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for result in pool.map(probe, additions):
+        failing = set()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for result in pool.map(attempt, additions):
                 print(json.dumps(result, ensure_ascii=False, default=str), flush=True)
+                if "error" in result:
+                    failing.add(result["source"])
+        # Only a source this plan adds may be left out; one that is configured
+        # already keeps its place, whatever this single attempt said.
+        failing -= {item["id"] for item in current.get("sources", [])}
+        if failing:
+            planned["sources"] = [item for item in planned["sources"] if item["id"] not in failing]
+            for rule in planned.get("rules", []):
+                if isinstance(rule.get("source_ids"), list):
+                    rule["source_ids"] = [item for item in rule["source_ids"] if item not in failing]
+            print(json.dumps({"left_out": sorted(failing)}, ensure_ascii=False), flush=True)
         if not args.apply or planned == current:
             print("preview passed; no configuration changes")
             return
@@ -76,6 +104,7 @@ def main() -> None:
                                reason=("reduce JMA to low-frequency globally significant evidence"
                                        if args.disaster_signal_policy else
                                        "fill legacy Fed source metadata" if args.event_metadata else
+                                       "broaden news coverage after the December 2026 source review" if args.coverage else
                                        "runtime audit: host monitoring, API digest, official sources and JMA correction"
                                        if args.runtime_audit else "activate user-requested CN/JP/US/international official sources"),
                                expected_revision=args.expect_revision)

@@ -1,0 +1,148 @@
+"""SQLite adapter for hot-list topics and the digest section made of them."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any, Sequence
+
+from .models import HotEntry
+from .social_topics import (
+    MIN_SIGHTINGS, PROMINENT_RANK, TOPIC_WINDOW, BoardSighting, SocialTopic, SocialVerdict, same_phrase, topic_key, topic_shape,
+)
+
+if TYPE_CHECKING:
+    from .database import Database
+
+
+def migrate_social(database: Database) -> None:
+    """Additive schema 32."""
+    connection = database.connection
+    with database.unit_of_work():
+        if int(connection.execute("PRAGMA user_version").fetchone()[0]) >= 32:
+            return
+        for statement in (
+            "CREATE TABLE IF NOT EXISTS hot_topics (id INTEGER PRIMARY KEY, title TEXT NOT NULL, region TEXT NOT NULL CHECK(region IN ('CN','INTL')), "
+            "state TEXT NOT NULL CHECK(state IN ('new','accepted','rejected','merged')), first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, "
+            "category TEXT, value INTEGER CHECK(value BETWEEN 1 AND 5), headline_zh TEXT NOT NULL DEFAULT '', reason_zh TEXT NOT NULL DEFAULT '', "
+            "judged_by TEXT, judged_at INTEGER, merged_into INTEGER REFERENCES hot_topics(id) ON DELETE SET NULL)",
+            "CREATE INDEX IF NOT EXISTS hot_topics_state_idx ON hot_topics(state,last_seen_at)",
+            "CREATE INDEX IF NOT EXISTS hot_topics_merged_idx ON hot_topics(merged_into) WHERE merged_into IS NOT NULL",
+            "CREATE TABLE IF NOT EXISTS hot_topic_boards (topic_id INTEGER NOT NULL REFERENCES hot_topics(id) ON DELETE CASCADE, "
+            "board TEXT NOT NULL, title_key TEXT NOT NULL, weight REAL NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, url TEXT NOT NULL, "
+            "best_rank INTEGER NOT NULL, last_rank INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, "
+            "sightings INTEGER NOT NULL, PRIMARY KEY(board,title_key,topic_id))",
+            "CREATE INDEX IF NOT EXISTS hot_topic_boards_topic_idx ON hot_topic_boards(topic_id)",
+            "CREATE INDEX IF NOT EXISTS hot_topic_boards_seen_idx ON hot_topic_boards(last_seen_at)",
+            "CREATE TABLE IF NOT EXISTS digest_social (digest_id INTEGER PRIMARY KEY REFERENCES digests(id) ON DELETE CASCADE, payload_json TEXT NOT NULL)",
+        ):
+            connection.execute(statement)
+        connection.execute("PRAGMA user_version=32")
+
+
+class SQLiteSocial:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.connection = database.connection
+
+    def record_board(self, board: str, region: str, weight: float, entries: Sequence[HotEntry], now: int) -> int:
+        """Store one reading of one list; returns how many topics are new."""
+        since = now - TOPIC_WINDOW
+        created = 0
+        with self.database.unit_of_work():
+            known = {str(row[0]): int(row[1]) for row in self.connection.execute(
+                "SELECT title_key,topic_id FROM hot_topic_boards WHERE board=? AND last_seen_at>=?", (board, since))}
+            shapes: list[tuple[int, frozenset[str]]] | None = None
+            for entry in entries:
+                key = topic_key(entry.title)
+                topic = known.get(key)
+                if topic is None:
+                    if shapes is None:
+                        shapes = [(int(row[0]), topic_shape(str(row[1]))) for row in self.connection.execute(
+                            "SELECT b.topic_id,b.title FROM hot_topic_boards b JOIN hot_topics t ON t.id=b.topic_id "
+                            "WHERE t.region=? AND b.last_seen_at>=?", (region, since))]
+                    shape = topic_shape(entry.title)
+                    topic = next((identifier for identifier, other in shapes if same_phrase(shape, other)), None)
+                    if topic is None:
+                        topic = int(self.connection.execute(
+                            "INSERT INTO hot_topics(title,region,state,first_seen_at,last_seen_at) VALUES(?,?,'new',?,?)",
+                            (entry.title, region, now, now)).lastrowid or 0)
+                        created += 1
+                    known[key] = topic
+                    shapes.append((topic, shape))
+                self.connection.execute(
+                    "INSERT INTO hot_topic_boards(topic_id,board,title_key,weight,title,detail,url,best_rank,last_rank,first_seen_at,last_seen_at,"
+                    "sightings) VALUES(?,?,?,?,?,?,?,?,?,?,?,1) ON CONFLICT(board,title_key,topic_id) DO UPDATE SET weight=excluded.weight,"
+                    "detail=CASE WHEN LENGTH(excluded.detail)>LENGTH(detail) THEN excluded.detail ELSE detail END,"
+                    "url=CASE WHEN excluded.url!='' THEN excluded.url ELSE url END,best_rank=MIN(best_rank,excluded.best_rank),"
+                    "last_rank=excluded.last_rank,last_seen_at=excluded.last_seen_at,sightings=sightings+1",
+                    (topic, board, key, weight, entry.title, entry.detail, entry.url, entry.rank, entry.rank, now, now))
+                self.connection.execute("UPDATE hot_topics SET last_seen_at=? WHERE id=?", (now, topic))
+        return created
+
+    def _topics(self, rows: Sequence[Any]) -> list[SocialTopic]:
+        boards: dict[int, dict[str, BoardSighting]] = defaultdict(dict)
+        for row in self.connection.execute(
+                "SELECT * FROM hot_topic_boards WHERE topic_id IN (SELECT value FROM json_each(?)) ORDER BY best_rank,first_seen_at",
+                (json.dumps([int(row["id"]) for row in rows]),)):
+            # A list may carry one topic under several phrases; it counts once.
+            group = boards[int(row["topic_id"])]
+            item = BoardSighting(str(row["board"]), float(row["weight"]), int(row["best_rank"]), int(row["last_rank"]), int(row["first_seen_at"]),
+                                 int(row["last_seen_at"]), int(row["sightings"]), str(row["title"]), str(row["detail"]), str(row["url"]))
+            other = group.get(item.board)
+            group[item.board] = item if other is None else BoardSighting(
+                other.board, other.weight, min(other.best_rank, item.best_rank), item.last_rank if item.last_seen_at > other.last_seen_at else other.last_rank,
+                min(other.first_seen_at, item.first_seen_at), max(other.last_seen_at, item.last_seen_at), other.sightings + item.sightings,
+                other.title, max(other.detail, item.detail, key=len), other.url or item.url)
+        return [SocialTopic(
+            int(row["id"]), str(row["title"]), str(row["region"]), str(row["state"]), int(row["first_seen_at"]), int(row["last_seen_at"]),
+            tuple(boards[int(row["id"])].values()), row["category"], row["value"], str(row["headline_zh"]), str(row["reason_zh"]), row["judged_by"],
+        ) for row in rows]
+
+    def list_unjudged(self, *, since: int, limit: int) -> list[SocialTopic]:
+        return self._topics(self.connection.execute(
+            "SELECT t.* FROM hot_topics t WHERE t.state='new' AND t.last_seen_at>=? AND EXISTS (SELECT 1 FROM hot_topic_boards b "
+            "WHERE b.topic_id=t.id AND (b.sightings>=? OR b.best_rank<=?)) ORDER BY t.first_seen_at,t.id LIMIT ?",
+            (since, MIN_SIGHTINGS, PROMINENT_RANK, limit)).fetchall())
+
+    def list_topics(self, *, since: int, state: str = "accepted", limit: int = 200, until: int | None = None) -> list[SocialTopic]:
+        """Most valued and hottest first."""
+        topics = self._topics(self.connection.execute(
+            "SELECT * FROM hot_topics WHERE state=? AND last_seen_at>=? AND first_seen_at<? ORDER BY value DESC,last_seen_at DESC,id DESC LIMIT ?",
+            (state, since, 2**62 if until is None else until, limit)).fetchall())
+        return sorted(topics, key=lambda item: (-(14.0 * (item.value or 0) + 0.5 * item.heat), item.topic_id))
+
+    def save_verdict(self, topic_id: int, verdict: SocialVerdict, *, model: str | None, now: int) -> None:
+        with self.database.unit_of_work():
+            self.connection.execute(
+                "UPDATE hot_topics SET state=?,category=?,value=?,headline_zh=?,reason_zh=?,judged_by=?,judged_at=? WHERE id=? AND state!='merged'",
+                ("accepted" if verdict.social else "rejected", verdict.category if verdict.social else None, verdict.value if verdict.social else None,
+                 verdict.headline_zh, verdict.reason_zh, model, now, topic_id))
+
+    def merge(self, topic_id: int, target_id: int) -> None:
+        if topic_id == target_id:
+            raise ValueError("a topic cannot be merged into itself")
+        with self.database.unit_of_work():
+            target = self.connection.execute("SELECT first_seen_at,last_seen_at,state FROM hot_topics WHERE id=?", (target_id,)).fetchone()
+            source = self.connection.execute("SELECT first_seen_at,last_seen_at FROM hot_topics WHERE id=?", (topic_id,)).fetchone()
+            if target is None or source is None or target["state"] == "merged":
+                raise ValueError("topic no longer exists")
+            self.connection.execute("UPDATE OR REPLACE hot_topic_boards SET topic_id=? WHERE topic_id=?", (target_id, topic_id))
+            self.connection.execute("UPDATE hot_topics SET state='merged',merged_into=? WHERE id=?", (target_id, topic_id))
+            self.connection.execute("UPDATE hot_topics SET first_seen_at=?,last_seen_at=? WHERE id=?", (
+                min(target["first_seen_at"], source["first_seen_at"]), max(target["last_seen_at"], source["last_seen_at"]), target_id))
+
+    def published_topic_ids(self, *, since: int) -> frozenset[int]:
+        """Topics a digest already told the reader about."""
+        return frozenset(int(row[0]) for row in self.connection.execute(
+            "SELECT json_extract(item.value,'$.topic_id') FROM digest_social s JOIN digests d ON d.id=s.digest_id, json_each(s.payload_json) item "
+            "WHERE d.period_end>=? AND d.status='published'", (since,)) if row[0] is not None)
+
+    def totals(self, *, since: int) -> dict[str, int]:
+        return {str(row[0]): int(row[1]) for row in self.connection.execute(
+            "SELECT state,COUNT(*) FROM hot_topics WHERE first_seen_at>=? GROUP BY state", (since,))}
+
+    def cleanup(self, cutoff: int, now: int) -> None:
+        """Chatter goes after a week; accepted topics follow the retention."""
+        self.connection.execute(
+            "DELETE FROM hot_topics WHERE last_seen_at<? OR (state!='accepted' AND last_seen_at<?)", (cutoff, now - 7 * 86400))

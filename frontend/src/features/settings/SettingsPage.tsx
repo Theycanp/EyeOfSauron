@@ -24,15 +24,19 @@ const DEFAULT_ANALYSIS: AnalysisConfig = {
 }
 const DEFAULT_DIGEST: DigestConfig = { enabled: false, timezone: 'Asia/Shanghai', daily_time: '20:00', item_limit: 50, observation_limit: 5000, notify: true, public_base_url: '', api_summary: true, prompt_id: 'digest', prompt_version: 4 }
 
+function analysisDraft(analysis: AnalysisConfig | null | undefined): AnalysisConfig {
+  return { ...DEFAULT_ANALYSIS, ...(analysis || {}), region_weights: { ...DEFAULT_ANALYSIS.region_weights, ...(analysis?.region_weights || {}) } }
+}
+
 export function SettingsPage({ status, health, revisions, revisionTotal, busy, analysis, prompts, analysisError, onSaveAnalysis, digest, onSaveDigest, onSavePrompt, advancedKind, advancedJson, onAdvancedKind, onAdvancedJson, onLoadExample, onSaveAdvanced, onRollback }: SettingsPageProps) {
   const [page, setPage] = useState(1)
-  const [draft, setDraft] = useState<AnalysisConfig>(DEFAULT_ANALYSIS)
+  const [draft, setDraft] = useState<AnalysisConfig>(() => analysisDraft(analysis))
   const [analysisDirty, setAnalysisDirty] = useState(false)
   const [selectedPrompt, setSelectedPrompt] = useState<PromptTemplate | null>(null)
   const [promptId, setPromptId] = useState('triage')
   const [promptVersion, setPromptVersion] = useState(1)
   const [promptText, setPromptText] = useState('')
-  const [digestDraft, setDigestDraft] = useState<DigestConfig>(DEFAULT_DIGEST)
+  const [digestDraft, setDigestDraft] = useState<DigestConfig>(() => ({ ...DEFAULT_DIGEST, ...(digest || {}) }))
   const [digestDirty, setDigestDirty] = useState(false)
   const visible = pageSlice(revisions, page, 10)
   const desired = health.desiredRevision
@@ -46,7 +50,7 @@ export function SettingsPage({ status, health, revisions, revisionTotal, busy, a
 
   useEffect(() => {
     if (analysisDirty) return
-    const timer = window.setTimeout(() => setDraft({ ...DEFAULT_ANALYSIS, ...(analysis || {}), region_weights: { ...DEFAULT_ANALYSIS.region_weights, ...(analysis?.region_weights || {}) } }), 0)
+    const timer = window.setTimeout(() => setDraft(analysisDraft(analysis)), 0)
     return () => window.clearTimeout(timer)
   }, [analysis, analysisDirty])
   useEffect(() => {

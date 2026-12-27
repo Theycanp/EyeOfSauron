@@ -54,10 +54,10 @@ def day_output(connection: sqlite3.Connection, day: str, *, legacy: bool) -> Day
         members: dict[str, list[tuple[int, ReportSignal]]] = {}
         for row in connection.execute(
                 "SELECT r.observation_id,r.event_id,o.salience,o.publisher,o.published_at,json_extract(o.assessment_json,'$.kind'),"
-                "o.source_tier FROM event_reports r JOIN observations o ON o.id=r.observation_id "
+                "o.source_tier,o.title FROM event_reports r JOIN observations o ON o.id=r.observation_id "
                 "WHERE o.published_at>=? AND o.published_at<?", (since, until)):
             members.setdefault(str(row[1]), []).append(
-                (int(row[0]), ReportSignal(float(row[2] or 0), str(row[3]), int(row[4]), str(row[5] or "event"), str(row[6]))))
+                (int(row[0]), ReportSignal(float(row[2] or 0), str(row[3]), int(row[4]), str(row[5] or "event"), str(row[6]), str(row[7]))))
         for key, reports in members.items():
             salience, _ = event_salience([signal for _, signal in reports])
             for identifier, signal in reports:

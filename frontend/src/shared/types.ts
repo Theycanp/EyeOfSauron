@@ -1,6 +1,6 @@
 export type JsonRecord = Record<string, unknown>
 
-export type SourceKind = 'rss' | 'official_list' | 'youtube' | 'x' | 'market' | 'imap' | 'host'
+export type SourceKind = 'rss' | 'official_list' | 'youtube' | 'x' | 'market' | 'imap' | 'host' | 'hot_board'
 export type IncidentStatus = 'open' | 'recovered' | 'recorded'
 export type Tone = 'positive' | 'warning' | 'negative' | 'info' | 'neutral'
 export type AdminJobStatus = 'queued' | 'running' | 'succeeded' | 'completed' | 'failed' | 'cancelled' | 'expired'
@@ -424,6 +424,7 @@ export interface AdminJob extends JsonRecord {
 }
 
 export interface NewsCatalogFeed extends JsonRecord {
+  settings?: Record<string, unknown>
   id: string
   label: string
   section: string
@@ -438,7 +439,7 @@ export interface NewsCatalogEntry extends JsonRecord {
   publisher: string
   homepage_url: string
   access_model: 'public' | 'mixed' | 'subscription' | 'licensed'
-  integration_mode: 'verified_rss' | 'verified_official_list' | 'user_confirmed_official_url' | 'licensed_provider'
+  integration_mode: 'verified_rss' | 'verified_official_list' | 'verified_hot_board' | 'user_confirmed_official_url' | 'licensed_provider'
   source_kind?: SourceKind
   region?: string
   source_tier?: string
@@ -609,7 +610,28 @@ export interface DigestSummary extends JsonRecord {
   published_at?: number | null
   item_count: number
   source_count: number
+  social_count?: number
   web_path?: string
+}
+
+export interface SocialTopic {
+  topic_id: number
+  title: string
+  reason: string
+  category: string
+  value: number
+  region: 'CN' | 'INTL'
+  heat: number
+  boards: Array<{ name: string; rank: number; last_rank?: number; url?: string; last_seen_at?: number }>
+  url: string
+  first_seen_at: number
+}
+
+export interface SocialSnapshot {
+  window_hours: number
+  server_time: number
+  totals: Partial<Record<'new' | 'accepted' | 'rejected' | 'merged', number>>
+  topics: Array<SocialTopic & { original: string; detail: string; last_seen_at: number; reviewed: boolean }>
 }
 
 export interface DigestProviderAttempt {
@@ -663,6 +685,7 @@ export interface DigestRun {
 
 export interface DigestItem extends JsonRecord {
   cluster_key: string
+  section?: 'news' | 'technology'
   /** Stable event identity when the event-centric digest projection is enabled. */
   event_key?: string
   event_id?: string
@@ -774,10 +797,63 @@ export interface AttentionSettings {
   daily_limit: number
   story_cooldown_hours: number
   gated_rules: string[]
-  ai_push_enabled: boolean
-  ai_digest_enabled: boolean
-  ai_daily_calls: number
 }
+
+export type AiTask = 'review' | 'link' | 'social' | 'digest'
+export type AiErrorKind = 'quota' | 'auth' | 'rate' | 'missing' | 'network' | 'server' | 'output'
+
+export interface AiSettings {
+  review_pushes: boolean
+  review_digest: boolean
+  link_events: boolean
+  sort_hot_topics: boolean
+  daily_calls: number
+  models: Partial<Record<AiTask, string[]>>
+}
+
+export interface AiTrial {
+  tested_at: number
+  duration_ms: number
+  review_right?: number
+  review_total?: number
+  link_right?: number
+  link_total?: number
+  cost_usd?: number
+  error_kind?: AiErrorKind
+  error?: string
+}
+
+export interface AiModel {
+  model_id: string
+  display_name: string
+  kind: 'text' | 'image' | 'audio' | 'other'
+  available: boolean
+  first_seen_at: number
+  last_seen_at: number
+  failures: number
+  blocked_until: number
+  error_kind: AiErrorKind | null
+  error: string | null
+  last_ok_at: number | null
+  last_failed_at: number | null
+  trial: AiTrial | null
+}
+
+export interface AiSnapshot {
+  settings: AiSettings
+  revision: number
+  models: AiModel[]
+  catalogue_at: number | null
+  server_time: number
+  families: Array<{ value: string; family: string; current: string | null }>
+  tasks: Record<AiTask, { default: string[]; resolved: string[] }>
+  gateway: { failures: number; blocked_until: number; kind: AiErrorKind | null; error: string | null; last_ok_at: number | null; last_failed_at: number | null }
+  usage: Array<{ budget_day: string; purpose: 'push' | 'digest' | 'link' | 'social' | 'summary' | 'trial'; model: string; calls: number; items: number; failed: number; input_tokens: number; output_tokens: number; average_ms: number | null }>
+  links: { checked: number; same: number }
+  waiting_review: number
+}
+
+export interface AiJob { id: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error?: string | null; result?: Record<string, unknown> | null }
 
 export interface AttentionDecision {
   event_key: string
@@ -800,7 +876,6 @@ export interface AttentionSnapshot {
   window_hours: number
   decisions: AttentionDecision[]
   totals: Partial<Record<'push' | 'hold' | 'suppress', number>>
-  usage: Array<{ budget_day: string; purpose: 'push' | 'digest' | 'trial'; model: string; calls: number; events: number; failed: number; input_tokens: number; output_tokens: number }>
   feedback: Partial<Record<EventVerdict, number>>
   learned: { trained_at: number; examples: number; vocabulary: number; rising: string[] } | null
   unassessed: number
@@ -959,6 +1034,7 @@ export interface DigestCoverage extends JsonRecord {
 
 export interface DigestDetail extends DigestSummary {
   items?: DigestItem[]
+  social?: SocialTopic[]
   coverage?: DigestCoverage[]
 }
 

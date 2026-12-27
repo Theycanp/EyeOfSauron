@@ -9,21 +9,27 @@ import socket
 import time
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 from . import __version__
 from .adapters import build_collector
+from .ai_gateway import ModelRouter
+from .ai_models import AiUnavailable, ModelError
+from .ai_trial import run_trial
 from .analysis import NEWS_SOURCE_KINDS, analyze_observation
 from .analysis_orchestrator import AnalysisOrchestrator
 from .attention_engine import AttentionEngine
 from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from .content import ContentFetchError, PublicDocumentFetcher
 from .digest import DigestScheduler
-from .event_judge import EventJudge
+from .event_judge import EventJudge, RoutedEventJudge
+from .event_linker import EventLinker, RoutedLinkJudge
 from .event_pool import EventPoolProjector
+from .hot_boards import BOARD_FORMATS
+from .social_topics import BATCH as SOCIAL_BATCH, SocialDesk
 from .event_fact_projection import EventFactProjector
 from .config import AppConfig, parse_source_config
 from .persistence import RuntimeRepository
@@ -41,6 +47,11 @@ from .weather import (
 LOGGER = logging.getLogger("argus")
 EVENT_POOL_VERSION = "2"
 EVENT_POOL_REBUILD_SECONDS = 48 * 3600
+MODEL_LIST_SECONDS = 6 * 3600
+# Other sources cover a news feed that is away for less than this.
+NEWS_OUTAGE_SECONDS = 3600
+# How often the day's leading events are reviewed ahead of the digest.
+ROLLING_REVIEW_SECONDS = 1800
 # The bundled prior saw three months of news; only a comparable local sample
 # may replace it.
 MINIMUM_LOCAL_EXAMPLES = 8000
@@ -101,6 +112,15 @@ def retry_delay(attempts: int, maximum: int) -> int:
     return min(maximum, 5 * (2**exponent))
 
 
+def first_seen_time(stated: datetime, received: datetime) -> datetime:
+    """Best publication time for an item that only states its day.
+
+    A source polled every few minutes shows a new item soon after publication:
+    on the stated day the first sight is the time, later the end of that day is.
+    """
+    return min(received, stated + timedelta(days=1, seconds=-1))
+
+
 class ArgusService:
     def __init__(
         self,
@@ -116,6 +136,7 @@ class ArgusService:
         weather_provider: WeatherProvider | None = None,
         local_weather_provider: LocalWeatherProvider | None = None,
         event_judge: EventJudge | None = None,
+        model_router: ModelRouter | None = None,
     ) -> None:
         self.config = config
         self.database = database
@@ -128,7 +149,13 @@ class ArgusService:
         self.digest_scheduler = digest_scheduler
         self.event_pool = EventPoolProjector(database)
         self.attention = AttentionEngine(
-            database.attention, self.event_pool, topic=config.ntfy.default_topic, judge=event_judge)
+            database.attention, self.event_pool, topic=config.ntfy.default_topic,
+            judge=event_judge or (RoutedEventJudge(model_router) if model_router is not None else None))
+        self.model_router = model_router
+        self.social_desk = SocialDesk(
+            database.social, model_router, link_judge=RoutedLinkJudge(model_router) if model_router is not None else None)
+        self.event_linker = EventLinker(
+            database.attention, self.event_pool, RoutedLinkJudge(model_router) if model_router is not None else None)
         if digest_scheduler is not None:
             # One projector owns the live grouping; digest preparation only
             # asks it to catch up.
@@ -194,6 +221,7 @@ class ArgusService:
                 now,
                 duration_ms=int((time.monotonic() - started) * 1000),
                 error_kind=type(last_error).__name__,
+                min_outage_seconds=NEWS_OUTAGE_SECONDS if source_config.kind in {*NEWS_SOURCE_KINDS, "hot_board"} else 0,
             )
             self.database.mark_source_runtime(source_id, "degraded", now_epoch(), last_error)
             LOGGER.warning(
@@ -211,9 +239,11 @@ class ArgusService:
         annotated = tuple(
             replace(
                 item,
-                # Some official pages carry a scheduled or mistyped future date.
-                # Nothing can have been published after it was collected.
-                published_at=min(item.published_at, received_at),
+                published_at=(first_seen_time(item.published_at, received_at)
+                              if state.initialized and item.attributes.get("published_date_only")
+                              # Some official pages carry a scheduled or mistyped future
+                              # date. Nothing was published after it was collected.
+                              else min(item.published_at, received_at)),
                 attributes={
                     "region": source_config.region,
                     "source_tier": source_config.source_tier,
@@ -240,6 +270,11 @@ class ArgusService:
             now_epoch(),
             "; ".join(result.warnings) if result.warnings else None,
         )
+        if result.hot_entries:
+            board = BOARD_FORMATS[str(source_config.settings["board_format"])]
+            label = source_config.publisher if source_config.publisher != "谷歌趋势" else f"谷歌趋势（{source_config.section}）"
+            created = self.database.social.record_board(label, board.region, board.weight, result.hot_entries, now)
+            LOGGER.debug("hot_board_read source=%s entries=%d new=%d", source_id, len(result.hot_entries), created)
         if result.warnings:
             LOGGER.warning(
                 "source_poll_degraded source=%s warnings=%s",
@@ -951,6 +986,111 @@ class ArgusService:
             except TimeoutError:
                 pass
 
+    async def _rolling_review_loop(self) -> None:
+        """Review the day's leading events ahead of the digest, beside the push
+        decisions so that neither waits for the other."""
+        delay = 300.0
+        while not self.stop_event.is_set():
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+            delay = float(ROLLING_REVIEW_SECONDS)
+            if self.stop_event.is_set():
+                return
+            try:
+                now = now_epoch()
+                await self.attention.review_digest_window(now - 86400, now, now)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.error("rolling_review_failed error=%s", sanitize_error(exc))
+
+    async def _social_loop(self) -> None:
+        """Sort new hot-list topics into matters of public concern and the rest."""
+        while not self.stop_event.is_set():
+            sorted_now = 0
+            try:
+                settings, _ = self.database.ai.load_settings()
+                self.social_desk.enabled = settings.sort_hot_topics
+                sorted_now = await self.social_desk.process_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.error("social_worker_failed error=%s", sanitize_error(exc))
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=5.0 if sorted_now >= SOCIAL_BATCH else 120.0)
+            except TimeoutError:
+                pass
+
+    async def refresh_models(self, now: int) -> list[str]:
+        """Ask the gateway what it offers, so new models can be chosen."""
+        assert self.model_router is not None
+        try:
+            models = await run_network_call(self.model_router.transport.list_models, timeout=20)
+        except ModelError as exc:
+            raise AiUnavailable(exc.kind, str(exc)) from exc
+        added = self.database.ai.save_catalogue(models, now)
+        if added:
+            LOGGER.info("ai_models_added count=%d models=%s", len(added), ",".join(added)[:300])
+        return added
+
+    async def _model_loop(self) -> None:
+        """Keep the model list current and serve requests of the AI page."""
+        next_refresh = 0
+        while not self.stop_event.is_set():
+            try:
+                now = now_epoch()
+                if now >= next_refresh:
+                    next_refresh = now + MODEL_LIST_SECONDS
+                    try:
+                        await self.refresh_models(now)
+                    except AiUnavailable as exc:
+                        next_refresh = now + 900
+                        LOGGER.warning("ai_model_list_failed kind=%s error=%s", exc.kind, sanitize_error(exc))
+                await self.process_model_job_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.error("ai_model_worker_failed error=%s", sanitize_error(exc))
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=2.0)
+            except TimeoutError:
+                pass
+
+    async def process_model_job_once(self) -> bool:
+        assert self.model_router is not None
+        store = self.database.ai
+        job = self.database.claim_admin_job("ai_refresh", now_epoch())
+        if job is not None:
+            try:
+                added = await self.refresh_models(now_epoch())
+                self.database.finish_admin_job(str(job["id"]), now_epoch(), result={"added": added})
+            except AiUnavailable as exc:
+                self.database.finish_admin_job(str(job["id"]), now_epoch(), error=exc)
+            return True
+        job = self.database.claim_admin_job("ai_trial", now_epoch())
+        if job is None:
+            return False
+        request = job.get("request")
+        model = str(request.get("model", "")) if isinstance(request, Mapping) else ""
+        settings, _ = store.load_settings()
+        call = store.begin_call("trial", 1, model=model, daily_limit=settings.daily_calls, now=now_epoch())
+        if call is None:
+            self.database.finish_admin_job(str(job["id"]), now_epoch(), error=RuntimeError("已达到每日调用上限"))
+            return True
+        result = {**await run_network_call(run_trial, self.model_router.transport, model), "tested_at": now_epoch()}
+        failed = result.get("error_kind")
+        store.finish_call(call, input_tokens=result["input_tokens"], output_tokens=result["output_tokens"],
+                          duration_ms=result["duration_ms"], error_kind=failed, error=result.get("error"))
+        if failed:
+            self.model_router.report_failure(model, ModelError(failed, str(result["error"])))
+        else:
+            self.model_router.report_success(model)
+        store.save_trial(model, result)
+        self.database.finish_admin_job(str(job["id"]), now_epoch(), result=result)
+        return True
+
     async def _attention_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
@@ -961,7 +1101,14 @@ class ArgusService:
                     continue
                 settings, _ = self.database.attention.load_settings()
                 self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
-                await self.attention.process_once()
+                try:
+                    await self.event_linker.process_once()
+                except Exception as exc:
+                    # Linking improves decisions; it must never prevent them.
+                    LOGGER.error("event_linker_failed error=%s", sanitize_error(exc))
+                grown = self.event_linker.grown()
+                await self.attention.process_once(also=grown)
+                self.event_linker.settle_grown(grown)
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
@@ -1042,7 +1189,7 @@ class ArgusService:
                     job_id,
                     now_epoch(),
                     result={
-                        "observations": len(result.observations),
+                        "observations": len(result.observations) or len(result.hot_entries),
                         "elapsed_ms": int((time.monotonic() - started) * 1000),
                         "not_modified": result.not_modified,
                         "warnings": list(result.warnings),
@@ -1111,6 +1258,10 @@ class ArgusService:
                 group.create_task(self._event_fact_loop(), name="event-facts")
                 group.create_task(self._attention_loop(), name="attention")
                 group.create_task(self._news_quality_loop(), name="news-quality")
+                group.create_task(self._social_loop(), name="social-topics")
+                group.create_task(self._rolling_review_loop(), name="rolling-review")
+                if self.model_router is not None:
+                    group.create_task(self._model_loop(), name="ai-models")
                 if self.weather_provider is not None:
                     group.create_task(self._weather_loop(), name="weather")
                 if self.local_weather_provider is not None:
@@ -1138,7 +1289,10 @@ class ArgusService:
     async def run_once(self, deliver: bool = False) -> None:
         await asyncio.gather(*(self.poll_source_once(source.id) for source in self.config.sources if source.id in self.collectors))
         self.process_event_pool_once()
-        await self.attention.process_once()
+        await self.event_linker.process_once()
+        grown = self.event_linker.grown()
+        await self.attention.process_once(also=grown)
+        self.event_linker.settle_grown(grown)
         if self.analysis_orchestrator is not None:
             await self.analysis_orchestrator.process_once()
         while await self.process_content_fetch_once():

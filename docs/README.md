@@ -29,7 +29,9 @@ Start here:
 14. `TIBO_RESETS.md` — Tibo 重置公告的信源调查、启用脚本、可靠性边界、
     验证与后续完成确认方案。
 
-15. `NEWS_QUALITY.md` — 新闻重要性、事件归并、推送决策、AI 复核、评测方法与回退。
+15. `NEWS_QUALITY.md` — 新闻重要性、事件归并、推送决策、评测方法与回退。
+16. `AI_MODELS.md` — 模型选择页、备用链、失败与额度处理、同一事件判断、用量。
+17. `SOCIAL_TOPICS.md` — 社会热点：热榜来源、筛选标准、日报板块和未接入的平台。
 
 Reference documents:
 

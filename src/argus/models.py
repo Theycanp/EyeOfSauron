@@ -63,6 +63,16 @@ class AlertCandidate:
 
 
 @dataclass(frozen=True, slots=True)
+class HotEntry:
+    """One line of a public hot list, in the order of that list."""
+
+    rank: int
+    title: str
+    detail: str = ""
+    url: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class FeedFetchResult:
     observations: tuple[Observation, ...]
     etag: str | None
@@ -70,6 +80,7 @@ class FeedFetchResult:
     not_modified: bool = False
     cursor: str | None = None
     warnings: tuple[str, ...] = ()
+    hot_entries: tuple[HotEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

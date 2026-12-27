@@ -14,6 +14,7 @@ from http.server import HTTPServer
 from pathlib import Path
 
 from argus.admin import ManagedConfigStore, make_handler
+from argus.ai_gateway import ListedModel
 from argus.attention import AttentionReport, AttentionSettings, decide_attention
 from argus.auth import AdminAuth
 from argus.database import Database
@@ -40,6 +41,7 @@ class AttentionHttpTests(unittest.TestCase):
                                            "event", True, ("主要央行利率决定",))
                 database.attention.record_decision(
                     "decision", decide_attention([headline], now=now, settings=AttentionSettings()), now=now, topic="eos-news")
+                database.ai.save_catalogue([ListedModel("gpt-6-luna", "Luna"), ListedModel("gpt-image-2", "Image")], now)
                 server = HTTPServer(("127.0.0.1", 0), make_handler(
                     ManagedConfigStore(root / "managed.json", database=database), database, ""))
                 ready.put(server)
@@ -93,6 +95,23 @@ class AttentionHttpTests(unittest.TestCase):
                 self.assertTrue(call("/api/news-events/decision/feedback", {"verdict": "should_push"}, reader)["saved"])
                 self.assertEqual(400, status("/api/news-events/decision/feedback", {"verdict": "whatever"}, reader))
                 self.assertEqual(400, status("/api/attention?hours=0", credentials=reader))
+                self.assertEqual(401, status("/api/ai"))
+                ai = call("/api/ai", credentials=reader)
+                self.assertEqual(["gpt-image-2", "gpt-6-luna"], sorted((item["model_id"] for item in ai["models"]), key=len, reverse=True))
+                self.assertEqual([("latest:luna", "gpt-6-luna")], [(item["value"], item["current"]) for item in ai["families"]])
+                self.assertTrue(ai["tasks"]["review"]["default"])
+                chosen = {**ai["settings"], "link_events": True, "models": {"link": ["latest:luna"]}}
+                self.assertEqual(403, status("/api/ai", chosen, reader, 0))
+                self.assertEqual(400, status("/api/ai", {**chosen, "models": {"link": ["gpt-image-2"]}}, admin, 0))
+                self.assertEqual(1, call("/api/ai", chosen, admin, 0)["revision"])
+                self.assertEqual(409, status("/api/ai", chosen, admin, 0))
+                self.assertEqual(["gpt-6-luna"], call("/api/ai", credentials=reader)["tasks"]["link"]["resolved"])
+                self.assertEqual(403, status("/api/ai/trial", {"model": "gpt-6-luna"}, reader))
+                self.assertEqual(400, status("/api/ai/trial", {"model": "gpt-image-2"}, admin))
+                job = call("/api/ai/trial", {"model": "gpt-6-luna"}, admin)["job"]
+                self.assertEqual("queued", call(f"/api/jobs/{job['id']}", credentials=admin)["job"]["status"])
+                self.assertEqual("ai_refresh", call("/api/ai/refresh", {"now": True}, admin)["job"]["kind"])
+                self.assertTrue(call("/api/ai/resume", {"now": True}, admin)["resumed"])
                 event = call("/api/news-events?hours=28", credentials=reader)["events"][0]
                 self.assertEqual(("should_push", "hold"), (event["insight"]["feedback"], event["insight"]["outcome"]))
             finally:

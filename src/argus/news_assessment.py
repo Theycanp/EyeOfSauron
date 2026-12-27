@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .coverage_model import CoverageModel
 from .news_text import extract_features, normalize_text
@@ -82,7 +82,7 @@ _TOP_BANKS = r"o:(?:fed|ecb|boj|pboc)"
 _RATE = r"k:rate(?:hike|cut|hold)"
 _LEADER = (r"(?:president|prime minister|\bpm\b|premier|chancellor|king|queen|pope|supreme leader|secretary[- ]general|"
            r"head of state|vice[- ]president|\bvp\b|foreign minister|defen[cs]e minister|finance minister|"
-           r"central bank (?:governor|chief)|总统|总理|首相|主席|国王|最高领袖|秘书长|大統領|総理)")
+           r"central bank (?:governor|chief)|(?:bank of \w+|reserve bank|\bfed\b|\becb\b|\bboj\b|\bboe\b) (?:governor|chair\w*|president|chief)|(?:央行|人民银行)行长|总统|总理|首相|主席|国王|最高领袖|秘书长|大統領|総理)")
 
 # Each entry is one auditable reason. ``tokens`` runs over canonical tokens, so
 # it covers English, Chinese and Japanese spellings at once.
@@ -103,7 +103,7 @@ _IMPACTS: tuple[_Impact, ...] = (
         r"(?:贷款市场报价利率|lpr).{0,12}(?:下调|下降)")),
     _Impact("利率变动", 10, 2, "economy", tokens=_rx(_RATE)),
     _Impact("战争或政变", 52, 5, "security", text=_rx(
-        r"\bdeclares? war\b|\binvades\b|\bseizes? power in\b|\bmilitary coup\b|\bcoup (?:topples|ousts)|\bnuclear (?:strike|attack) on\b|"
+        r"\bdeclares? war\b|\binvades\b|\bseizes? power in\b|\bmilitary coup\b|\b(?:stages?|staged|launch\w*|attempts?) (?:a |an )?(?:\w+ )?coup\b|\bcoup (?:topples|ousts)|\bnuclear (?:strike|attack) on\b|"
         r"\b(?:declares?|imposes?) martial law\b|宣战|发动政变|宣布戒严|全面入侵|宣戦")),
     _Impact("战争或停火", 30, 4, "security", text=_rx(
         r"\binvasion (?:begins|of)\b|\bcoup\b(?! de grace)|martial law|政变|戒严|入侵")),
@@ -117,12 +117,15 @@ _IMPACTS: tuple[_Impact, ...] = (
     _Impact("军事行动或对峙", 22, 4, "security", text=_rx(
         r"shoots? down|shot down|scrambles? (?:jets|fighters)|airspace (?:violation|breach|closed)|military drills?|"
         r"maritime drills?|naval blockade|blockade|troops (?:enter|cross|deploy|mass)|deploys? .{0,20}(?:troops|carrier|warships?)|"
-        r"mobili[sz]ation|ballistic missile|军演|演训|击落|封锁|发射.{0,8}导弹|弾道ミサイル|highest alert")),
+        r"mobili[sz]ation|ballistic missile|\b(?:test\w*|test-fir\w+|fir(?:es|ed|ing)|launch\w*)\b.{0,40}\bmissiles?\b|\bmissiles?\b.{0,20}\b(?:tests?|launch\w*)\b|死于.{0,8}空袭|空袭.{0,12}(?:打死|丧生)|"
+        r"军演|演训|击落|封锁|发射.{0,8}导弹|弾道ミサイル|highest alert")),
     _Impact("恐怖袭击或枪击", 26, 5, "security", text=_rx(
         r"terror(?:ist)? attack|mass shooting|suicide bomb|car bomb|assassinat|hostages?|gunm[ae]n .{0,30}kill|恐怖袭击|枪击|遇刺|人质")),
     _Impact("领导层突变", 32, 5, "politics", text=_rx(
         rf"{_LEADER}.{{0,60}}(?:resign|steps? down|stepping down|oust|removed|impeach|convict|arrest|dies\b|dead\b|killed|assassinat|"
-        rf"no[- ]confidence|辞职|下台|弹劾|去世|逝世|被罢免|辞任)|(?:oust|impeach|topple|resignation of|death of)\w*.{{0,40}}{_LEADER}|罢免")),
+        rf"no[- ]confidence|辞职|下台|弹劾|去世|逝世|被罢免|辞任)|"
+        # "Ousted PM returns" describes a person; "ousts PM" reports an act.
+        rf"(?:\bousts?\b|\bousting\b|impeach|topple|resignation of|death of)\w*.{{0,40}}{_LEADER}|罢免")),
     _Impact("领导层突变", 26, 4, "politics", tokens=_rx(r"p:xi.*(?:~resign|~probe|purge)|(?:~resign|~probe|purge).*p:xi")),
     _Impact("反对派或参选资格", 20, 3, "politics", text=_rx(
         r"barred from (?:running|office|politics)|(?:voids?|disqualif\w+|bans?|jails?) .{0,40}(?:candidate|presidential bid|opposition leader)|opposition leader .{0,30}(?:arrest|jail|detain|kill)")),
@@ -187,9 +190,9 @@ _IMPACTS: tuple[_Impact, ...] = (
         r"earthquake|tsunami|hurricane|typhoon|cyclone|wildfires?|floods?|landslide|explosion|blast\b|plane crash|(?:jet|helicopter|train|ferry|bus) (?:crash|collision|derail|capsiz)|derail|collapse[sd]?\b.{0,20}(?:building|bridge|mine)|"
         r"blackout|power outage|oil spill|地震|洪水|爆炸|火灾|坠毁|山体滑坡|事故|噴火|火山")),
     _Impact("公共卫生", 20, 4, "health", text=_rx(
-        r"public health emergency|pandemic|outbreak|\bebola\b|cholera|bird flu|h5n1|mpox|疫情|暴发|霍乱|アウトブレイク")),
+        r"public health emergency|pandemic|outbreak(?! of (?:the )?(?:\w+ )?(?:war|fighting|hostilities|violence|conflict|clashes))|\bebola\b|cholera|bird flu|h5n1|mpox|疫情|暴发|霍乱|アウトブレイク")),
     _Impact("网络攻击或数据泄露", 18, 3, "technology", tokens=_rx(r"k:cyberattack")),
-    _Impact("网络攻击或数据泄露", 13, 3, "technology", text=_rx(r"data breach|ransomware|cyber (?:incident|security incident)|不正アクセス|数据泄露")),
+    _Impact("网络攻击或数据泄露", 13, 3, "technology", text=_rx(r"data breach|ransomware|cyber (?:incident|security incident)|\bexploit\b.{0,60}(?:crypto|million|withdraw)|(?:crypto|bitcoin|stablecoin|exchange|bridge)\b.{0,40}\b(?:hack|exploit|drain|stolen)|不正アクセス|数据泄露")),
     _Impact("技术或监管里程碑", 14, 3, "technology", text=_rx(
         r"(?:ai|artificial intelligence|chips?|semiconductors?|hbm\w*|quantum|reactor|rocket|spacecraft|moon|mars)\b.{0,50}(?:launch|unveil|first|breakthrough|record|ban|rule|regulat|mass (?:output|production)|invest|billion)|"
         r"(?:launch|unveil|first|breakthrough|mass (?:output|production)).{0,50}\b(?:ai|chips?|semiconductors?|quantum|reactor|rocket|spacecraft)\b|人工智能|半导体|芯片")),
@@ -237,7 +240,9 @@ _ROUNDUP_RE = _rx(
     r"\byear in (?:review|a word)\b|\bthe world this (?:year|week)\b|\bdaily news \d|每日|一周|盘点")
 _OPINION_RE = _rx(
     r"^(?:commentary|opinion|analysis|editorial|letter|review|lex|the big read|cna explains|explainer|perspective)\b\s*[:|]|\|\s*(?:opinion|commentary|editorial)\b|"
-    r"\bin my view\b|评论[:：]|社论")
+    r"\bin my view\b|评论[:：]|社论|"
+    r"^习言道|总书记关切事|总书记这样要求|谱新篇|(?:外交|考察)足迹|^(?:学习进行时|时政新闻眼|第一观察|镜观|东西问|国是直通车)|(?:时|锐|快|热|漫|网|述|短)评(?:[:：｜|丨]|$)|"
+    r"^全球媒体聚焦|(?:学者|专家)[:：]|戳破.{0,24}谎言|暴露.{0,20}野心")
 _QUESTION_RE = _rx(r"\?|？|^(?:why|how|what|who|when|where|is|are|can|could|will|should|does|do|did|has)\b|\b(?:here's (?:why|how|what)|explained|inside the|the (?:rise|fall|story|secret) of)\b|^inside\b|^meet\b")
 _SPECULATIVE_RE = _rx(
     r"\b(?:may|might|could|would|likely|unlikely|possible|possibly|expected|expects?|forecast(?:s)? (?:to|for)|poised|set (?:to|for)|due to|looms?|looming|"
@@ -263,7 +268,7 @@ _LIFESTYLE_RE = _rx(
     r"\b(?:football|soccer|premier league|champions league|cricket|rugby|tennis|golf|nba|nfl|nhl|mlb|mls|f1|formula 1|motogp|moto2|olympic\w*|world cup|tour de france|test match|innings|wickets?|"
     r"midfielder|striker|goalkeeper|defender|quarterback|coach|manager says|hat-trick|semi-?finals?|play-?offs?|grand slam|biathlon|alpine skiing|pga|ufc|wrestl\w+|"
     r"arsenal|chelsea|liverpool|manchester (?:city|united)|man (?:city|united|utd)|tottenham|everton|aston villa|real madrid|barcelona's|juventus|inter milan|bayern|newcastle|fulham|sunderland|burnley|leeds|"
-    r"bowled|batting|batsman|seamer|bowler|ashes|odi|t20|la28|(?<!firing )(?<!death )(?<!bomb )squad|transfer (?:embargo|window|deal|rights)|"
+    r"bowled|batting|batsman|seamer|bowler|ashes|odi|t20|la28|(?:boxing day|melbourne|sydney|perth|brisbane|adelaide|day-night) test(?= |$)(?! (?:flight|launch|of|fire|firing|site|results?))|innings|rain-hit|(?<!firing )(?<!death )(?<!bomb )squad|transfer (?:embargo|window|deal|rights)|"
     r"actor|actress|singer|k-?pop|k-?drama|bts|concert|album|movies?|film festival|netflix series|celebrit\w+|influencer|fashion|recipes?|restaurants?|cocktails?|hotel guide|travel (?:trends|guide)|where to (?:eat|stay|go)|"
     r"skincare|skin|wellness|horoscope|dating|wedding|baby|pets?|zoo|video games?|gaming|grand theft auto|witcher|zelda|novelist|novels|author|museum|exhibition|castle|vogue|sports media|santa|christmas (?:show|shop|market)s?)\b|"
     r"演唱会|足球|体育")
@@ -279,9 +284,10 @@ _ROUTINE_TITLE_RE = _rx(
     r"\b\d{7}/\d{4}\b|\bmanual$|travel advice$|service availability|\bvat notice\b|prices$|\bhow to\b|^(?:apply|check|register|pay|make|report|start|change|appeal|find|sign in|join|keeping|importing|trade with)\b|"
     r"^(?:curiosity blog|perseverance update|apod)\b|factsheet|questions and answers|^daily news \d|^opening remarks|^speech by|video message|courtesy call|"
     r"^\(research paper\)|^\(boj review\)|^jgbs?\b|auction result|treasury discount bills|\baccounts \(|\([a-z]{3}\.\)$|principal figures|"
+    r"\bby (?:county|state\b|metropolitan)|\bfor (?:guam|puerto rico|american samoa|the cnmi|the u\.s\. virgin|the commonwealth of)|^local area|satellite account|"
     r"announces? (?:approval of application|termination of enforcement)|enforcement action with|dates for \d{4}|reappointed|advisory committee|invites? comment|"
     r"^secretary-general of asean|joint sectoral|steering committee|staff recognition|to host .{0,40}(?:meeting|roundtable|forum)|"
-    r"審議会|検討会|分科会|議事録|開催案内|開催について|を開催します|採用情報|募集情報|統計月報|調査の概況|結果の概況|の概況|速報|年報|月報|資料$|表彰|通知|手引|ガイドライン|内示|"
+    r"審議会|検討会|分科会|議事録|開催案内|開催について|を開催します|採用情[報报]|募集情報|統計月報|調査の概況|結果の概況|の概況|速報|年報|月報|資料$|表彰|通知|手引|ガイドライン|内示|"
     r"例行记者会|出席.{0,30}(?:会议|论坛|活动|仪式)|座谈会|培训班|进修班|毕业典礼|调研|会见|工作推进会|工作部署会|现场会|表彰|国债.{0,10}(?:发行|招标)|发行.{0,20}国债|"
     r"不作调整$|青年科学家|棉花产量|价格变动情况$|的批复$|规划》|实施条例$|治理条例$|budget and accounting|视频通话|中标|招标|采购公告")
 _ROUTINE_SOURCES = {
@@ -302,9 +308,9 @@ _KIND_LABELS = {
 }
 
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-                 "dozen": 12, "dozens": 30, "hundreds": 200, "thousands": 2000, "scores": 40,
+                 "several": 4, "many": 8, "dozen": 12, "dozens": 30, "hundreds": 200, "thousands": 2000, "scores": 40,
                  "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "数十": 30, "数百": 200}
-_COUNT = r"(\d[\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|dozens?|hundreds|thousands|scores)"
+_COUNT = r"(\d[\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|dozens?|hundreds|thousands|scores)"
 _CASUALTY_RES = (
     _rx(rf"\b(?:kill(?:s|ed|ing)?|leav(?:es|ing)|left|claims?)\s+(?:at least |more than |over |nearly |about |some |up to )?{_COUNT}\b(?!\s*(?:%|percent|years?|jobs|billion|million|bn|deals?))"),
     _rx(rf"\b{_COUNT}\s+(?:\w+\s+){{0,4}}?(?:killed|dead|die\b|died|feared dead|deaths)"),
@@ -321,6 +327,31 @@ _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)")
 _MAGNITUDE_RE = _rx(
     r"\b(?:first (?:time|since|in)|since (?:19|20)\d\d|(?:\d+|\w+)-year (?:high|low|peak)|record (?:high|low|jump|drop|fall|rise|pace|level)|unprecedented|historic|unexpectedly|surprise|shock|"
     r"biggest|largest|worst|deadliest|sweeping|landmark|extraordinary)\b|首次|历史性|创.{0,6}新(?:高|低)|罕见|史上")
+
+
+# Headlines a technology reader would look for, whatever desk ran them.
+_TECHNOLOGY_RE = _rx(
+    r"\b(?-i:AI|AGI|GPU|HBM\d?\w*|LLMs?|EUV|DRAM|NAND|SpaceX|xAI)\b|\bartificial intelligence\b|\b(?:semi|super)conduct\w+|(?<!fish and )(?<!fish n )\bchip(?:s|maker\w*|making)?\b(?! (?:and|n) (?:dip|fish))|"
+    r"(?<!Jean-)(?<!Jean )\b(?-i:OpenAI|Anthropic|DeepMind|DeepSeek|ChatGPT|Claude|Gemini|Llama|Copilot|Grok|Mistral|Hugging Face|Perplexity|Scale AI|CoreWeave|Palantir|Databricks)\b|"
+    r"\b(?-i:Nvidia|NVIDIA|TSMC|ASML|AMD|Intel|Qualcomm|Broadcom|Arm Holdings|SK [Hh]ynix|Micron|SMIC|Huawei|Foxconn|Hon Hai)\b(?! (?:shows|suggests|reports?|officials?|agenc\w+|chiefs?|sources?|committee|assessment))|"
+    r"\b(?-i:Google|Alphabet|Microsoft|Apple|Meta|Amazon|AWS|Tesla|Tencent|Alibaba|ByteDance|TikTok|Baidu|Xiaomi|Oracle|Salesforce|Starlink|Blue Origin)\b(?! (?:harvest|orchards?|juice|pie|cider|growers?|Martin))|"
+    r"\b(?:quantum (?:comput\w+|chip|startup)|robot(?:s|ics|axis?)?|humanoid|self-driving|autonomous (?:vehicle|driving|car)s?|data cent(?:er|re)s?|cloud (?:computing|service|outage|provider)s?|"
+    r"supercomputer|satellites?|rockets?|spacecraft|lunar lander|fusion (?:energy|reactor|power)|gene editing|crispr|biotech|smartphones?|iphone|android|operating system|software|open[- ]source|"
+    r"startups?|cyber\w*|hack(?:ers?|ed|ing)?|ransomware|vulnerabilit\w+|zero-day|malware|data breach|encryption|algorithm|5g|6g|solid-state batter\w+|ev batter\w+)\b|"
+    r"人工智能|大模型|智能体|芯片|半导体|晶圆|光刻|存储器|算力|数据中心|量子|机器人|自动驾驶|智能驾驶|卫星|火箭|航天器|探测器|开源(?!节流)|操作系统|(?:安全|软件|系统|零日|高危)漏洞|漏洞(?:利用|攻击|修复)|黑客|勒索软件|数据泄露|"
+    r"英伟达|台积电|华为|中芯|英特尔|高通|微软|谷歌|苹果公司|特斯拉|字节跳动|腾讯|阿里云|小米|生成式|人形|脑机|核聚变|基因编辑")
+_NOT_TECHNOLOGY_RE = _rx(
+    r"\brockets? (?:fire|attacks?|barrages?|strikes?|launchers?|hits?|fired|lands?|injur\w+|kill\w*)|\b(?:fires?|fired|launch\w*|barrage of|volley of) (?:\w+ ){0,3}rockets? (?:at|into|from|toward\w*|on|over)\b|"
+    r"\bsatellite (?:images?|imagery|photos?|pictures?|state|town|city)\b|\bhacked to (?:death|pieces)\b|\bhack\w* .{0,20}\b(?:machete|axe|knife)|"
+    r"\bamazon (?:rainforest|river|basin|jungle|deforestation|tribe\w*)|\bin the amazon\b|火箭弹|卫星(?:图像|照片|影像|城)|苹果(?:汁|价格|种植|产量)")
+
+
+def technology_subject(title: str) -> bool:
+    """Names are matched after phrases that only borrow a technical word."""
+    return _TECHNOLOGY_RE.search(_NOT_TECHNOLOGY_RE.sub(" ", normalize_text(title))) is not None
+
+
+_COURT_RE = _rx(r"\b(?:trial|acquit\w*|sentenc\w*|convict\w*|prosecut\w*|verdict|indict\w*|court (?:rules|upholds|jails|clears|hears))\b|判刑|受审|获刑")
 
 
 def _count(value: str) -> int:
@@ -414,7 +445,10 @@ def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher
     reasons: list[str] = []
 
     hits: dict[str, tuple[float, _Impact]] = {}
+    in_court = bool(_COURT_RE.search(title))
     for impact in _IMPACTS:
+        if in_court and impact.label == "战争或停火":
+            continue  # a trial about last year's coup is not a coup
         in_title = bool((impact.text and impact.text.search(title)) or (impact.tokens and impact.tokens.search(tokens)))
         in_lead = not in_title and bool(
             (impact.text and impact.text.search(lead)) or (impact.tokens and impact.tokens.search(lead_tokens)))
@@ -500,6 +534,54 @@ class ReportSignal:
     published_at: int
     kind: str = KIND_EVENT
     source_tier: str = "secondary"
+    title: str = ""
+
+
+_WORD_RE = re.compile(r"[^\W_]+")
+_CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def _headline_shape(title: str) -> frozenset[str]:
+    text = title.casefold()
+    if len(_CJK_RE.findall(text)) >= 6:
+        compact = "".join(_WORD_RE.findall(text))
+        return frozenset(compact[index:index + 2] for index in range(len(compact) - 1))
+    return frozenset(word for word in _WORD_RE.findall(text) if len(word) >= 3)
+
+
+def independent_voices(reports: Sequence[tuple[str, str]]) -> float:
+    """How many newsrooms stand behind an event, from (publisher, headline).
+
+    Papers that print the same agency story under the same headline chose it,
+    which says something about importance, but they did not check it again. Each
+    further one counts half.
+    """
+    shapes: dict[str, set[frozenset[str]]] = {}
+    for publisher, title in reports:
+        name = publisher.strip().casefold()
+        if name:
+            shapes.setdefault(name, set()).add(_headline_shape(title))
+    voices: list[set[frozenset[str]]] = []
+    for name in sorted(shapes):
+        own = {shape for shape in shapes[name] if len(shape) >= 4}
+        joined = [voice for voice in voices if any(
+            5 * len(left & right) >= 4 * len(left | right) for left in own for right in voice)]
+        for voice in joined:
+            voices.remove(voice)
+            own |= voice
+        voices.append(own)
+    return len(voices) + 0.5 * (len(shapes) - len(voices))
+
+
+# Weight of independent confirmation by number of voices, linear in between.
+_CORROBORATION = ((1.0, 0.0), (2.0, 9.0), (3.0, 16.0), (4.0, 21.0), (5.0, 24.0))
+
+
+def corroboration_points(voices: float) -> float:
+    for (left, low), (right, high) in zip(_CORROBORATION, _CORROBORATION[1:]):
+        if voices <= right:
+            return low + (high - low) * max(0.0, voices - left) / (right - left)
+    return _CORROBORATION[-1][1]
 
 
 def event_salience(reports: "list[ReportSignal] | tuple[ReportSignal, ...]") -> tuple[float, tuple[str, ...]]:
@@ -518,7 +600,7 @@ def event_salience(reports: "list[ReportSignal] | tuple[ReportSignal, ...]") -> 
     support = sum(ranked[:3]) / min(3, len(ranked))
     base = 0.75 * strongest + 0.25 * support
     publishers = {report.publisher.strip().casefold() for report in substantive if report.publisher.strip()}
-    corroboration = {0: 0.0, 1: 0.0, 2: 9.0, 3: 16.0, 4: 21.0}.get(len(publishers), 24.0)
+    corroboration = corroboration_points(independent_voices([(report.publisher, report.title) for report in substantive]))
     volume = min(9.0, 3.0 * math.log2(max(1, len(substantive))))
     reasons = []
     if len(publishers) >= 2:
@@ -534,8 +616,9 @@ class EventSalienceAggregate:
     def __init__(self) -> None:
         self.signals: list[ReportSignal] = []
 
-    def step(self, salience: float, publisher: str, published_at: int, kind: str, source_tier: str) -> None:
-        self.signals.append(ReportSignal(float(salience), str(publisher or ""), int(published_at), str(kind), str(source_tier)))
+    def step(self, salience: float, publisher: str, published_at: int, kind: str, source_tier: str, title: str) -> None:
+        self.signals.append(ReportSignal(
+            float(salience), str(publisher or ""), int(published_at), str(kind), str(source_tier), str(title or "")))
 
     def finalize(self) -> float:
         return event_salience(self.signals)[0]

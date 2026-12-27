@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Mapping, Sequence
 
 from .attention import EventJudgement, blended_score
 from .event_similarity import CorpusWeights, cosine, vectorize
+from .news_assessment import technology_subject
 from .regions import region_weight
 
 if TYPE_CHECKING:
@@ -28,6 +29,11 @@ STORY_FLOOR = 0.08
 # Two events this close would read as the same entry twice.
 STORY_DUPLICATE = 0.45
 CANDIDATE_POOL = 200
+# The reader follows technology closely, and general news desks underrate it: a
+# modest preference, and places that a day of wars and rate decisions cannot take.
+TECHNOLOGY_BONUS = 7.0
+TECHNOLOGY_PLACES = 7
+TECHNOLOGY_VALUE = 34.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,11 +56,18 @@ def _similarity(left: _Shape, right: _Shape) -> float:
     return cosine(left.centroid, right.centroid, left.norm, right.norm)
 
 
+def is_technology(cluster: DigestCluster) -> bool:
+    """Most of an event's own headlines are about technology."""
+    titles = list(dict.fromkeys([cluster.title, *(str(report.title) for report in cluster.reports[:12])]))
+    return 2 * sum(technology_subject(title) for title in titles) > len(titles)
+
+
 def cluster_value(cluster: DigestCluster, region_weights: Mapping[str, int], quality: float,
                   judgement: EventJudgement | None) -> float:
     """Reader value on the 0-100 salience scale."""
     interest = max((region_weight(region_weights, region) for region in cluster.regions), default=3)
-    return blended_score(cluster.score * 20.0, judgement) + 1.5 * (interest - 3) + 20.0 * (quality - 1.0)
+    return (blended_score(cluster.score * 20.0, judgement) + 1.5 * (interest - 3) + 20.0 * (quality - 1.0)
+            + (TECHNOLOGY_BONUS if is_technology(cluster) else 0.0))
 
 
 def select_digest_clusters(
@@ -79,6 +92,9 @@ def select_digest_clusters(
     ranked = sorted(clusters, key=lambda item: (
         not forced(item), -values[item.cluster_key], -item.published_at, item.cluster_key))
     pool = ranked[:max(CANDIDATE_POOL, max_items)]
+    # The best technology events compete even when the pool is full of others.
+    present = {item.cluster_key for item in pool}
+    pool += [item for item in ranked if item.cluster_key not in present and is_technology(item)][:4 * TECHNOLOGY_PLACES]
     weights = CorpusWeights()
     shapes = {cluster.cluster_key: _shape(cluster, weights) for cluster in pool}
     penalty = dict.fromkeys(shapes, 0.0)
@@ -96,6 +112,24 @@ def select_digest_clusters(
             overlap = _similarity(shapes[chosen.cluster_key], shapes[other.cluster_key])
             cost = 100.0 if overlap >= STORY_DUPLICATE else STORY_PENALTY * max(0.0, overlap - STORY_FLOOR)
             penalty[other.cluster_key] = max(penalty[other.cluster_key], cost)
+    # The storyline penalties already apply, so these are different subjects.
+    technology = sum(is_technology(item) for item in selected)
+    for item in sorted((item for item in pool if is_technology(item)),
+                       key=lambda item: (-(values[item.cluster_key] - penalty[item.cluster_key]), item.cluster_key)):
+        if technology >= TECHNOLOGY_PLACES:
+            break
+        if values[item.cluster_key] - penalty[item.cluster_key] < TECHNOLOGY_VALUE:
+            break
+        if any(_similarity(shapes[item.cluster_key], shapes[other.cluster_key]) >= STORY_DUPLICATE for other in selected if other.cluster_key in shapes):
+            continue
+        if len(selected) >= max_items:
+            weakest = min((other for other in selected if not forced(other) and not is_technology(other)),
+                          key=lambda other: (values[other.cluster_key], other.cluster_key), default=None)
+            if weakest is None:
+                break
+            selected.remove(weakest)
+        selected.append(item)
+        technology += 1
     if not selected and ranked:
         selected.append(ranked[0])
     # Forced entries are guaranteed a place, not the top of the page.

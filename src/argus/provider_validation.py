@@ -17,6 +17,11 @@ from .providers import (
 from .content import parse_content_policy
 
 
+# Keys of argus.hot_boards.BOARD_FORMATS; repeated because the parsers import
+# the configuration that is validated here.
+HOT_BOARD_FORMATS = frozenset({
+    "baidu", "toutiao", "zhihu", "douyin", "tieba", "thepaper", "tencent", "bluesky", "google_trends", "rss_rank"})
+
 _ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 
@@ -304,7 +309,7 @@ def validate_provider_configuration(
             settings, "content_timeout_seconds", 20, location, 1, 120
         )
         profile = settings.get("entry_filter_profile", "")
-        if profile not in {"", "jma_exceptional_hazards", "jma_global_significance"}:
+        if profile not in {"", "jma_exceptional_hazards", "jma_global_significance", "gdacs_orange_red"}:
             raise ProviderConfigError(f"{location}.entry_filter_profile is unsupported")
         normalized["entry_filter_profile"] = profile
         notification_eligible = settings.get("notification_eligible", True)
@@ -314,7 +319,7 @@ def validate_provider_configuration(
     if enabled:
         _validate_declared_settings(spec, settings, location)
         if kind == "official_list":
-            if settings.get("index_format", "html") not in {"html", "govcn_json"}:
+            if settings.get("index_format", "html") not in {"html", "html_dated", "govcn_json"}:
                 raise ProviderConfigError("unsupported official index format")
             prefixes = settings.get("article_url_prefixes", [])
             if not 1 <= len(prefixes) <= 32:
@@ -331,6 +336,8 @@ def validate_provider_configuration(
             normalized = _validate_market(settings, allowed_hosts, location)
         elif kind == "x":
             normalized = _validate_x(settings, allowed_hosts, location)
+        elif kind == "hot_board" and settings.get("board_format") not in HOT_BOARD_FORMATS:
+            raise ProviderConfigError(f"{location}.board_format is unsupported")
         elif kind == "youtube" and not str(settings.get("channel_id", "")).strip():
             raise ProviderConfigError(f"{location}.channel_id is required")
         elif kind == "imap":

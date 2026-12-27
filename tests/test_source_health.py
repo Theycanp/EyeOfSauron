@@ -1,3 +1,7 @@
+"""Source diagnostics. Written for pytest at first, so the unittest run skipped it."""
+
+import tempfile
+import unittest
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,7 +23,7 @@ def ingest(database, now, *items):
     )
 
 
-def test_health_distinguishes_recovered_failure_from_cumulative_counters(tmp_path: Path):
+def _check_health_distinguishes_recovered_failure_from_cumulative_counters(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
     try:
         ingest(database, NOW - 100)
@@ -40,7 +44,7 @@ def test_health_distinguishes_recovered_failure_from_cumulative_counters(tmp_pat
         database.close()
 
 
-def test_health_counts_ingestion_windows_and_distinct_article_bodies(tmp_path: Path):
+def _check_health_counts_ingestion_windows_and_distinct_article_bodies(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
     try:
         ingest(database, NOW - 8 * 86400, observation("old", "Outside retained window"))
@@ -65,7 +69,7 @@ def test_health_counts_ingestion_windows_and_distinct_article_bodies(tmp_path: P
         database.close()
 
 
-def test_health_content_failure_does_not_mark_collector_unhealthy(tmp_path: Path):
+def _check_health_content_failure_does_not_mark_collector_unhealthy(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
     try:
         ingest(database, NOW - 20)
@@ -85,3 +89,22 @@ def test_health_content_failure_does_not_mark_collector_unhealthy(tmp_path: Path
         assert report["evidence"]["content_failure_kinds"] == {"http_403": 1}
     finally:
         database.close()
+
+
+class SourceHealthTests(unittest.TestCase):
+    def _with_directory(self, check) -> None:  # type: ignore[no-untyped-def]
+        with tempfile.TemporaryDirectory() as directory:
+            check(Path(directory))
+
+    def test_health_distinguishes_recovered_failure_from_cumulative_counters(self) -> None:
+        self._with_directory(_check_health_distinguishes_recovered_failure_from_cumulative_counters)
+
+    def test_health_counts_ingestion_windows_and_distinct_article_bodies(self) -> None:
+        self._with_directory(_check_health_counts_ingestion_windows_and_distinct_article_bodies)
+
+    def test_health_content_failure_does_not_mark_collector_unhealthy(self) -> None:
+        self._with_directory(_check_health_content_failure_does_not_mark_collector_unhealthy)
+
+
+if __name__ == "__main__":
+    unittest.main()

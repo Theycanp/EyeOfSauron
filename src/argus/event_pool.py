@@ -6,7 +6,7 @@ import hashlib
 import logging
 import math
 from dataclasses import replace
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from .event_clustering import (
     cluster_events, event_report_is_context, generic_event_title, reports_conflict,
@@ -14,7 +14,9 @@ from .event_clustering import (
 from .event_identity import (
     EventOccurrenceIdentity, identify_event_occurrence, identify_report_event, identify_semantic_event,
 )
-from .event_similarity import CorpusWeights, EventGroup, EventGrouper, GroupingPolicy, cosine, report_issuer, vectorize
+from .event_similarity import (
+    CorpusWeights, EventGroup, EventGrouper, GroupingPolicy, ReportVector, cosine, report_issuer, report_similarity, vectorize,
+)
 from .events import (
     EventSimilarityRepository,
     EventPoolRepository,
@@ -30,10 +32,24 @@ from .news_assessment import ReportSignal, event_salience, importance_from_salie
 from .news_text import extract_features
 
 
+if TYPE_CHECKING:
+    from .event_linker import LinkCandidate
+
 LOGGER = logging.getLogger("argus.event_pool")
 COMPLETE_SCAN_SECONDS = 1800
 RECENT_SCAN_SECONDS = 2 * 86400
 SAME_SUBJECT_SIMILARITY = 0.35
+# Below this, two events share nothing a reader would call a connection. For an
+# important event a missed duplicate costs more than a few extra questions.
+LINK_FLOOR = 0.12
+LINK_FLOOR_IMPORTANT = 0.07
+LINK_IMPORTANT = 40.0
+# On the labelled days, joins by wording below this score were right three to six
+# times in ten, those above it eight to nine. While a model can be asked, the
+# weaker ones wait for it; without one the lower threshold still applies.
+ASSISTED_JOIN = 0.35
+# How long a report that failed to be placed is left aside.
+REFUSED_SECONDS = 1800
 
 
 class EventPoolProjector:
@@ -65,6 +81,9 @@ class EventPoolProjector:
         self._report_high = 0
         self._last_complete_scan = -COMPLETE_SCAN_SECONDS
         self._now = 0
+        self._refused: dict[int, int] = {}
+        # Set by the linker: true while doubtful pairs can be put to a model.
+        self.assisted: Callable[[], bool] | None = None
 
     @property
     def horizon(self) -> int:
@@ -156,7 +175,7 @@ class EventPoolProjector:
         vector = vectorize(str(observation["title"]), str(observation.get("summary", "")), grouper.weights,
                            issuer=report_issuer(observation))
         matched, score = grouper.match(vector, published_at, accept)
-        if matched is None:
+        if matched is None or (score < ASSISTED_JOIN and self.assisted is not None and self.assisted()):
             return None, 0.0
         event = self.repository.get_event(matched.key)
         return (event, min(1.0, score)) if event is not None else (None, 0.0)
@@ -182,13 +201,69 @@ class EventPoolProjector:
             result[key] = closeness
         return result
 
+    def _retired(self, event_key: str) -> bool:
+        canonical = getattr(self.repository, "canonical_event_key", None)
+        return canonical is not None and canonical(event_key) != event_key
+
+    @property
+    def loaded(self) -> bool:
+        return self._grouper is not None
+
+    def link_candidates(self, event_key: str, *, limit: int) -> tuple[tuple[str, ...], int, list[LinkCandidate]] | None:
+        """Live events that share some unusual wording with this one, closest first."""
+        from .event_linker import LinkCandidate
+
+        grouper = self._grouper
+        group = grouper.groups.get(event_key) if grouper is not None else None
+        if grouper is None or group is None or not group.rows:
+            return None
+        if all(str(row.get("kind") or "event") in {"lifestyle", "routine"} for row in group.rows):
+            return None
+        strongest = max(float(str(row.get("salience") or 0.0)) for row in group.rows)
+        floor = LINK_FLOOR_IMPORTANT if strongest >= LINK_IMPORTANT else LINK_FLOOR
+        found: dict[str, tuple[float, EventGroup]] = {}
+        for _, vector, at in self._leading(group, 3):
+            for other in grouper.candidates(vector, at, limit=60):
+                if other.key == event_key or not other.rows:
+                    continue
+                closeness = max(report_similarity(vector, member) for _, member, _ in other.members[-self.policy.recent_members:])
+                if closeness >= floor and closeness > found.get(other.key, (0.0, other))[0]:
+                    found[other.key] = (closeness, other)
+        ranked = sorted(found.values(), key=lambda item: (-item[0], item[1].key))[:limit]
+        return self._headlines(group, 3), len(group.rows), [
+            LinkCandidate(other.key, self._headlines(other, 2), len(other.rows), round(closeness, 4)) for closeness, other in ranked]
+
+    @staticmethod
+    def _leading(group: EventGroup, count: int) -> list[tuple[str, ReportVector, int]]:
+        salience = {str(row["id"]): float(str(row.get("salience") or 0.0)) for row in group.rows}
+        return sorted(group.members, key=lambda item: (-salience.get(item[0], 0.0), -item[2], item[0]))[:count]
+
+    def _headlines(self, group: EventGroup, count: int) -> tuple[str, ...]:
+        titles = {str(row["id"]): str(row["title"]) for row in group.rows}
+        return tuple(dict.fromkeys(titles[item[0]] for item in self._leading(group, 8) if item[0] in titles))[:count]
+
+    def can_merge(self, left: str, right: str, max_reports: int) -> bool:
+        """The same span and size limits as for a single report joining an event."""
+        groups = [self._grouper.groups.get(key) if self._grouper is not None else None for key in (left, right)]
+        if groups[0] is None or groups[1] is None:
+            return False
+        return (max(groups[0].last_at, groups[1].last_at) - min(groups[0].first_at, groups[1].first_at) <= self.policy.span_seconds
+                and len(groups[0].rows) + len(groups[1].rows) <= max_reports)
+
+    def absorb(self, keys: Sequence[str], target: str, *, marker_before: int) -> None:
+        """Mirror a merge in the working set instead of rebuilding all of it."""
+        if self._grouper is None or self._marker != marker_before:
+            return
+        self._grouper.merge([key for key in keys if key != target], target)
+        self._marker = self.repository.event_adjustment_marker()
+
     def _event_assessment(self, event_key: str, observation: Mapping[str, Any]) -> tuple[float, int] | None:
         """Event salience over its current evidence; None for non-news evidence."""
         group = self._grouper.groups.get(event_key) if self._grouper is not None else None
         rows = [*(group.rows if group is not None else ()), observation]
         signals = [
             ReportSignal(float(row["salience"]), str(row.get("publisher", "")), int(row["published_at"]),
-                         str(row.get("kind") or "event"), str(row.get("source_tier", "secondary")))
+                         str(row.get("kind") or "event"), str(row.get("source_tier", "secondary")), str(row.get("title", "")))
             for row in rows if row.get("salience") is not None
         ]
         if not signals:
@@ -231,8 +306,14 @@ class EventPoolProjector:
         # New work is always recent; the complete archive is only re-checked now
         # and then, so idle polling does not scan every stored observation.
         complete = abs(now - self._last_complete_scan) >= COMPLETE_SCAN_SECONDS
-        pending = self.repository.list_unassigned_event_observations(
-            since=since, until=until, limit=limit, fetched_since=None if complete else max(0, now - RECENT_SCAN_SECONDS))
+        if self._grouper is None:
+            # Decisions and same-event questions need the live events even when
+            # nothing new arrives for a while after a start.
+            self._load(now)
+        self._refused = {key: until_at for key, until_at in self._refused.items() if until_at > now}
+        pending = [item for item in self.repository.list_unassigned_event_observations(
+            since=since, until=until, limit=min(500, limit + len(self._refused)),
+            fetched_since=None if complete else max(0, now - RECENT_SCAN_SECONDS)) if int(item["id"]) not in self._refused][:limit]
         if complete and len(pending) < limit:
             self._last_complete_scan = now
         # Work is claimed newest first so a backlog never delays fresh news, but
@@ -255,6 +336,10 @@ class EventPoolProjector:
                     if generic_event_title(report.title):
                         identity_seed += f":{report.observation_id}"
                     new_identity = hashlib.sha256(identity_seed.encode("ascii")).hexdigest()[:24]
+                if existing is None and self._retired(new_identity):
+                    # The event this headline once opened was merged into another
+                    # one, and the report does not belong there.
+                    new_identity = hashlib.sha256(f"{new_identity}:{observation['id']}".encode("ascii")).hexdigest()[:24]
                 event_key = existing.event_key if existing is not None else new_identity
                 prior_reports = (
                     self.repository.list_event_reports(event_key, limit=2000)
@@ -358,7 +443,10 @@ class EventPoolProjector:
                 if self._grouper is not None:
                     self._report_high = max(self._report_high, int(saved.report_id or 0))
                 projected += 1
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                # Newest work comes first, one at a time: a row that cannot be
+                # placed must not hold back everything behind it.
+                self._refused[int(observation["id"])] = now + REFUSED_SECONDS
                 LOGGER.warning(
                     "event_projection_skipped observation_id=%s error=%s",
                     observation.get("id"), exc,

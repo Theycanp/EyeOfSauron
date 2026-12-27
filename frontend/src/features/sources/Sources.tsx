@@ -130,6 +130,7 @@ export const SourceDialog = forwardRef<HTMLDialogElement, SourceDialogProps>(fun
             <label><span>发布日期时区</span><input required value={draft.sourceTimezone} onChange={change(setDraft, 'sourceTimezone')} /></label>
             <label><span>内容保存策略</span><select value={draft.contentPolicy} onChange={change(setDraft, 'contentPolicy')}><option value="feed_metadata_and_original_link_only">保存标题和原文链接</option><option value="public_document_full_text">抓取公开一手文档</option></select></label>
           </>}
+          {draft.kind === 'hot_board' && <p className="preservation-note">{draft.target}<br />{provider.targetHint}</p>}
           {draft.kind === 'host' && <>
             <label><span>检查路径</span><textarea required value={draft.hostPaths} onChange={change(setDraft, 'hostPaths')} /><small>每行一个绝对路径；使用 Argus 账户的实际可见范围。</small></label>
             <label><span>关键服务</span><textarea value={draft.hostUnits} onChange={change(setDraft, 'hostUnits')} placeholder="nginx.service" /><small>每行一个 systemd 单元名。只检查，不会启停服务。</small></label>

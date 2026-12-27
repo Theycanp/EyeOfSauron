@@ -1,4 +1,4 @@
-import { AtSign, Mail, Rss, Server, TrendingUp, Video, type LucideIcon } from 'lucide-react'
+import { AtSign, Flame, Mail, Rss, Server, TrendingUp, Video, type LucideIcon } from 'lucide-react'
 import type { JsonRecord, ManagedRule, ManagedSource, NewsCatalogEntry, NewsCatalogFeed, SourceKind } from '../../shared/types'
 import { browserZone, escapeRegex, splitWords } from '../../shared/utils'
 
@@ -15,6 +15,7 @@ export interface ProviderDefinition {
 export const providerRegistry: Record<SourceKind, ProviderDefinition> = {
   host: { kind: 'host', label: '主机健康', description: '磁盘、内存、负载和关键服务', defaultSection: 'Host', targetLabel: '检查路径', targetHint: '以服务账户只读检查；未知状态不会当作恢复。', icon: Server },
   official_list: { kind: 'official_list', label: '官方公告', description: '没有 RSS 的政府及公共机构公告', defaultSection: 'Policy', targetLabel: '官方公告列表地址', targetHint: '只提取指定目录下带日期的公告链接；网站改版或列表为空会报告异常。', icon: Rss },
+  hot_board: { kind: 'hot_board', label: '平台热榜', description: '社会热点的来源，从目录里添加', defaultSection: '热榜', targetLabel: '热榜地址', targetHint: '每个平台的格式不同，只能从目录添加。', icon: Flame },
   rss: { kind: 'rss', label: 'RSS / Atom', description: '新闻网站、博客和公告', defaultSection: 'News', targetLabel: '官方 RSS / Atom 地址', targetHint: '只接受 HTTPS；付费墙来源只保存标题、摘要和链接。', icon: Rss },
   youtube: { kind: 'youtube', label: 'YouTube', description: '频道发布新视频时提醒', defaultSection: 'Videos', targetLabel: 'YouTube 频道 ID', targetHint: '使用 UC 开头的稳定频道 ID，不使用显示名或 @handle。', icon: Video },
   x: { kind: 'x', label: 'X 账号', description: '指定账号发布内容时提醒', defaultSection: 'Social', targetLabel: 'X 账号数字 ID', targetHint: '使用平台数字 user ID，避免账号改名后监控错人。', icon: AtSign },
@@ -22,7 +23,8 @@ export const providerRegistry: Record<SourceKind, ProviderDefinition> = {
   imap: { kind: 'imap', label: '邮箱', description: '符合搜索条件的新邮件', defaultSection: 'Inbox', targetLabel: 'IMAP 主机', targetHint: '凭据通过服务器环境变量提供，不在这里保存密码。', icon: Mail },
 }
 
-export const providerList = Object.values(providerRegistry)
+// A hot list needs a parser written for it, so it cannot be added by address.
+export const providerList = Object.values(providerRegistry).filter((item) => item.kind !== 'hot_board')
 
 export type SourceEntryMode = 'generic' | 'typed' | 'edit'
 export type NotificationMode = 'preserve' | 'simple'
@@ -153,6 +155,7 @@ export function editSourceDraft(source: ManagedSource, rule: ManagedRule | null)
       draft.contentPolicy = contentPolicy
     }
   }
+  if (source.kind === 'hot_board') draft.target = source.url || ''
   if (source.kind === 'youtube') draft.target = setting(settings, 'channel_id')
   if (source.kind === 'x') {
     draft.target = setting(settings, 'user_id')
@@ -229,6 +232,11 @@ export function serializeSource(draft: SourceDraft): ManagedSource {
     settings.inode_used_percent = Number(draft.hostInode)
     settings.memory_used_percent = Number(draft.hostMemory)
     settings.load1 = Number(draft.hostLoad)
+  } else if (draft.kind === 'hot_board') {
+    const reference = draft.originalSource || draft.templateSource
+    if (!reference?.url) throw new Error('热榜只能从目录添加')
+    source.url = reference.url
+    source.allowed_hosts = [...(reference.allowed_hosts || [])]
   } else if (draft.kind === 'youtube') {
     settings.channel_id = target
   } else if (draft.kind === 'x') {
@@ -341,6 +349,7 @@ export function catalogSourceDraft(entry: NewsCatalogEntry, feed: NewsCatalogFee
         index_format: feed.index_format || 'html',
         timezone: entry.region === 'JP' ? 'Asia/Tokyo' : 'Asia/Shanghai',
       } : {}),
+      ...(feed.settings || {}),
     },
   }
   return {
@@ -350,7 +359,7 @@ export function catalogSourceDraft(entry: NewsCatalogEntry, feed: NewsCatalogFee
     section: feed.section,
     target: feed.url,
     articleUrlPrefixes: (feed.article_url_prefixes || []).join('\n'),
-    sourceTimezone: entry.region === 'JP' ? 'Asia/Tokyo' : 'Asia/Shanghai',
+    sourceTimezone: typeof feed.settings?.timezone === 'string' ? feed.settings.timezone : entry.region === 'JP' ? 'Asia/Tokyo' : 'Asia/Shanghai',
     maxContentAgeSeconds: feed.max_content_age_seconds ?? 0,
     contentPolicy: entry.content_policy === 'public_document_full_text'
       ? 'public_document_full_text'

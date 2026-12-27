@@ -42,6 +42,12 @@ into an event, and the event, not the headline, decides ranking, digest selectio
 and whether the reader is interrupted. `NEWS_QUALITY.md` is authoritative for the
 scores, grouping, push policy, optional model review and evaluation.
 
+Every model call for news goes through one router with fallbacks, pauses and
+accounting (`AI_MODELS.md`); each task has a way to work without a model, because
+the account is shared and may be empty at any time. Public hot lists feed a
+separate path that asks why ordinary people care instead of how much changed
+(`SOCIAL_TOPICS.md`). It has its own page and digest section and never interrupts.
+
 Collectors own network access and source cursors. They return immutable,
 normalized observations; they do not send notifications. Deterministic triage
 assigns importance, urgency, relevance, confidence, region, topic, source tier,

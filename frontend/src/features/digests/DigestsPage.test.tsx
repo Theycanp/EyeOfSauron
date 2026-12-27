@@ -33,6 +33,21 @@ describe('DigestsPage', () => {
     expect(screen.getByText(/来源覆盖：1\/1 正常/)).toBeInTheDocument()
   })
 
+  it('groups technology and public topics without renumbering what the summary cites', async () => {
+    const item = (cluster_key: string, title: string, section: 'news' | 'technology') => ({ cluster_key, title, section, summary: '', score: 4, importance: 4 })
+    const api = { digest: vi.fn().mockResolvedValue({ digest: {
+      digest_key: 'daily:x', version: 1, title: '日报', summary: '见 [2]', item_count: 3, source_count: 1, social_count: 1, period_end: 200,
+      items: [item('a', '停火达成', 'news'), item('b', '芯片出口管制', 'technology'), item('c', '央行加息', 'news')],
+      social: [{ topic_id: 1, title: '学校饭卡余额清零', reason: '涉及学生权益', category: '教育校园', value: 4, region: 'CN', heat: 58, boards: [{ name: '澎湃热榜', rank: 3 }], url: '', first_seen_at: 100 }],
+    } }) } as unknown as AdminApi
+    render(<DigestsPage api={api} initialKey="daily:x" onUnauthorized={vi.fn()} />)
+    const technology = await screen.findByRole('region', { name: '科技' })
+    expect(technology).toHaveTextContent('[2]')
+    expect(technology).toHaveTextContent('芯片出口管制')
+    expect(screen.getByRole('region', { name: '要闻' })).toHaveTextContent('[3]')
+    expect(screen.getByRole('region', { name: '社会热点' })).toHaveTextContent('学校饭卡余额清零')
+  })
+
   it('renders event reports in parallel source-tier groups', async () => {
     const digest = { digest_key: 'daily:event', version: 1, period_start: 1, period_end: 2, timezone: 'Asia/Shanghai', title: '事件日报', summary: '事件视图', generation_kind: 'algorithm', status: 'published' as const, created_at: 2, published_at: 2, item_count: 1, source_count: 3 }
     const api = {
