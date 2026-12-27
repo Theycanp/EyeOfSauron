@@ -5,6 +5,15 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-28
+
+### Changed
+
+- Items chosen for the daily digest that no model has read yet are read once more
+  before printing: they get a Chinese headline, and what does not belong drops out.
+- Technology items the model finds unimportant earn neither the bonus nor a reserved
+  place in the digest.
+
 ## [0.31.0] - 2026-12-28
 
 ### Added

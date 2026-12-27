@@ -62,12 +62,16 @@ def is_technology(cluster: DigestCluster) -> bool:
     return 2 * sum(technology_subject(title) for title in titles) > len(titles)
 
 
+def _dismissed(judgement: EventJudgement | None) -> bool:
+    return judgement is not None and judgement.importance <= 2
+
+
 def cluster_value(cluster: DigestCluster, region_weights: Mapping[str, int], quality: float,
                   judgement: EventJudgement | None) -> float:
     """Reader value on the 0-100 salience scale."""
     interest = max((region_weight(region_weights, region) for region in cluster.regions), default=3)
     return (blended_score(cluster.score * 20.0, judgement) + 1.5 * (interest - 3) + 20.0 * (quality - 1.0)
-            + (TECHNOLOGY_BONUS if is_technology(cluster) else 0.0))
+            + (TECHNOLOGY_BONUS if is_technology(cluster) and not _dismissed(judgement) else 0.0))
 
 
 def select_digest_clusters(
@@ -114,7 +118,7 @@ def select_digest_clusters(
             penalty[other.cluster_key] = max(penalty[other.cluster_key], cost)
     # The storyline penalties already apply, so these are different subjects.
     technology = sum(is_technology(item) for item in selected)
-    for item in sorted((item for item in pool if is_technology(item)),
+    for item in sorted((item for item in pool if is_technology(item) and not _dismissed(judgements.get(item.cluster_key))),
                        key=lambda item: (-(values[item.cluster_key] - penalty[item.cluster_key]), item.cluster_key)):
         if technology >= TECHNOLOGY_PLACES:
             break

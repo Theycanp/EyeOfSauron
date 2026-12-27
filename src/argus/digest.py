@@ -45,6 +45,7 @@ DIGEST_RETRY_INTERVAL_SECONDS = 3600
 DIGEST_RETRY_WINDOW_SECONDS = 5 * 3600
 # How soon to look again when no model could be asked at all.
 DIGEST_WAIT_SECONDS = 600
+ITEM_REVIEW_PASSES = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -801,6 +802,12 @@ class DigestBuilder:
             social=social,
         )
 
+    def selected_keys(self, *, period_start: int, period_end: int, created_at: int, source_ids: Sequence[str] | None = None) -> tuple[str, ...]:
+        """The events a digest written now would print."""
+        return tuple(item.cluster_key for item in self.build(
+            digest_key="preview", period_start=period_start, period_end=period_end, timezone="UTC", created_at=created_at,
+            source_ids=source_ids, project_events=False).items)
+
     def _social_topics(self, period_start: int, period_end: int) -> tuple[DigestTopic, ...]:
         store = getattr(self.repository, "social", None)
         if store is None:
@@ -1102,6 +1109,7 @@ class DigestScheduler:
         self._retry_memory: dict[str, DigestRetryState] = {}
         # Optional model review of the day's leading events before selection.
         self.event_reviewer: Callable[[int, int, int], Awaitable[None]] | None = None
+        self.item_reviewer: Callable[[Sequence[str], int, int], Awaitable[None]] | None = None
         self._failure_streak_memory = 0
 
     def process_once(self, now: int) -> DigestDocument | None:
@@ -1406,6 +1414,19 @@ class DigestScheduler:
                 await asyncio.sleep(0)
             if self.event_reviewer is not None:
                 await self.event_reviewer(previous_at, scheduled_at, now)
+            if self.item_reviewer is not None:
+                # What is about to be printed is read once more: it gets a
+                # Chinese headline, and what does not belong there drops out.
+                # Whatever takes its place is read in turn.
+                self._load_source_quality(now)
+                read: set[str] = set()
+                for _ in range(ITEM_REVIEW_PASSES):
+                    chosen = [key for key in self.builder.selected_keys(
+                        period_start=previous_at, period_end=scheduled_at, created_at=now, source_ids=self.source_ids) if key not in read]
+                    if not chosen:
+                        break
+                    read.update(chosen)
+                    await self.item_reviewer(chosen, previous_at, now)
         except Exception as exc:
             self._record_preparation_failure(digest_key, "projection", exc, now)
             raise
@@ -1444,6 +1465,13 @@ class DigestScheduler:
         if recorder is not None:
             recorder(digest_key, stage=stage, error=error, now=now)
 
+    def _load_source_quality(self, now: int) -> None:
+        self.builder.source_quality_weights = {
+            str(row["source_id"]): float(row["weight"])
+            for row in self.repository.list_source_quality(source_ids=self.source_ids or None, now=now)
+            if isinstance(row, Mapping) and row.get("source_id")
+        }
+
     def _prepare(self, now: int, *, project_events: bool = True) -> DigestDocument | None:
         if not self.config.enabled:
             return None
@@ -1458,15 +1486,7 @@ class DigestScheduler:
                 raise RuntimeError("cannot resolve previous digest boundary")
             published = self.repository.get_digest(digest_key, published_only=True)
             if published is None:
-                quality_rows = self.repository.list_source_quality(
-                    source_ids=self.source_ids or None,
-                    now=now,
-                )
-                self.builder.source_quality_weights = {
-                    str(row["source_id"]): float(row["weight"])
-                    for row in quality_rows
-                    if isinstance(row, Mapping) and row.get("source_id")
-                }
+                self._load_source_quality(now)
                 document = self.builder.build(
                     digest_key=digest_key,
                     period_start=previous_at,

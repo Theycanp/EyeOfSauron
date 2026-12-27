@@ -10,6 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from argus.ai_models import AiUnavailable
+from argus.attention import EventJudgement
 from argus.config import DigestConfig
 from argus.database import Database, _digest_message
 from argus.digest import DigestDocument, DigestScheduler
@@ -79,6 +80,23 @@ class DigestOutageTests(unittest.TestCase):
         self.assertEqual("failed", self.database.get_digest_retry("daily:2026-12-28").status)  # type: ignore[union-attr]
         self.assertEqual("algorithm", self.database.get_digest("daily:2026-12-28", published_only=True).generation_kind)  # type: ignore[union-attr]
 
+    def test_chosen_items_are_read_once_more_before_printing(self) -> None:
+        scheduler = DigestScheduler(DigestConfig(enabled=True, daily_time="20:00", timezone="Asia/Shanghai"), self.database, topic="eos")
+        asked: list[tuple[str, ...]] = []
+
+        async def review(keys, since, now):  # type: ignore[no-untyped-def]
+            asked.append(tuple(keys))
+            self.database.attention.save_judgements(
+                {key: EventJudgement(4, False, "日本央行加息至31年来最高", "影响全球资金") for key in keys}, counts={}, model="m", prompt_version=1, now=now)
+
+        scheduler.item_reviewer = review
+        document = asyncio.run(scheduler.process_once_async(EVENING))
+        assert document is not None
+        self.assertEqual([tuple(item.cluster_key for item in document.items)], asked)
+        self.assertEqual("日本央行加息至31年来最高", document.items[0].title)
+        asyncio.run(scheduler.process_once_async(EVENING + 60))
+        self.assertEqual(1, len(asked))
+
     def test_topics_of_an_unpublished_draft_are_still_news(self) -> None:
         self.database.social.record_board("百度", "CN", 1.0, [HotEntry(1, "超市用猪肉冒充牛腱子出售")], EVENING - 3600)
         self.database.social.save_verdict(1, SocialVerdict(True, "食品药品", 4, "超市用猪肉冒充牛腱子", ""), model="m", now=EVENING - 3500)
@@ -113,6 +131,14 @@ class DigestPresentationTests(unittest.TestCase):
         self.assertEqual((50, TECHNOLOGY_PLACES), (len(chosen), sum(is_technology(item) for item in chosen)))
         weak = [cluster(f"t{number}", f"Nvidia {words('z', number)}", 0.5) for number in range(12)]
         self.assertEqual(0, sum(is_technology(item) for item in self.choose([*news, *weak], 50)))
+
+    def test_dismissed_technology_earns_no_place(self) -> None:
+        items = [cluster(f"n{number}", f"Quake {number} hits town{number}", 3.5) for number in range(6)] + [cluster("t", "Nvidia opens a gift shop", 1.9)]
+        opinion = {"t": EventJudgement(2, False, "英伟达开设礼品店", "")}
+        keep = {"t": EventJudgement(3, False, "英伟达开设礼品店", "")}
+        for judgements, expected in ((opinion, False), (keep, True), ({}, True)):
+            chosen = select_digest_clusters(items, region_weights={}, quality_weights={}, judgements=judgements, included=frozenset(), max_items=50)
+            self.assertEqual(expected, "t" in {item.cluster_key for item in chosen}, judgements)
 
     def test_borrowed_technical_words_are_not_technology(self) -> None:
         for title in ("Rockets fired from Gaza hit southern Israel", "火箭弹袭击致以色列三人死亡", "Satellite images show damage at Iranian nuclear site",

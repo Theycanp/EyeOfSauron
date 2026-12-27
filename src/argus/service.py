@@ -161,6 +161,7 @@ class ArgusService:
             # asks it to catch up.
             digest_scheduler.builder.projector = self.event_pool
             digest_scheduler.event_reviewer = self.attention.review_digest_window
+            digest_scheduler.item_reviewer = self.attention.review_digest_events
         self.event_facts = EventFactProjector(database)
         self.content_fetcher = content_fetcher
         self.weather_provider = weather_provider
