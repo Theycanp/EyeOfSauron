@@ -33,6 +33,7 @@ KIND_LIFESTYLE = "lifestyle"
 KIND_ROUTINE = "routine"
 
 COVERAGE_WEIGHT = 6.0
+FACT_CASUALTIES = 5
 SALIENCE_LEVELS = ((74.0, 5), (54.0, 4), (36.0, 3), (18.0, 2))
 
 
@@ -262,9 +263,9 @@ _LIFESTYLE_RE = _rx(
     r"\b(?:football|soccer|premier league|champions league|cricket|rugby|tennis|golf|nba|nfl|nhl|mlb|mls|f1|formula 1|motogp|moto2|olympic\w*|world cup|tour de france|test match|innings|wickets?|"
     r"midfielder|striker|goalkeeper|defender|quarterback|coach|manager says|hat-trick|semi-?finals?|play-?offs?|grand slam|biathlon|alpine skiing|pga|ufc|wrestl\w+|"
     r"arsenal|chelsea|liverpool|manchester (?:city|united)|man (?:city|united|utd)|tottenham|everton|aston villa|real madrid|barcelona's|juventus|inter milan|bayern|newcastle|fulham|sunderland|burnley|leeds|"
-    r"bowled|batting|batsman|seamer|bowler|ashes|odi|t20|la28|squad|transfer (?:embargo|window|deal|rights)|"
+    r"bowled|batting|batsman|seamer|bowler|ashes|odi|t20|la28|(?<!firing )(?<!death )(?<!bomb )squad|transfer (?:embargo|window|deal|rights)|"
     r"actor|actress|singer|k-?pop|k-?drama|bts|concert|album|movies?|film festival|netflix series|celebrit\w+|influencer|fashion|recipes?|restaurants?|cocktails?|hotel guide|travel (?:trends|guide)|where to (?:eat|stay|go)|"
-    r"skincare|skin|wellness|horoscope|dating|wedding|baby|pets?|zoo|video games?|gaming|grand theft auto|witcher|zelda|novel|author|museum|exhibition|castle|vogue|sports media|santa|christmas (?:show|shop|market)s?)\b|"
+    r"skincare|skin|wellness|horoscope|dating|wedding|baby|pets?|zoo|video games?|gaming|grand theft auto|witcher|zelda|novelist|novels|author|museum|exhibition|castle|vogue|sports media|santa|christmas (?:show|shop|market)s?)\b|"
     r"演唱会|足球|体育")
 _LOCAL_RE = _rx(
     r"\b(?:jailed|fined|pleads? guilty|charged) .{0,60}\b(?:molest|toilet|drunk|theft|shop|taxi|condo|maid|scam|phone)|\b(?:tampines|geylang|jewel changi|ctebke|cte-bke|bke|hdb|orchard road|sentosa|bukit)\b|"
@@ -363,7 +364,7 @@ def largest_amount_usd_billions(text: str) -> float:
 
 def _state_speaks(title: str) -> bool:
     """"Iran says four tankers on fire" reports a claim by a state, not a pundit."""
-    match = re.match(r"^((?:[\w.'-]+ ){0,3}[\w.'-]+?) (?:says?|said|confirms?|announces?)\b", title)
+    match = re.match(r"^((?:[\w.'-]+ ){0,3}[\w.'-]+?) (?:says?|said|confirms?|announces?)\b", title, re.IGNORECASE)
     if match is None:
         return False
     names = extract_features(match.group(1))
@@ -400,6 +401,11 @@ def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher
     title = normalize_text(title)
     summary = normalize_text(summary)[:1200]
     kind = _kind(title, summary, source_id, source_tier)
+    stated_deaths = extract_casualties(title)
+    if stated_deaths >= FACT_CASUALTIES and kind in {KIND_LIFESTYLE, KIND_PREVIEW, KIND_STATEMENT, KIND_ROUNDUP}:
+        # A counted loss of life is a fact whoever reports it and wherever it
+        # happened: a crush at a concert is not entertainment news.
+        kind = KIND_EVENT
     # A primary source rarely repeats its own name in the headline.
     subject = f"{title} ({publisher})" if source_tier == "primary" and publisher else title
     tokens = " ".join(extract_features(subject).tokens)
@@ -425,7 +431,7 @@ def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher
     impact_points = sum(points * weight for (points, _), weight in zip(ordered, (1.0, 0.35, 0.15), strict=False))
     reasons.extend(impact.label for _, impact in ordered[:3])
 
-    casualties = extract_casualties(title) or extract_casualties(lead)
+    casualties = stated_deaths or extract_casualties(lead)
     if casualties:
         boost = min(38.0, 4.0 + 13.0 * math.log10(1 + casualties))
         impact_points = max(impact_points, boost) + 0.35 * min(impact_points, boost)

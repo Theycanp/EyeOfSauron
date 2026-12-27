@@ -71,6 +71,20 @@ class AssessmentTests(unittest.TestCase):
     def test_sourced_report_is_an_event_not_an_opinion(self) -> None:
         self.assertEqual("event", assess_news("Nvidia halts China shipments of several AI chips, sources say").kind)
 
+    def test_counted_deaths_are_facts_in_any_section(self) -> None:
+        for title in ("At Least 21 Killed in Crush Before French Rapper’s Concert in Cameroon",
+                      "Death toll from Serbian blasts rises to 13, government seeks cause",
+                      "Afghanistan Says Pakistan Airstrike Kills 12 as Tensions Climb"):
+            result = assess_news(title)
+            self.assertTrue(result.interruptible, title)
+            # Enough to be reviewed on its own, before anybody corroborates it.
+            self.assertGreaterEqual(result.salience, 35, title)
+
+    def test_ordinary_uses_of_sports_and_arts_words(self) -> None:
+        self.assertNotEqual("lifestyle", assess_news("US Supreme Court allows firing squad execution of former soldier").kind)
+        self.assertNotEqual("lifestyle", assess_news("Companies find novel ways to use bankruptcy protection").kind)
+        self.assertEqual("lifestyle", assess_news("England name squad for World Cup").kind)
+
     def test_sports_and_columns_stay_low(self) -> None:
         for title in ("Brighton go second with thrashing of Fulham", "CNA Now: Japan's Nikkei climbs and other news as it happens"):
             self.assertLess(assess_news(title).importance, 3, title)

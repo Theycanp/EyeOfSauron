@@ -5,6 +5,17 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-27
+
+### Fixed
+
+- Treat a headline that counts at least five deaths as an accomplished fact in any
+  section. A fatal crush before a concert had been filed as entertainment, and
+  rising death tolls as expectations.
+- Recognise states and institutions as speakers in title-case headlines, stop
+  "firing squad" and "novel ways" from meaning sports or books, and add country names
+  that were missing from the shared vocabulary.
+
 ## [0.30.0] - 2026-12-27
 
 ### Added

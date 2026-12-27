@@ -103,6 +103,13 @@ _COUNTRIES: dict[str, str] = {
     "ee": "estonia|estonian|爱沙尼亚", "bg": "bulgaria|bulgarian|保加利亚", "hr": "croatia|croatian|克罗地亚", "sk": "slovakia|slovak|斯洛伐克",
     "xk": "kosovo|科索沃", "ba": "bosnia|bosnian|波黑", "cy": "cyprus|cypriot|塞浦路斯", "mn": "mongolia|mongolian|蒙古国",
     "kh": "cambodia|cambodian|柬埔寨", "la": "laos|laotian|老挝", "uz": "uzbekistan|乌兹别克斯坦",
+    "cm": "cameroon|cameroonian|喀麦隆", "ao": "angola|angolan|安哥拉", "td": "chadian|乍得", "bf": "burkina faso|布基纳法索",
+    "mg": "madagascar|马达加斯加", "bw": "botswana|博茨瓦纳", "na": "namibia|纳米比亚", "mw": "malawi|马拉维", "gn": "guinean|几内亚",
+    "is": "iceland|icelandic|冰岛", "al": "albania|albanian|阿尔巴尼亚", "mk": "north macedonia|北马其顿", "me": "montenegro|黑山",
+    "si": "slovenia|slovenian|斯洛文尼亚", "lu": "luxembourg|卢森堡", "mt": "maltese|马耳他", "gl": "greenland|格陵兰",
+    "tm": "turkmenistan|土库曼斯坦", "tj": "tajikistan|塔吉克斯坦", "kg": "kyrgyzstan|吉尔吉斯斯坦", "bt": "bhutan|不丹", "mv": "maldives|马尔代夫",
+    "pg": "papua new guinea|巴布亚新几内亚", "fj": "fiji|斐济", "jm": "jamaica|jamaican|牙买加", "do": "dominican republic|多米尼加",
+    "sv": "el salvador|萨尔瓦多", "ni": "nicaragua|尼加拉瓜", "cr": "costa rica|哥斯达黎加",
     "kz": "kazakhstan|kazakh|哈萨克斯坦", "ge": "georgian|格鲁吉亚", "am": "armenia|亚美尼亚", "az": "azerbaijan|阿塞拜疆",
 }
 _ORGANISATIONS: dict[str, str] = {
