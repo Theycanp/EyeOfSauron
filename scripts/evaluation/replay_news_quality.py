@@ -107,7 +107,7 @@ async def replay(args: argparse.Namespace) -> None:
     database.attention.set_state("report_watermark", "0", begin)
     step_end = begin + args.step
     next_digest = begin - begin % 86400 + 12 * 3600
-    next_training = begin + 14 * 86400
+    next_training = begin + args.train_after * 86400
     pending = 0
     total = pushes = 0
     started = time.monotonic()
@@ -117,7 +117,9 @@ async def replay(args: argparse.Namespace) -> None:
             pass
         return await engine.process_once(now)
 
-    for row in rows:
+    for record in rows:
+        row = dict(record)
+        row["published_at"] = min(row["published_at"], row["fetched_at"])
         while row["fetched_at"] >= step_end:
             if pending:
                 pushes += await flush(step_end)
@@ -170,7 +172,8 @@ def main() -> None:
     parser.add_argument("--start", required=True, help="first UTC day, YYYY-MM-DD")
     parser.add_argument("--end", required=True, help="exclusive UTC day, YYYY-MM-DD")
     parser.add_argument("--step", type=int, default=300, help="seconds of arrivals processed together")
-    parser.add_argument("--train-days", type=int, default=3)
+    parser.add_argument("--train-days", type=int, default=3, help="days between refits of the learned prior")
+    parser.add_argument("--train-after", type=int, default=14, help="days of history before the first fit")
     parser.add_argument("--judgements", type=Path, help="recorded model answers, JSON")
     parser.add_argument("--missing", type=Path, help="append candidates without a recorded answer to this JSONL file")
     parser.add_argument("--settings", type=Path, help="JSON file with overrides for the attention settings")

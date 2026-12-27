@@ -46,7 +46,7 @@ _COUNTRIES: dict[str, str] = {
     "us": "united states|u.s.|u.s|usa|american|americans|america|washington|white house|美国|美國|米国|华盛顿|白宫|アメリカ",
     "cn": "china|chinese|beijing|china's|中国|中國|北京|中方|我国",
     "jp": "japan|japanese|tokyo|日本|东京|東京",
-    "kr": "south korea|south korean|korean|seoul|韩国|韓国",
+    "kr": "south korea|s.korea|s. korea|south korean|korean|seoul|韩国|韓国",
     "kp": "north korea|north korean|pyongyang|dprk|朝鲜|北朝鮮",
     "tw": "taiwan|taiwanese|taipei|台湾|臺灣",
     "hk": "hong kong|香港",
@@ -93,7 +93,17 @@ _COUNTRIES: dict[str, str] = {
     "vn": "vietnam|vietnamese|hanoi|越南", "ph": "philippines|philippine|filipino|manila|菲律宾",
     "mm": "myanmar|缅甸", "np": "nepal|nepali|nepalese|尼泊尔", "lk": "sri lanka|斯里兰卡",
     "au": "australia|australian|aussie|canberra|澳大利亚|澳洲", "nz": "new zealand|新西兰",
-    "kz": "kazakhstan|哈萨克斯坦", "ge": "georgian|格鲁吉亚", "am": "armenia|亚美尼亚", "az": "azerbaijan|阿塞拜疆",
+    "bh": "bahrain|bahraini|巴林", "kw": "kuwait|kuwaiti|科威特", "om": "oman|omani|阿曼", "jo": "jordanian|amman|约旦王国",
+    "ly": "libya|libyan|利比亚", "tn": "tunisia|tunisian|突尼斯", "dz": "algeria|algerian|阿尔及利亚", "gh": "ghana|ghanaian|加纳",
+    "ug": "uganda|ugandan|乌干达", "rw": "rwanda|rwandan|卢旺达", "tz": "tanzania|坦桑尼亚", "zw": "zimbabwe|津巴布韦", "zm": "zambia|赞比亚",
+    "sn": "senegal|senegalese|塞内加尔", "ml": "malian|马里", "ne": "nigerien|尼日尔", "ci": "ivory coast|科特迪瓦", "ss": "south sudan|南苏丹",
+    "mz": "mozambique|莫桑比克", "ec": "ecuador|ecuadorian|厄瓜多尔", "bo": "bolivia|bolivian|玻利维亚", "py": "paraguay|巴拉圭",
+    "uy": "uruguay|乌拉圭", "pa": "panama|巴拿马", "gt": "guatemala|guatemalan|危地马拉", "ht": "haiti|haitian|海地", "hn": "honduras|洪都拉斯",
+    "by": "belarus|belarusian|白俄罗斯", "md": "moldova|moldovan|摩尔多瓦", "lt": "lithuania|lithuanian|立陶宛", "lv": "latvia|latvian|拉脱维亚",
+    "ee": "estonia|estonian|爱沙尼亚", "bg": "bulgaria|bulgarian|保加利亚", "hr": "croatia|croatian|克罗地亚", "sk": "slovakia|slovak|斯洛伐克",
+    "xk": "kosovo|科索沃", "ba": "bosnia|bosnian|波黑", "cy": "cyprus|cypriot|塞浦路斯", "mn": "mongolia|mongolian|蒙古国",
+    "kh": "cambodia|cambodian|柬埔寨", "la": "laos|laotian|老挝", "uz": "uzbekistan|乌兹别克斯坦",
+    "kz": "kazakhstan|kazakh|哈萨克斯坦", "ge": "georgian|格鲁吉亚", "am": "armenia|亚美尼亚", "az": "azerbaijan|阿塞拜疆",
 }
 _ORGANISATIONS: dict[str, str] = {
     "fed": "federal reserve|the fed|fed|fomc|federal open market committee|美联储|联储",
@@ -284,6 +294,24 @@ class TextFeatures:
         return frozenset(token[2:] for token in self.tokens if token.startswith("k:"))
 
 
+# "South Korea's central bank" and "BOK" are the same actor.
+_CENTRAL_BANKS = {"c:us": "o:fed", "c:eu": "o:ecb", "c:jp": "o:boj", "c:gb": "o:boe", "c:cn": "o:pboc", "c:kr": "o:bok",
+                  "c:au": "o:rba", "c:in": "o:rbi", "c:ch": "o:snb"}
+
+
+def _name_central_banks(tokens: list[str]) -> list[str]:
+    result: list[str] = []
+    index = 0
+    while index < len(tokens):
+        if tokens[index] in _CENTRAL_BANKS and tokens[index + 1:index + 3] == ["central", "bank"]:
+            result.append(_CENTRAL_BANKS[tokens[index]])
+            index += 3
+        else:
+            result.append(tokens[index])
+            index += 1
+    return result
+
+
 def _number(token: str) -> str | None:
     percent = token.endswith("%")
     digits = token.rstrip("%").replace(",", "")
@@ -315,4 +343,4 @@ def extract_features(text: str) -> TextFeatures:
                     tokens.append(pair)
         elif len(raw) > 1 and raw not in STOPWORDS:
             tokens.append(stem(raw))
-    return TextFeatures(tuple(tokens))
+    return TextFeatures(tuple(_name_central_banks(tokens)))

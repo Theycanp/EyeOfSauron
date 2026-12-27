@@ -13,14 +13,11 @@ before selection; async preparation yields between batches of 50, allowing other
 daemon workers to continue. Selection follows event-page cursors up to the
 configured candidate budget, so a filtered first page does not hide later eligible
 events. The synchronous builder remains available to offline
-tools. Records are clustered by the event-centric adapter (`cluster_events`) using
-normalized title, entities, numbers, topic, region, and time-window signals.
-Each event keeps first-party, secondary, and social reports as parallel
-evidence. Ranking combines durable
-importance, urgency, relevance, confidence, regional preference, corroboration,
-and long-term source-quality weight. A soft repeated-source penalty prevents a
-high-frequency feed from occupying the report, while immediate events stay ahead
-of ordinary entries.
+tools. Ranking uses the event salience described in `NEWS_QUALITY.md`: what happened,
+to whom, how large it is, whether it already happened, and how many independent
+publishers confirm it. Regional interest and long-term source-quality weight are
+small adjustments. When model review is enabled, up to 40 leading events are
+reviewed first and the opinion counts for half of the value.
 
 Stable event identities are unique within a digest. If conservative batch
 clusters resolve to the same historical identity, their evidence is recombined
@@ -41,22 +38,14 @@ Legacy items never reconstruct facts from current event state. New AI versions
 reuse the original snapshot rather than importing later corrections. Report and
 fact JSON survives deletion of the live event as well as observation retention.
 
-The configured `item_limit` is a hard ceiling, currently 50. The actual count is
-chosen without AI:
+The configured `item_limit` is a hard ceiling, currently 50. Within it the day
+decides the length: events are taken in order of reader value, each choice lowers
+the value of events from the same storyline, near-duplicates are dropped, and
+selection stops below 42 of 100. A quiet day may use lesser events (at least 26) for
+its first six entries. Events the reader was already notified about and editorial
+inclusions always keep a place, but are ordered by value rather than put first.
 
-```text
-signal_energy = sum(max(0, clamp(cluster.score, 0, 6) - 2.5)^2)
-topic_bonus = min(3, max(0, number_of_distinct_meaningful_topics - 1))
-score_target = ceil(2 * sqrt(signal_energy) + topic_bonus)
-selected_count = min(item_limit, candidate_count,
-                     max(1, score_target, number_of_immediate_clusters))
-```
-
-The 2.5 floor keeps background reports from filling the digest through volume
-alone. Stronger and more varied days can still reach 50. The calculation is
-deterministic and covered by tests; empty days remain empty.
-
-Before adaptive ranking, the builder reads global event editorial choices through
+Before selection, the builder reads global event editorial choices through
 the event repository port. `exclude` removes an event from this digest window;
 `include` moves it ahead of ordinary candidates. Inclusion still obeys the
 window, enabled-source policy, adaptive count and 50-item ceiling. Account-level

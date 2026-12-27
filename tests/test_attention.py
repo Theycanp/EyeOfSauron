@@ -62,6 +62,8 @@ class AttentionPolicyTests(unittest.TestCase):
         self.assertEqual("suppress", self.decide(report(salience=75), previous_push=earlier).outcome)
         self.assertEqual("push", self.decide(report(salience=96), previous_push=earlier).outcome)
         self.assertEqual("suppress", self.decide(report(salience=96), previous_push=replace(earlier, pushed_at=NOW - 600)).outcome)
+        repeated = [report(index, 70, publisher) for index, publisher in enumerate(("A", "B", "C", "D", "E"), 1)]
+        self.assertEqual("suppress", self.decide(*repeated, previous_push=replace(earlier, salience=70)).outcome)
 
     def test_same_story_stays_quiet_during_the_cooldown(self) -> None:
         related = RecentPush("other", NOW - 3600, 72, 0.5)
@@ -80,8 +82,14 @@ class AttentionPolicyTests(unittest.TestCase):
         yes = EventJudgement(5, True, "标题", "理由")
         self.assertEqual("push", self.decide(report(salience=50), judgement=yes).outcome)
         self.assertEqual("hold", self.decide(report(salience=72), judgement=EventJudgement(3, False, "", "")).outcome)
-        self.assertEqual("hold", self.decide(report(salience=30), judgement=yes).outcome)
+        self.assertEqual("push", self.decide(report(salience=38), judgement=yes).outcome)
+        self.assertEqual("hold", self.decide(report(salience=20), judgement=yes).outcome)
         self.assertEqual("hold", self.decide(report(salience=60, realized=False), judgement=yes).outcome)
+
+    def test_important_but_can_wait_raises_the_bar_without_closing_it(self) -> None:
+        waits = EventJudgement(4, False, "", "")
+        self.assertEqual("hold", self.decide(report(salience=72), judgement=waits).outcome)
+        self.assertEqual("push", self.decide(report(1, 76), report(2, 60, "FT"), report(3, 60, "CNA"), judgement=waits).outcome)
 
     def test_priority_five_is_reserved(self) -> None:
         self.assertEqual(4, self.decide(report(salience=72)).priority)
@@ -131,11 +139,12 @@ class JudgeParsingTests(unittest.TestCase):
         self.assertNotIn("event_key", json.dumps(payload))
 
     def test_opinion_is_refreshed_only_when_evidence_grows(self) -> None:
-        stored = StoredJudgement(EventJudgement(4, False, "", ""), 2, 1, 100)
-        self.assertTrue(judgement_is_current(stored, 3, 2))
-        self.assertFalse(judgement_is_current(stored, 3, 3))
-        self.assertFalse(judgement_is_current(stored, 6, 1))
-        self.assertFalse(judgement_is_current(None, 1, 1))
+        stored = StoredJudgement(EventJudgement(4, False, "", ""), 2, 1, 100, 50.0)
+        self.assertTrue(judgement_is_current(stored, 3, 2, 55.0))
+        self.assertFalse(judgement_is_current(stored, 3, 3, 55.0))
+        self.assertFalse(judgement_is_current(stored, 6, 1, 55.0))
+        self.assertFalse(judgement_is_current(stored, 3, 2, 63.0))
+        self.assertFalse(judgement_is_current(None, 1, 1, 0.0))
 
 
 class _Judge:
@@ -284,6 +293,28 @@ class AttentionEngineTests(unittest.TestCase):
         self.assertTrue(counts)
         self.assertEqual({1}, set(counts))
 
+    def test_official_release_and_its_coverage_are_one_push(self) -> None:
+        self.arrive("ECB raises interest rates a quarter point to 2.75%", "Financial Times")
+        self.count += 1
+        release = Observation(source_id="ecb", publisher="European Central Bank", dedupe_scope="ecb", external_id="release",
+                              published_at=datetime.fromtimestamp(NOW - 60, UTC), title="Monetary policy decisions", summary="",
+                              url="https://example.test/ecb", attributes={"source_kind": "rss", "source_tier": "primary", "importance": 4})
+        self.database.record_source_success("ecb", FeedFetchResult((), None, None), self.rules, NOW - 1, "eos-news")
+        self.database.record_source_success("ecb", FeedFetchResult((release,), None, None), self.rules, NOW, "eos-news")
+        self.assertEqual(1, self.run_once())
+        self.assertEqual(1, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
+
+    def test_same_institution_doing_the_same_thing_is_one_story(self) -> None:
+        self.arrive("Samsung sues rival foundry over patents in Texas", "FT")
+        self.arrive("Houthis attack Kingdom Tower in Riyadh", "FT", at=NOW + 1)
+        self.arrive("Houthis launch retaliatory strikes at distant refineries and desalination plants", "CNA", at=NOW + 2)
+        self.projector.project_pending(now=NOW + 2)
+        keys = {row["title"].split()[0] + row["title"].split()[1]: row["event_key"] for row in self.database.connection.execute(
+            "SELECT r.title,e.event_key FROM event_reports r JOIN events e ON e.id=r.event_id")}
+        related = self.projector.event_similarity(keys["Houthislaunch"], [keys["Houthisattack"], keys["Samsungsues"]])
+        self.assertGreaterEqual(related[keys["Houthisattack"]], 0.24)
+        self.assertLess(related[keys["Samsungsues"]], 0.24)
+
     def test_months_old_backfill_does_not_join_live_events(self) -> None:
         self.arrive("Bank of Japan raises rates to 31-year high")
         self.run_once()
@@ -293,6 +324,16 @@ class AttentionEngineTests(unittest.TestCase):
                           summary="", url="https://example.test/old", attributes={"source_kind": "rss"})
         self.database.record_source_success("cna", FeedFetchResult((old,), None, None), self.rules, NOW + 1, "eos-news")
         self.assertEqual(0, self.run_once(NOW + 2))
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
+
+    def test_a_page_dated_next_month_does_not_stop_grouping(self) -> None:
+        self.arrive("Commemorative Ceremony of the Anniversary", "Cabinet", at=NOW)
+        self.database.connection.execute("UPDATE observations SET published_at=?,handling='digest'", (NOW + 26 * 86400,))
+        self.database.connection.commit()
+        self.projector.project_pending(now=NOW)
+        self.arrive("Belgian Prime Minister Resigns as Budget Woes Topple Government", "FT", at=NOW + 5)
+        self.arrive("Belgium's prime minister resigns after budget failure topples government", "CNA", at=NOW + 10)
+        self.projector.project_pending(now=NOW + 10)
         self.assertEqual(2, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
 
     def test_second_writer_is_noticed_by_the_live_projector(self) -> None:

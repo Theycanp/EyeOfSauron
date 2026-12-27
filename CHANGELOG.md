@@ -5,13 +5,50 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-27
+
 ### Added
 
+- Assess every news report from its own words (what happened, to whom, how large,
+  whether it already happened) and store a 0-100 salience with readable reasons.
+- Decide pushes per event through an attention engine with independent-publisher
+  confirmation, story cooldown, freshness and a daily limit. Three broad headline
+  rules become hints; explicit subscriptions still notify directly.
+- Learn a vocabulary prior daily from local cross-publisher coverage, without any
+  external service.
+- Optional model review of candidate events with Chinese headlines and reasons,
+  strict validation, a daily call cap, token accounting and rule fallback.
+  Disabled by default.
+- Add the “重要性与推送” page: pushes, near misses, reasons, settings, model use and
+  reader feedback; show the same evidence on daily events.
+- Add replay and evaluation tools with labelled development and held-out days.
 - Version the optional Tibo/Codex reset-announcement rollout script, offline
   parser/configuration regression tests and source/operations handoff. Explicit
   config paths and revision checks support reproducible preview/apply without
   overwriting operator choices. The runtime subscription is unchanged; completed
   resets, upstream-heartbeat alarms and automatic fallback are documented gaps.
+
+### Changed
+
+- Group reports by shared unusual words, names and figures weighted by the recent
+  corpus. One event spans at most 72 hours; candidate recall no longer depends on
+  how many unrelated events are recent.
+- Select digests by event value with one entry per storyline instead of rotating
+  through sources. Routine notices are archived and no longer enter the event pool.
+- Rank the daily-event page, digests and pushes with one shared event score.
+- Schema 30 (additive). Old reports are re-assessed in the background and the last
+  48 hours of machine-made events are regrouped once after upgrading.
+
+### Fixed
+
+- Stop unrelated reports from merging because they share an institution or the word
+  "decision"; one production event had collected 192 unrelated reports.
+- Stop words such as "record-breaking" or "urgent" in a summary from causing
+  top-priority pushes.
+- Limit publication times to collection time: a page dated weeks ahead stayed on top
+  of the newest list and could stall grouping.
+- Remove event shells whose evidence already left the retention window.
+- Avoid re-reading the whole archive on every idle projection poll.
 
 ## [0.29.7] - 2026-10-15
 

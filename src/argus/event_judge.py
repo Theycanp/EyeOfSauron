@@ -56,6 +56,8 @@ class JudgeCandidate:
     publishers: tuple[str, ...]
     age_minutes: int
     report_count: int
+    # Strongest report the opinion was based on; never sent to the model.
+    strongest: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

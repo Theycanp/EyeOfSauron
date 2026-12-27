@@ -5,14 +5,17 @@ Argus, its always-on watcher engine. Argus collects data from adapters,
 normalizes and deduplicates observations, evaluates rules, and delivers durable
 notifications through ntfy.
 
+News is judged by event, not by headline: every report is assessed from its own
+words, grouped with other publishers' coverage of the same event, and only events
+that matter, really happened and have not been reported to the reader before may
+interrupt. See [docs/NEWS_QUALITY.md](docs/NEWS_QUALITY.md).
+
 Observations carry explicit importance, urgency, relevance, confidence,
 region, topic, source tier, information type, handling route, and processing
 state. Deterministic triage remains authoritative; optional local and remote
 model adapters provide bounded, audited advice through one analyzer contract.
 
-The first production adapter monitors Bloomberg's official RSS feeds. A
-configurable weighted headline rule emits a high-priority notification for
-likely breaking or market-moving news. The project is intentionally not tied to
+The first production adapter monitors Bloomberg's official RSS feeds. The project is intentionally not tied to
 Bloomberg: stock, email, X, YouTube, host-health, and MQTT adapters use the same
 event, rule, state, and delivery contracts.
 

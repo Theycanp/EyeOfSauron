@@ -203,9 +203,13 @@ class ArgusService:
         # Attach source provenance once at the service boundary so every
         # collector (RSS, market, mail, and future adapters) shares one
         # information-classification contract.
+        received_at = datetime.fromtimestamp(now, ZoneInfo("UTC"))
         annotated = tuple(
             replace(
                 item,
+                # Some official pages carry a scheduled or mistyped future date.
+                # Nothing can have been published after it was collected.
+                published_at=min(item.published_at, received_at),
                 attributes={
                     "region": source_config.region,
                     "source_tier": source_config.source_tier,

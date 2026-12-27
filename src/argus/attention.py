@@ -122,6 +122,9 @@ class RecentPush:
     pushed_at: int
     score: float
     similarity: float
+    # Strongest single report the reader was shown; more publishers repeating
+    # the same fact later must not count as a new development.
+    salience: float = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +139,8 @@ class AttentionDecision:
     judgement_useful: bool = False
 
 
+# How far below the confirmed-push line an event may be and still be reviewed.
+REVIEW_MARGIN = 25.0
 _AI_LEVELS = {1: 8.0, 2: 26.0, 3: 46.0, 4: 66.0, 5: 90.0}
 
 
@@ -187,21 +192,33 @@ def decide_attention(
         needed = settings.corroborated_score
     needed += pressure
     strongest = max(report.salience for report in fresh)
-    useful = judgement is None and score >= settings.corroborated_score - 18
+    # The rules must find an event plausible before a model is asked, and an
+    # approval lowers the bar instead of replacing it.
+    useful = judgement is None and score >= settings.corroborated_score - REVIEW_MARGIN
+    minimum = 40.0
+    if judgement is not None and judgement.interrupt and base >= settings.corroborated_score - REVIEW_MARGIN:
+        needed -= 14.0 if judgement.importance == 5 else 6.0
+        minimum = 20.0
+    elif judgement is not None and judgement.importance >= 4:
+        # On labelled days four in ten "important, but can wait" events were
+        # major ones, so that answer raises the bar instead of closing it.
+        needed += 8.0
     if previous_push is not None:
-        # The reader already knows; only a much bigger turn is worth a second push.
-        if score < max(settings.urgent_score, previous_push.score + 12.0) or now - previous_push.pushed_at < 3600:
+        # The reader already knows; only a much bigger fact is worth a second push.
+        if (score < settings.urgent_score or strongest < previous_push.salience + 15.0
+                or now - previous_push.pushed_at < 3600):
             return result("suppress", "本事件已推送过")
     related = max((push for push in recent_pushes
                    if push.similarity >= 0.24 and now - push.pushed_at < settings.story_cooldown_hours * 3600),
                   key=lambda push: push.similarity, default=None)
-    if previous_push is None and related is not None and score < max(needed + 10.0, related.score + 6.0):
+    if previous_push is None and related is not None and (
+            score < max(needed + 10.0, related.score + 6.0) or strongest < related.salience + 10.0):
         return result("suppress", "同一话题近期已推送", useful=False)
     if len(day) >= settings.daily_limit and score < settings.urgent_score + 6.0:
         return result("hold", "已达到每日推送上限")
-    if judgement is not None and not judgement.interrupt and score < settings.urgent_score:
+    if judgement is not None and judgement.importance <= 3 and score < settings.urgent_score:
         return result("hold", "AI 认为不必打断")
-    if score < needed or strongest < 40.0:
+    if score < needed or strongest < minimum:
         return result("hold", f"未达到推送线 {needed:.0f}", useful=useful)
     priority = 5 if score >= settings.urgent_score else 4
     return result("push", "达到推送线", priority=priority, useful=useful)

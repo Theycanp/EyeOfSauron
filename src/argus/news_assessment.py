@@ -110,6 +110,9 @@ _IMPACTS: tuple[_Impact, ...] = (
     _Impact("军事打击", 26, 4, "security", tokens=_rx(
         r"(?:k:(?:missile|drone|strike)).*(?:~kill|~attack|k:missile|k:drone|k:strike|c:[a-z]+)|~attack.*(?:k:missile|k:drone)|"
         r"~kill.*(?:k:strike|k:missile|k:drone)")),
+    # One state striking another is the plainest form of escalation there is.
+    _Impact("国家间攻击", 34, 5, "security", tokens=_rx(
+        r"c:[a-z]+ (?:\S+ ){0,2}(?:~attack|k:strike|k:missile|k:drone|invad|bombard|pound|retaliat) (?:\S+ ){0,3}c:[a-z]+")),
     _Impact("军事行动或对峙", 22, 4, "security", text=_rx(
         r"shoots? down|shot down|scrambles? (?:jets|fighters)|airspace (?:violation|breach|closed)|military drills?|"
         r"maritime drills?|naval blockade|blockade|troops (?:enter|cross|deploy|mass)|deploys? .{0,20}(?:troops|carrier|warships?)|"
@@ -128,6 +131,8 @@ _IMPACTS: tuple[_Impact, ...] = (
     _Impact("选举结果", 24, 4, "politics", text=_rx(
         r"wins? .{0,30}(?:election|vote|majority|presidency|referendum)|(?:election|referendum) (?:results?|win|victory|defeat|landslide)|"
         r"(?:loses?|concedes?|flips?) .{0,30}(?:election|majority|control|house|senate)|exit polls?|take(?:s)? control of (?:the )?(?:house|senate|congress)|"
+        r"(?:democrats?|republicans?|gop|labour|conservatives?|opposition|coalition|party)\b.{0,30}\b(?:wins?|sweeps?|clinch(?:es)?|flips?|retains?|loses?|secures?)\b.{0,40}"
+        r"(?:landslide|control|majority|midterms?|house|senate|congress|parliament|election)|(?:midterms?|election) (?:sweep|rout|upset)|"
         r"(?:calls?|brings forward|advances?) .{0,30}(?:snap )?(?:presidential )?elections?")),
     _Impact("立法或最高司法决定", 22, 4, "politics", text=_rx(
         r"(?:passes|passed|approves?|votes? (?:overwhelmingly )?to|overrid|signs?|signed|vetoe?s?|enacts?|adopts?).{0,60}"
@@ -136,7 +141,7 @@ _IMPACTS: tuple[_Impact, ...] = (
     _Impact("预算或政府停摆", 20, 3, "politics", text=_rx(r"government shutdown|shutdown (?:begins|ends|looms|stopgap)|stopgap|funding (?:deal|bill)|coalition (?:deal|collapse|breakthrough)")),
     _Impact("制裁、关税或出口管制", 26, 4, "politics", tokens=_rx(r"k:(?:sanction|exportcontrol|tariff)")),
     _Impact("限制或反制措施", 20, 4, "politics", text=_rx(
-        r"\bretaliat|countermeasures?|blacklist|entity list|export ban|bans? (?:chinese|russian|us|american|imports?|exports?)|"
+        r"\bretaliat|countermeasures?|\b(?:curbs?|restricts?|tightens?|blocks?|bars?|limits?)\b.{0,30}\b(?:china|chinese|russia\w*|us|exports?|imports?|access|chips?|investment)|blacklist|entity list|export ban|bans? (?:chinese|russian|us|american|imports?|exports?)|"
         r"(?:chinese|russian) \w+ ban|反制|实体清单|不可靠实体|反倾销|绝交|断交|expels? .{0,20}diplomats?")),
     _Impact("大国协议或外交进展", 26, 4, "diplomacy", text=_rx(
         r"(?:trade|peace|nuclear|security|defen[cs]e|arms|climate|free[- ]trade|minerals?) (?:deal|agreement|treaty|pact|accord)\b.{0,40}"
@@ -156,9 +161,9 @@ _IMPACTS: tuple[_Impact, ...] = (
         r"(?:revenue|profits?|forecasts?|earnings|outlook|sales|guidance|bookings)\b.{0,50}(?:beat|top(?:s|ped)?\b|miss|above|below|estimate|expectation|underwhelm|disappoint|record|surg|jump|plung|slump)|"
         r"(?:beats?|tops?|misses|cuts?|raises?) .{0,30}(?:estimates|expectations|forecast|outlook|guidance)|profit warning")),
     _Impact("冲突升级", 17, 4, "security", text=_rx(
-        r"\b(?:war|conflict|fighting|offensive|clashes|hostilities)\b.{0,40}\b(?:widen|escalat|intensif|spread|erupt|resum|deepen)|(?:widen|escalat|intensif|resum)\w*.{0,40}\b(?:war|conflict|fighting|offensive|strikes|attacks)|"
+        r"\b(?:war|conflict|fighting|offensive|clashes|hostilities)\b.{0,40}\b(?:widen|escalat|intensif|spread|erupt|resum|deepen)|(?:widen|escalat|intensif|resum)\w*.{0,40}\b(?:war|conflict|fighting|offensive|strikes|attacks|hostilities|tensions)|"
         r"civilian (?:casualties|deaths)|nuclear (?:warheads?|test|weapons?|arsenal)|test.{0,40}\bweapons?\b|weapons? test|核武|核试验|冲突.{0,8}(?:升级|加剧)|平民伤亡|"
-        r"(?:tanker|vessel|cargo ship|ship)s?\b.{0,30}(?:hit|attack|damaged|seized|struck|sunk)|(?:attack|strike|mine)s?\b.{0,30}\b(?:tankers?|vessels?|ships?)")),
+        r"(?:tanker|vessel|cargo ship|ship)s?\b.{0,30}(?:hit|attack|damaged|seized|struck|sunk|on fire|ablaze|mines?)|(?:attack|strike|mine)s?\b.{0,30}\b(?:tankers?|vessels?|ships?)")),
     _Impact("市场剧烈波动", 22, 4, "markets", text=_rx(
         r"(?:nasdaq|s&p|dow|nikkei|topix|hang seng|csi 300|kospi|ftse|stoxx|stocks|treasur(?:y|ies)|bonds?|gilts?|jgbs?|yen|yuan|dollar|euro|credit|oil|brent|gold|bitcoin|crypto|chip stocks|tech stocks).{0,40}"
         r"(?:plung|crash|collaps|soar|rout|sell-?off|circuit breaker|meltdown|worst (?:day|week|month|year)|biggest (?:drop|fall|gain|jump|rally|one-day)|record (?:low|drop)|halted)|"
@@ -242,7 +247,7 @@ _SPECULATIVE_RE = _rx(
 _INFINITIVE_RE = _rx(r"(?<!agree)(?<!agrees)(?<!agreed)(?<!vote)(?<!votes)(?<!voted)(?<!decides)(?<!decide)(?<!decided) to (?:raise|hike|cut|hold|lift|visit|meet|testify|speak|discuss|decide|vote)\b")
 _SAYS_RE = _rx(
     r"\b(?:says?|said|tells?|told|thinks?|believes?|argues?|according to|warns?|sees)\b\s*(?:$|[,:|'\"])|,\s[^,]{2,60}\b(?:says?|sees|warns?|tells?)\b\s*\S*\s*\S*$|"
-    r"^[^,]{3,50}\b(?:says?|sees|thinks|warns|tells)\b|: (?-i:[A-Z][\w.'-]+(?: [A-Z][\w.'-]+){0,3})$|^(?-i:[A-Z][a-z]+(?: [A-Z][a-z]+)?): |^statement by|^remarks by|\binterview\b|\bspeech\b|采访|演讲|讲话|記者会")
+    r"^(?:(?! as | after | amid | while )[^,]){3,50}\b(?:says?|sees|thinks|warns|tells)\b|: (?-i:[A-Z][\w.'-]+(?: [A-Z][\w.'-]+){0,3})$|^(?-i:[A-Z][a-z]+(?: [A-Z][a-z]+)?): |^statement by|^remarks by|\binterview\b|\bspeech\b|采访|演讲|讲话|記者会")
 _BREAKING_RE = _rx(r"^(?:breaking(?: news)?|urgent|just in|快讯|突发|速報)\s*[:：|-]\s*")
 _SOURCING_RE = _rx(
     r",?\s*(?:sources? (?:say|said|says)|report(?:s)? (?:say|says|said)|(?:media|local) reports?|(?:[A-Z][\w.]+ ){1,3}(?:reports|says)|according to (?:sources|reports?)|internal memo shows|document shows|data shows?)\s*$|"
@@ -356,6 +361,15 @@ def largest_amount_usd_billions(text: str) -> float:
     return best
 
 
+def _state_speaks(title: str) -> bool:
+    """"Iran says four tankers on fire" reports a claim by a state, not a pundit."""
+    match = re.match(r"^((?:[\w.'-]+ ){0,3}[\w.'-]+?) (?:says?|said|confirms?|announces?)\b", title)
+    if match is None:
+        return False
+    names = extract_features(match.group(1))
+    return bool(names.names) and all(token[:2] in {"c:", "o:"} for token in names.tokens)
+
+
 def _kind(title: str, summary: str, source_id: str, tier: str) -> str:
     title = _SOURCING_RE.sub("", _BREAKING_RE.sub("", title))
     if _LIFESTYLE_RE.search(title):
@@ -372,7 +386,7 @@ def _kind(title: str, summary: str, source_id: str, tier: str) -> str:
         return KIND_ANALYSIS
     if _SPECULATIVE_RE.search(title) or _INFINITIVE_RE.search(title):
         return KIND_PREVIEW
-    if _SAYS_RE.search(title) and not _AUTHORITY_RE.search(title):
+    if _SAYS_RE.search(title) and not _AUTHORITY_RE.search(title) and not _state_speaks(title):
         return KIND_STATEMENT
     if _SUMMARY_MEDIA_RE.search(summary[:400]):
         return KIND_MEDIA

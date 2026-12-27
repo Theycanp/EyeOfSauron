@@ -34,6 +34,9 @@ class DayOutput:
     clusters: Mapping[int, str]
     digest: Sequence[Sequence[int]] = ()
     pushes: Sequence[int] = ()
+    # Reports whose event the reader had been told about by the end of the day,
+    # including a push shortly before the day began.
+    told: frozenset[int] = frozenset()
 
 
 @dataclass(slots=True)
@@ -183,7 +186,7 @@ def evaluate_day(day: str, ids: Sequence[int], labels: Sequence[DayLabels], outp
         add("pushes", float(len(output.pushes)))
         top = {event for event, value in event_grade.items() if value >= 4.5}
         if top:
-            pushed = {gold[value] for value in output.pushes if value in known}
+            pushed = {gold[value] for value in (*output.pushes, *output.told) if value in known}
             add("push_top_recall", len(top & pushed) / len(top))
     for name, numbers in accumulated.items():
         values[name] = sum(numbers) / len(numbers)

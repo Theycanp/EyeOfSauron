@@ -69,7 +69,12 @@ def day_output(connection: sqlite3.Connection, day: str, *, legacy: bool) -> Day
     pushes = [int(row[0]) for row in connection.execute(
         "SELECT observation_id FROM alerts WHERE created_at>=? AND created_at<? AND notification_category='news' "
         "AND observation_id IS NOT NULL AND rule_id NOT LIKE 'tibo%' AND rule_id NOT LIKE 'host%' ORDER BY id", (since, until))]
-    return DayOutput(scores, clusters, digest, pushes)
+    told_events = {str(row[0]) for row in connection.execute(
+        "SELECT DISTINCT r.event_id FROM alerts a JOIN event_reports r ON r.observation_id=a.observation_id "
+        "WHERE a.created_at>=? AND a.created_at<? AND a.notification_category='news' AND a.rule_id NOT LIKE 'tibo%' "
+        "AND a.rule_id NOT LIKE 'host%'", (since - 36 * 3600, until))}
+    told = frozenset(identifier for identifier, event in clusters.items() if event in told_events)
+    return DayOutput(scores, clusters, digest, pushes, told)
 
 
 def evaluate(database: Path, labels: Path, days: list[str], *, universe: Path) -> list[DayMetrics]:

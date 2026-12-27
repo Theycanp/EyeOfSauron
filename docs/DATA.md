@@ -31,7 +31,7 @@ Major table groups include:
 
 Eligible `digest` and `immediate` observations are continuously projected into
 the event tables. The projector works in small batches and compares each new
-report with a bounded set of recent candidates; administration reads are
+report with recent events that share its unusual words; administration reads are
 read-only and use cursor pagination rather than clustering on demand. The daily
 digest and the default 28-hour event reader consume this same projection.
 
@@ -39,7 +39,13 @@ digest and the default 28-hour event reader consume this same projection.
 
 `SCHEMA_VERSION` in `database.py` and `PRAGMA user_version` are authoritative.
 Startup applies forward-only, transactional, idempotent migrations in order and
-refuses a database newer than the running code. Schema 15 adds persistent digest
+refuses a database newer than the running code. Schema 30 adds per-report
+assessments, event attention decisions, optional model judgements and their call
+log, reader feedback, the learned vocabulary prior and attention settings; see
+`NEWS_QUALITY.md`. It is additive, re-assesses old news rows in the background and
+regroups only the most recent 48 hours of machine-made events. Returning to
+schema 29 needs the pre-release backup or, with both services stopped,
+`scripts/operations/downgrade_attention_schema.py`. Schema 15 adds persistent digest
 AI attempt usage, retry state, and consecutive failure state; schema 16 adds
 source-tier evidence to digest items; schema 17 adds the event/report/claim/
 timeline projection and links digest items to stable events. Schema 18 adds the

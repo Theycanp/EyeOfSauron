@@ -47,12 +47,13 @@ def judge_candidate(event_key: str, reports: Sequence[AttentionReport], now: int
     return JudgeCandidate(
         event_key, tuple(dict.fromkeys(titles))[:4], next((item.summary for item in ranked if item.summary), ""),
         tuple(dict.fromkeys(item.publisher for item in ranked)),
-        max(0, (now - max(item.published_at for item in ranked)) // 60), len(reports))
+        max(0, (now - max(item.published_at for item in ranked)) // 60), len(reports), ranked[0].salience)
 
 
-def judgement_is_current(stored: StoredJudgement | None, reports: int, publishers: int) -> bool:
+def judgement_is_current(stored: StoredJudgement | None, reports: int, publishers: int, strongest: float) -> bool:
     """Ask again only when the evidence grew enough to change an editor's mind."""
-    return stored is not None and publishers <= stored.publishers + 1 and reports < max(4, stored.report_count * 3)
+    return (stored is not None and publishers <= stored.publishers + 1 and reports < max(4, stored.report_count * 3)
+            and strongest < stored.strongest + 12.0)
 
 
 class AttentionEngine:
@@ -103,7 +104,7 @@ class AttentionEngine:
             duration_ms=int((time.monotonic() - started) * 1000))
         self.repository.save_judgements(
             judgements, model=usage.model, prompt_version=JUDGE_PROMPT.version, now=now_epoch(),
-            counts={item.event_key: (item.report_count, len(item.publishers)) for item in candidates})
+            counts={item.event_key: (item.report_count, len(item.publishers), item.strongest) for item in candidates})
         return judgements
 
     async def review_digest_window(self, since: int, until: int, now: int) -> None:
@@ -119,7 +120,8 @@ class AttentionEngine:
         for key in keys:
             reports = self.repository.list_attention_reports(key, since=since)
             publishers = len({report.publisher for report in reports})
-            if reports and not judgement_is_current(stored.get(key), len(reports), publishers):
+            if reports and not judgement_is_current(
+                    stored.get(key), len(reports), publishers, max(report.salience for report in reports)):
                 candidates.append(judge_candidate(key, reports, now))
         for offset in range(0, len(candidates), DIGEST_REVIEW_BATCH):
             await self.review(candidates[offset:offset + DIGEST_REVIEW_BATCH], purpose="digest", settings=settings, now=now)
@@ -138,7 +140,7 @@ class AttentionEngine:
             stored = self.repository.get_judgements([key]).get(key)
             publishers = len({item.publisher for item in pending.reports})
             judgement = stored.judgement if stored is not None and judgement_is_current(
-                stored, len(pending.reports), publishers) else None
+                stored, len(pending.reports), publishers, max(item.salience for item in pending.reports)) else None
             decision = self._decide(pending, now, settings, judgement)
             if (settings.ai_push_enabled and self.judge is not None and judgement is None
                     and (decision.judgement_useful or decision.outcome == "push")):

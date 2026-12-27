@@ -11,7 +11,9 @@ from typing import Any, Mapping, Sequence
 from .event_clustering import (
     cluster_events, event_report_is_context, generic_event_title, reports_conflict,
 )
-from .event_identity import EventOccurrenceIdentity, identify_event_occurrence, identify_semantic_event
+from .event_identity import (
+    EventOccurrenceIdentity, identify_event_occurrence, identify_report_event, identify_semantic_event,
+)
 from .event_similarity import CorpusWeights, EventGroup, EventGrouper, GroupingPolicy, cosine, report_issuer, vectorize
 from .events import (
     EventSimilarityRepository,
@@ -31,6 +33,7 @@ from .news_text import extract_features
 LOGGER = logging.getLogger("argus.event_pool")
 COMPLETE_SCAN_SECONDS = 1800
 RECENT_SCAN_SECONDS = 2 * 86400
+SAME_SUBJECT_SIMILARITY = 0.35
 
 
 class EventPoolProjector:
@@ -61,10 +64,16 @@ class EventPoolProjector:
         self._weights_at = 0
         self._report_high = 0
         self._last_complete_scan = -COMPLETE_SCAN_SECONDS
+        self._now = 0
 
     @property
     def horizon(self) -> int:
         return self.policy.window_seconds + self.policy.span_seconds
+
+    def _clock(self, published_at: int) -> int:
+        """Publication time as seen from now. A page dated next month must not
+        make every report of the coming weeks look like an old backfill."""
+        return min(published_at, self._now) if self._now else published_at
 
     def _load(self, published_at: int) -> EventGrouper:
         """Rebuild the working set after a restart, a manual repair or a far backfill."""
@@ -99,7 +108,7 @@ class EventPoolProjector:
         return grouper
 
     def _remember(self, grouper: EventGrouper, event_key: str, row: Mapping[str, Any]) -> None:
-        published_at = int(row["published_at"])
+        published_at = self._clock(int(row["published_at"]))
         vector = vectorize(str(row["title"]), str(row.get("summary", "")), grouper.weights, issuer=report_issuer(row))
         grouper.insert(event_key, str(row["id"]), vector, published_at, str(row.get("publisher", "")), row)
 
@@ -110,7 +119,7 @@ class EventPoolProjector:
             bound = self.repository.find_event_by_occurrence(occurrence.key)
             if bound is not None:
                 return bound, 1.0
-        published_at = int(observation.get("published_at", 0))
+        published_at = self._clock(int(observation.get("published_at", 0)))
         if self._grouper is not None and published_at < self._newest - self.horizon:
             # A first poll or a feed backfill can deliver months of old pages.
             # They keep their own events instead of forcing the live working
@@ -119,7 +128,7 @@ class EventPoolProjector:
         grouper = self._working_set(published_at)
         if generic_event_title(str(observation.get("title", ""))):
             return None, 0.0
-        semantic = identify_semantic_event(str(observation.get("title", "")))
+        semantic = identify_report_event(observation)
 
         def accept(group: EventGroup) -> bool:
             rows = group.rows
@@ -139,7 +148,7 @@ class EventPoolProjector:
                     continue
                 if any(
                     prior is not None and semantic.compatible(prior, published_at, int(row["published_at"]))  # type: ignore[call-overload]
-                    for row in group.rows if (prior := identify_semantic_event(str(row["title"]))) is not None
+                    for row in group.rows if (prior := identify_report_event(row)) is not None
                 ) and accept(group):
                     event = self.repository.get_event(group.key)
                     if event is not None:
@@ -158,10 +167,20 @@ class EventPoolProjector:
         group = grouper.groups.get(event_key) if grouper is not None else None
         if grouper is None or group is None:
             return {}
-        return {
-            key: cosine(group.centroid, other.centroid, math.sqrt(group.centroid_square), math.sqrt(other.centroid_square))
-            for key in others if (other := grouper.groups.get(key)) is not None
-        }
+        subject = group.subject()
+        result = {}
+        for key in others:
+            other = grouper.groups.get(key)
+            if other is None:
+                continue
+            closeness = cosine(group.centroid, other.centroid, math.sqrt(group.centroid_square), math.sqrt(other.centroid_square))
+            # Same institution or person doing the same thing is one story for a
+            # reader even when the two headlines share little other wording.
+            shared = subject & other.subject()
+            if any(token[:2] in {"o:", "p:", "b:"} for token in shared) and any(token[:1] in {"k", "~"} for token in shared):
+                closeness = max(closeness, SAME_SUBJECT_SIMILARITY)
+            result[key] = closeness
+        return result
 
     def _event_assessment(self, event_key: str, observation: Mapping[str, Any]) -> tuple[float, int] | None:
         """Event salience over its current evidence; None for non-news evidence."""
@@ -205,6 +224,7 @@ class EventPoolProjector:
         if since is not None and until is not None and until <= since:
             raise ValueError("event projection time range is invalid")
         projected = 0
+        self._now = now
         if now - self._last_maintenance >= 60 and isinstance(self.repository, EventWorkspaceRepository):
             self.repository.maintain_event_lifecycle(now=now)
             self._last_maintenance = now
@@ -332,7 +352,7 @@ class EventPoolProjector:
                     occurrence=occurrence,
                 )
                 if (self._grouper is not None and saved.event_key == event_key
-                        and report.published_at >= self._newest - self.horizon):
+                        and self._clock(report.published_at) >= self._newest - self.horizon):
                     self._remember(self._grouper, event_key, observation)
                     self._grouper.weights.add(extract_features(str(observation["title"])))
                 if self._grouper is not None:

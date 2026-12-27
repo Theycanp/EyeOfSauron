@@ -21,6 +21,8 @@ from .news_text import TextFeatures, extract_features
 
 _KIND_WEIGHT = {"c": 0.55, "o": 1.0, "p": 0.9, "b": 1.0, "k": 0.8, "n": 1.1}
 SUMMARY_WEIGHT = 0.35
+# Different words for the same kind of act when stories are compared.
+_FORCE = frozenset({"~attack", "~kill", "k:strike", "k:missile", "k:drone", "~explosion"})
 SUMMARY_TOKENS = 45
 
 
@@ -133,6 +135,13 @@ class EventGroup:
             self.centroid_square += value * (2 * before + value)
         self.first_at, self.last_at = min(self.first_at, at), max(self.last_at, at)
         self.publishers.add(publisher)
+
+
+    def subject(self) -> frozenset[str]:
+        """Names and actions carried by at least half of the headlines."""
+        counts: Counter[str] = Counter(token for _, vector, _ in self.members for token in vector.title)
+        return frozenset("k:force" if token in _FORCE else token for token, count in counts.items()
+                         if 2 * count >= len(self.members) and (token[1:2] == ":" or token[0] == "~"))
 
 
 @dataclass(frozen=True, slots=True)

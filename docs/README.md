@@ -29,6 +29,8 @@ Start here:
 14. `TIBO_RESETS.md` — Tibo 重置公告的信源调查、启用脚本、可靠性边界、
     验证与后续完成确认方案。
 
+15. `NEWS_QUALITY.md` — 新闻重要性、事件归并、推送决策、AI 复核、评测方法与回退。
+
 Reference documents:
 
 - `ARCHITECTURE.md` records durable design contracts and invariants.

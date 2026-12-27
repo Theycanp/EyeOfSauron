@@ -639,6 +639,13 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(stored["salience"])
         self.assertIn("reasons", json.loads(stored["assessment_json"]))
 
+    async def test_future_publication_dates_are_limited_to_collection_time(self) -> None:
+        item = observation("scheduled", "Anniversary ceremony", timestamp=int(time.time()) + 26 * 86400)
+        service = self._service(_Collector(FeedFetchResult((item,), None, None)), _Notifier())
+        self.assertTrue(await service.poll_source_once(self.source.id))
+        stored = self.database.connection.execute("SELECT published_at,fetched_at FROM observations").fetchone()
+        self.assertEqual(stored["fetched_at"], stored["published_at"])
+
     async def test_notification_failure_returns_alert_to_pending(self) -> None:
         self.database.enqueue_test_alert("eos", int(time.time()))
         service = self._service(_Collector(FeedFetchResult((), None, None)), _Notifier(fail=True))

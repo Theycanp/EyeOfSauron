@@ -29,6 +29,7 @@ class StoredJudgement:
     report_count: int
     publishers: int
     judged_at: int
+    strongest: float = 0.0
 
 
 def report_salience(salience: Any, importance: int) -> float:
@@ -65,14 +66,14 @@ def migrate_attention(database: Database) -> None:
             "outcome TEXT NOT NULL CHECK(outcome IN ('push','hold','suppress')), "
             "score REAL NOT NULL, priority INTEGER CHECK(priority BETWEEN 1 AND 5), publishers INTEGER NOT NULL, "
             "reasons_json TEXT NOT NULL, headline TEXT NOT NULL, first_push_at INTEGER, last_push_at INTEGER, "
-            "push_score REAL, alert_id INTEGER, decided_at INTEGER NOT NULL)",
+            "push_score REAL, push_salience REAL, alert_id INTEGER, decided_at INTEGER NOT NULL)",
             "CREATE INDEX IF NOT EXISTS event_attention_push_idx ON event_attention(last_push_at)",
             "CREATE INDEX IF NOT EXISTS event_attention_decided_idx ON event_attention(decided_at)",
             "CREATE TABLE IF NOT EXISTS event_judgements ("
             "event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, "
             "importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5), interrupt INTEGER NOT NULL CHECK(interrupt IN (0,1)), "
             "headline_zh TEXT NOT NULL, reason_zh TEXT NOT NULL, model TEXT NOT NULL, prompt_version INTEGER NOT NULL, "
-            "report_count INTEGER NOT NULL, publishers INTEGER NOT NULL, judged_at INTEGER NOT NULL)",
+            "report_count INTEGER NOT NULL, publishers INTEGER NOT NULL, strongest REAL NOT NULL, judged_at INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS event_judge_calls ("
             "id INTEGER PRIMARY KEY, purpose TEXT NOT NULL CHECK(purpose IN ('push','digest','trial')), budget_day TEXT NOT NULL, "
             "status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed')), events INTEGER NOT NULL, model TEXT, "
@@ -255,9 +256,10 @@ class SQLiteAttention:
             (rule_id, observation_id))
 
     def list_recent_pushes(self, since: int) -> list[RecentPush]:
-        return [RecentPush(str(row["event_key"]), int(row["last_push_at"]), float(row["push_score"] or 0.0), 0.0)
+        return [RecentPush(str(row["event_key"]), int(row["last_push_at"]), float(row["push_score"] or 0.0), 0.0,
+                           float(row["push_salience"] or 60.0))
                 for row in self.connection.execute(
-                    "SELECT e.event_key,a.last_push_at,a.push_score FROM event_attention a JOIN events e ON e.id=a.event_id "
+                    "SELECT e.event_key,a.last_push_at,a.push_score,a.push_salience FROM event_attention a JOIN events e ON e.id=a.event_id "
                     "WHERE a.last_push_at>=? ORDER BY a.last_push_at DESC LIMIT 200", (since,))]
 
     def direct_alert(self, event_key: str, since: int) -> RecentPush | None:
@@ -295,17 +297,19 @@ class SQLiteAttention:
                     "UPDATE observations SET handling='immediate' WHERE id=?", (decision.headline.observation_id,))
             self.connection.execute(
                 "INSERT INTO event_attention(event_id,outcome,score,priority,publishers,reasons_json,headline,first_push_at,last_push_at,"
-                "push_score,alert_id,decided_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET "
+                "push_score,push_salience,alert_id,decided_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET "
                 "outcome=excluded.outcome,score=excluded.score,priority=COALESCE(excluded.priority,event_attention.priority),"
                 "publishers=excluded.publishers,reasons_json=excluded.reasons_json,headline=excluded.headline,"
                 "first_push_at=COALESCE(event_attention.first_push_at,excluded.first_push_at),"
                 "last_push_at=COALESCE(excluded.last_push_at,event_attention.last_push_at),"
                 "push_score=COALESCE(excluded.push_score,event_attention.push_score),"
+                "push_salience=COALESCE(excluded.push_salience,event_attention.push_salience),"
                 "alert_id=COALESCE(excluded.alert_id,event_attention.alert_id),decided_at=excluded.decided_at",
                 (event_id, decision.outcome, decision.score, decision.priority, decision.publishers,
                  json.dumps(list(decision.reasons), ensure_ascii=False), decision.headline.title[:500],
                  now if alert_id is not None else None, now if alert_id is not None else None,
-                 decision.score if alert_id is not None else None, alert_id, now))
+                 decision.score if alert_id is not None else None,
+                 decision.headline.salience if alert_id is not None else None, alert_id, now))
         return alert_id
 
     def list_decisions(self, *, since: int, limit: int = 100) -> list[dict[str, Any]]:
@@ -361,18 +365,19 @@ class SQLiteAttention:
                 "UPDATE event_judge_calls SET status=?,model=?,input_tokens=?,output_tokens=?,duration_ms=?,error=? WHERE id=?",
                 ("failed" if error else "succeeded", model, input_tokens, output_tokens, max(0, duration_ms), error, call_id))
 
-    def save_judgements(self, judgements: Mapping[str, EventJudgement], *, counts: Mapping[str, tuple[int, int]],
+    def save_judgements(self, judgements: Mapping[str, EventJudgement], *, counts: Mapping[str, tuple[int, int, float]],
                         model: str, prompt_version: int, now: int) -> None:
         with self.database.unit_of_work():
             for key, item in judgements.items():
-                reports, publishers = counts.get(key, (1, 1))
+                reports, publishers, strongest = counts.get(key, (1, 1, 0.0))
                 self.connection.execute(
                     "INSERT INTO event_judgements(event_id,importance,interrupt,headline_zh,reason_zh,model,prompt_version,report_count,"
-                    "publishers,judged_at) SELECT id,?,?,?,?,?,?,?,?,? FROM events WHERE event_key=? ON CONFLICT(event_id) DO UPDATE SET "
+                    "publishers,strongest,judged_at) SELECT id,?,?,?,?,?,?,?,?,?,? FROM events WHERE event_key=? ON CONFLICT(event_id) DO UPDATE SET "
                     "importance=excluded.importance,interrupt=excluded.interrupt,headline_zh=excluded.headline_zh,reason_zh=excluded.reason_zh,"
                     "model=excluded.model,prompt_version=excluded.prompt_version,report_count=excluded.report_count,"
-                    "publishers=excluded.publishers,judged_at=excluded.judged_at",
-                    (item.importance, int(item.interrupt), item.headline_zh, item.reason_zh, model, prompt_version, reports, publishers, now, key))
+                    "publishers=excluded.publishers,strongest=excluded.strongest,judged_at=excluded.judged_at",
+                    (item.importance, int(item.interrupt), item.headline_zh, item.reason_zh, model, prompt_version, reports,
+                     publishers, strongest, now, key))
 
     def get_judgements(self, event_keys: Sequence[str]) -> dict[str, StoredJudgement]:
         rows = self.connection.execute(
@@ -380,7 +385,7 @@ class SQLiteAttention:
             "WHERE e.event_key IN (SELECT value FROM json_each(?))", (json.dumps(list(event_keys)),))
         return {str(row["event_key"]): StoredJudgement(
             EventJudgement(int(row["importance"]), bool(row["interrupt"]), str(row["headline_zh"]), str(row["reason_zh"])),
-            int(row["report_count"]), int(row["publishers"]), int(row["judged_at"])) for row in rows}
+            int(row["report_count"]), int(row["publishers"]), int(row["judged_at"]), float(row["strongest"])) for row in rows}
 
     def judge_usage(self, *, since: int) -> list[dict[str, Any]]:
         return [dict(row) for row in self.connection.execute(
