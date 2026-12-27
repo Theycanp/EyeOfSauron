@@ -164,6 +164,11 @@ _IMPACTS: tuple[_Impact, ...] = (
     _Impact("企业业绩", 14, 3, "business", text=_rx(
         r"(?:revenue|profits?|forecasts?|earnings|outlook|sales|guidance|bookings)\b.{0,50}(?:beat|top(?:s|ped)?\b|miss|above|below|estimate|expectation|underwhelm|disappoint|record|surg|jump|plung|slump)|"
         r"(?:beats?|tops?|misses|cuts?|raises?) .{0,30}(?:estimates|expectations|forecast|outlook|guidance)|profit warning")),
+    _Impact("船只或客机遇袭", 30, 4, "security", text=_rx(
+        r"\b(?:tanker|vessel|(?:cargo |container |merchant )?ship|bulk carrier|freighter|warship|frigate|ferry)s?\b(?!.{0,60}\b(?:cocaine|drugs?|narcotics|cannabis|smuggl\w+)\b).{0,30}"
+        r"\b(?:(?:hit|struck|damaged|targeted|ablaze|on fire|sunk|sinks?)\b.{0,20}\b(?:projectiles?|missiles?|drones?|rockets?|mines?|gunfire|explosions?|torpedo\w*)|attacked|hijacked|seized|torpedoed|hitting .{0,12}\bmines?)\b|"
+        r"\b(?:passenger (?:jet|plane)|airliner|jetliner|civilian (?:plane|aircraft))s?\b.{0,30}\b(?:(?:hit|struck|downed) by|shot down)\b(?! (?:lightning|bird|hail))|"
+        r"(?:油轮|货轮|商船|货船|渡轮|船只|军舰|客机|民航机).{0,14}(?:遇袭|遭.{0,10}(?:击中|袭击|攻击|劫持|扣押)|触雷|被.{0,10}(?:击中|击落|扣押|劫持))|タンカー.{0,10}(?:攻撃|被弾|拿捕)")),
     _Impact("冲突升级", 17, 4, "security", text=_rx(
         r"\b(?:war|conflict|fighting|offensive|clashes|hostilities)\b.{0,40}\b(?:widen|escalat|intensif|spread|erupt|resum|deepen)|(?:widen|escalat|intensif|resum)\w*.{0,40}\b(?:war|conflict|fighting|offensive|strikes|attacks|hostilities|tensions)|"
         r"civilian (?:casualties|deaths)|nuclear (?:warheads?|test|weapons?|arsenal)|test.{0,40}\bweapons?\b|weapons? test|核武|核试验|冲突.{0,8}(?:升级|加剧)|平民伤亡|"
@@ -247,7 +252,8 @@ _QUESTION_RE = _rx(r"\?|？|^(?:why|how|what|who|when|where|is|are|can|could|wil
 _SPECULATIVE_RE = _rx(
     r"\b(?:may|might|could|would|likely|unlikely|possible|possibly|expected|expects?|forecast(?:s)? (?:to|for)|poised|set (?:to|for)|due to|looms?|looming|"
     r"plans? to|planning|weigh(?:s|ing|ed)?|consider(?:s|ing|ed)?|mulls?|eyes|eyeing|seeks?|seeking|aims?|hopes? (?:to|for|that)|wants?|urges?|push(?:es|ing)? for|vow(?:s|ed)? to|should|demands?|path to|jockey\w*|calls? (?:for|on)|proposes?|propos(?:al|ed)|"
-    r"nears?|nearing|close to|in talks|talks on|ahead of|before expected|awaits?|bets?|sees|seen|predicts?|outlook for|threatens?|threat|warns? of|at risk of|fears? (?:of|that)|if\b|"
+    # "near a deal" is an expectation, "near the border" is a place.
+    r"nears|nearing|(?:near|close to) (?:[\w-]+ ){0,3}(?:deals?|agreement|pact|accord|truce|ceasefire|end|completion|collapse|default|decision|settlement|brink|win|victory|launch|vote|high|low|naming|picking|signing|reaching|finali\w+)|in talks|talks on|ahead of|before expected|awaits?|bets?|sees|seen|predicts?|outlook for|threatens?|threat|warns? of|at risk of|fears? (?:of|that)|if\b|"
     r"in play|chance of|cements? case|case for|on course|keeps? .{0,20}(?:on course|in play|alive)|hints?|considering|exploring|explores|prepares? to|preparing|readies|draft|pitch(?:es)?|floats?|speculation|rumou?rs?)\b|将(?:于|在|会)|拟|或将|预计|有望|計画|検討")
 # "Bank of X to raise rates" announces something that has not happened yet.
 _INFINITIVE_RE = _rx(r"(?<!agree)(?<!agrees)(?<!agreed)(?<!vote)(?<!votes)(?<!voted)(?<!decides)(?<!decide)(?<!decided) to (?:raise|hike|cut|hold|lift|visit|meet|testify|speak|discuss|decide|vote)\b")

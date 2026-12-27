@@ -68,6 +68,17 @@ class AssessmentTests(unittest.TestCase):
         self.assertAlmostEqual(38.0, largest_amount_usd_billions("Altria lifts bid to $38 billion"))
         self.assertLess(largest_amount_usd_billions("a $500 watch"), 0.001)
 
+    def test_attacks_on_ships_and_aircraft(self) -> None:
+        for title in ("Tanker struck by unknown projectile off Oman's Khasab, UKMTO says", "Iran reports three incidents of oil tankers hit by mines in Hormuz",
+                      "Vessel hit by projectile near Hodeidah, UKMTO says", "Passenger jet struck by missile near border", "一艘油轮在霍尔木兹海峡遭不明物体击中", "油轮触雷起火"):
+            found = assess_news(title)
+            self.assertTrue(found.interruptible and found.salience >= 45, title)
+        for title in ("Navy seizes ship carrying cocaine", "Ship seized with drugs worth millions", "Passenger jet struck by lightning"):
+            self.assertLess(assess_news(title).salience, 40, title)
+        # Nearness is an expectation before a deal and a place before a border.
+        for title in ("Trump Says US Close to Mexico Trade Deal", "EU near deal on migration", "Israel close to ceasefire with Hezbollah"):
+            self.assertFalse(assess_news(title).interruptible, title)
+
     def test_chinese_columns_and_commentary_are_not_events(self) -> None:
         for title in ("习言道｜习近平：“病树”该拔就拔、该伐就伐", "习近平主席促进中外人民友好事业谱新篇", "习近平总书记关切事｜让未来产业拔节生长",
                       "澳大利亚学者：美众议院禁止进口中国汽车戳破了“自由贸易”谎言", "日本防卫预算连续第15年创新高 暴露“再军事化”野心"):

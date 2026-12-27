@@ -118,12 +118,15 @@ class AttentionEngine:
         Also called through the day, so a digest does not depend on the gateway
         answering at the one minute it is written.
         """
-        settings, _ = self.repository.database.ai.load_settings()
-        if not settings.review_digest or self.judge is None or not self.judge.ready():
-            return
         page = self.repository.database.list_event_page(
             since=since, until=until, sort="importance", limit=DIGEST_REVIEW_EVENTS, reports_per_event=1)
-        keys = [item.event.event_key for item in page.items]
+        await self.review_digest_events([item.event.event_key for item in page.items], since, now)
+
+    async def review_digest_events(self, keys: Sequence[str], since: int, now: int) -> None:
+        """Ask about these events unless a current opinion is stored."""
+        settings, _ = self.repository.database.ai.load_settings()
+        if not keys or not settings.review_digest or self.judge is None or not self.judge.ready():
+            return
         stored = self.repository.get_judgements(keys)
         candidates = []
         for key in keys:

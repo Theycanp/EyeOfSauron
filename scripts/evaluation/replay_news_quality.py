@@ -30,7 +30,7 @@ from argus.attention import AttentionSettings  # noqa: E402
 from argus.attention_engine import AttentionEngine  # noqa: E402
 from argus.coverage_model import CoverageExample, bundled_coverage_model, train_coverage_model  # noqa: E402
 from argus.database import Database  # noqa: E402
-from argus.digest import DigestBuilder  # noqa: E402
+from argus.digest import ITEM_REVIEW_PASSES, DigestBuilder  # noqa: E402
 from argus.attention import EventJudgement  # noqa: E402
 from argus.ai_models import AiSettings, AiUnavailable  # noqa: E402
 from argus.event_judge import JudgeCandidate  # noqa: E402
@@ -174,7 +174,11 @@ async def replay(args: argparse.Namespace) -> None:
             if step_end >= next_digest:
                 await engine.review_digest_window(next_digest - 86400, next_digest, step_end)
                 day = datetime.fromtimestamp(next_digest, UTC).date().isoformat()
-                document = DigestBuilder(database, region_weights=region_weights, projector=projector).build_and_save(
+                builder = DigestBuilder(database, region_weights=region_weights, projector=projector)
+                for _ in range(ITEM_REVIEW_PASSES):
+                    await engine.review_digest_events(builder.selected_keys(
+                        period_start=next_digest - 86400, period_end=next_digest, created_at=step_end), next_digest - 86400, step_end)
+                document = builder.build_and_save(
                     digest_key=f"daily:{day}", period_start=next_digest - 86400, period_end=next_digest,
                     timezone="Asia/Shanghai", created_at=step_end)
                 database.publish_digest(document.digest_key, document.version, step_end)
