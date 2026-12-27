@@ -8,6 +8,7 @@ not a translator and it does not infer facts.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -54,8 +55,8 @@ _COUNTRIES: dict[str, str] = {
     "pk": "pakistan|pakistani|islamabad|巴基斯坦",
     "bd": "bangladesh|bangladeshi|dhaka|孟加拉国",
     "af": "afghanistan|afghan|kabul|taliban|阿富汗|塔利班",
-    "ru": "russia|russian|russians|moscow|kremlin|俄罗斯|俄方|莫斯科|克里姆林宫|ロシア",
-    "ua": "ukraine|ukrainian|ukrainians|kyiv|kiev|乌克兰|基辅|ウクライナ",
+    "ru": "russia|russian|russians|moscow|kremlin|俄罗斯|俄方|莫斯科|克里姆林宫|ロシア|俄军",
+    "ua": "ukraine|ukrainian|ukrainians|kyiv|kiev|乌克兰|基辅|ウクライナ|乌军|乌方",
     "gb": "uk|u.k.|britain|british|united kingdom|england|english|london|英国|英國|伦敦|イギリス",
     "eu": "european union|eu|european commission|brussels|欧盟|歐盟|欧委会",
     "de": "germany|german|germans|berlin|德国|柏林|ドイツ",
@@ -201,10 +202,64 @@ _SYNONYM_GROUPS = (
 _SYNONYMS = {word: "~" + group.split()[0] for group in _SYNONYM_GROUPS for word in group.split()}
 
 
+# Common characters of news headlines whose traditional and simplified forms
+# differ. All Chinese patterns are written in simplified form.
+_TRADITIONAL = str.maketrans(
+    "亂亞佈佔併來個們倖倫傑債傷僅價億償優兒兩則剛創劇劉動務勞勢勵區協吳員問喪單國圍圖團執報場墜壓壘奧婦孫學實審將對導層屬島師幣張強彈後從復態慶應戰戶擊據擬擴敗敘數於時書會東條楊業構樂樑"
+    "標橋機檢權歐殘殺毀氣決減測準滿漁漲澇濟灣災為烏無熱營爭爾獄獎獲環產當療發監確礦禮稅穩窮節範簽籲糧約紐級組結絡統綁經維網緊緬練縣縮總織繼續罰羅義習聞聯聲職臺與舉艦華萬葉蔣蕭藝藥蘇蘭處"
+    "號術衛補襲規視訂計訊訟訪許訴診話調談請論謀謝證議譴護變財貧貨責買貸貼貿賀資賓賠賣賬賴購賽贏趙車軍載輛輸轟農這進遊運過適遷選還邊鄉鄧鄭醫釋針銀銅銷鋁鋰鋼錢鎮鐵長門開關陳陸隊際險雜離難"
+    "雲電韓響項順頓領題額風颱飛養館馬馮騷驅驗體鳳麗黃黨齡龍龐",
+    "乱亚布占并来个们幸伦杰债伤仅价亿偿优儿两则刚创剧刘动务劳势励区协吴员问丧单国围图团执报场坠压垒奥妇孙学实审将对导层属岛师币张强弹后从复态庆应战户击据拟扩败叙数于时书会东条杨业构乐梁"
+    "标桥机检权欧残杀毁气决减测准满渔涨涝济湾灾为乌无热营争尔狱奖获环产当疗发监确矿礼税稳穷节范签吁粮约纽级组结络统绑经维网紧缅练县缩总织继续罚罗义习闻联声职台与举舰华万叶蒋萧艺药苏兰处"
+    "号术卫补袭规视订计讯讼访许诉诊话调谈请论谋谢证议谴护变财贫货责买贷贴贸贺资宾赔卖账赖购赛赢赵车军载辆输轰农这进游运过适迁选还边乡邓郑医释针银铜销铝锂钢钱镇铁长门开关陈陆队际险杂离难"
+    "云电韩响项顺顿领题额风台飞养馆马冯骚驱验体凤丽黄党龄龙庞")
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+
+# "Strike" is a weapon in some headlines and a walkout, a lightning bolt or a
+# turn of phrase in others. A title with victims or weapons is never rewritten:
+# a missed walkout costs little, a missed attack a lot.
+_VIOLENCE_RE = re.compile(
+    r"\b(?:kill\w*|dead|die[sd]?|deaths?|wound\w*|injur\w*|casualt\w*|missiles?|drones?|air ?strikes?|bomb\w*|rockets?|military|troops|army|gaza|hezbollah|houthis?|hamas)\b",
+    re.IGNORECASE)
+_WALKOUT_RE = re.compile(
+    r"\b((?:general|rail(?:way)?|teachers?'?|doctors?'?|nurses?'?|pilots?'?|dock ?workers?'?|workers?'?|labou?r|transport|airline|"
+    r"tube|metro|hunger|public[- ]sector|unions?'?|writers?'?|actors?'?|auto ?workers?'?|postal|truckers?'?|drivers?'?|farmers?'?|employees?'?)) (?:strikes?|striking)\b|"
+    r"\bstrike (?=action|ballot|vote|mandate|over pay|for (?:better|higher) )|\b(?:on|call(?:s|ed|ing)? (?:off )?(?:a |for (?:a )?)?|avert(?:s|ed)?(?: a)?) strike\b",
+    re.IGNORECASE)
+_IDIOM_STRIKE_RE = re.compile(
+    r"\blightning strikes?\b|\bstrikes? (?=gold\b|(?:a |an |new |pay |trade |peace |landmark |historic |first |rare |tentative |preliminary )*"
+    r"(?:deals?|agreement|partnership|pact|accord|balance|chord|tone)\b)", re.IGNORECASE)
+
+
+def _plain_strikes(text: str) -> str:
+    text = re.sub(r"\blightning strikes?\b", "lightning", text, flags=re.IGNORECASE)
+    if _VIOLENCE_RE.search(text):
+        return text
+    return _IDIOM_STRIKE_RE.sub("reach ", _WALKOUT_RE.sub(lambda match: f"{match.group(1) or ''} walkout ", text))
+
+
+# Two-character names of a side in a conflict also occur inside other words.
+_SIDES = (
+    (re.compile(r"以军(?![事功人队用])|以方(?![便式案法向位面形针])"), "以色列"), (re.compile(r"(?<![完健优精])美方(?![案式法面])|美军"), "美国"),
+)
+# Characters that Japan and the mainland share against the traditional form. A
+# headline that mixes them with traditional characters is Japanese.
+_SHARED_NEW_FORMS = frozenset("国会学体声当点来属区医参写宝寿将屡岛带惨担择拥摄据断旧昼晓条枢栄楼欧毒決沢浅湿済焼犠独献画発県県礼祢称穏窃粛経絵総縦聴脳蔵虫蚕蛍覚誉触訳読豊軽辞辺逓遅酔釈鉄鋳録関険隠雑霊頼顕駅験塩麦黄斉働気実効図囲圏塁壌売変奨姫嬢寛専対尽労毎発営従歩")
+
+
+def _is_japanese(text: str) -> bool:
+    return _KANA_RE.search(text) is not None or any(char in _SHARED_NEW_FORMS for char in text)
+
+
 def normalize_text(value: object) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).replace("\u2019", "'").replace("\u2018", "'")
     text = text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2013", "-").replace("\u2014", " - ")
     text = _HTML_RE.sub(" ", text)
+    if _CJK_RE.search(text):
+        simplified = text.translate(_TRADITIONAL)
+        # Japanese keeps its own forms, which the patterns spell out.
+        if simplified != text and not _is_japanese(text):
+            text = simplified
     return _SPACE_RE.sub(" ", text).strip()
 
 
@@ -245,6 +300,9 @@ _RATE_PHRASES = (
 
 def _canonicalize(text: str) -> str:
     """Replace reviewed names by ``\x01kind:id\x02`` markers."""
+    text = _plain_strikes(text)
+    for side, name in _SIDES:
+        text = side.sub(name, text)
     for expression, phrase in _RATE_PHRASES:
         text = expression.sub(lambda match, phrase=phrase: f" {phrase} ", text)  # type: ignore[misc]
     folded = text.casefold()
@@ -327,6 +385,8 @@ def _number(token: str) -> str | None:
     try:
         value = float(digits)
     except ValueError:
+        return None
+    if not math.isfinite(value):
         return None
     if not percent and value == int(value) and (value < 13 or 1900 <= value <= 2035):
         return None  # small counts and years are not distinguishing figures

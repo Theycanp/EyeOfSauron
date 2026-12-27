@@ -68,6 +68,13 @@ class AssessmentTests(unittest.TestCase):
         self.assertAlmostEqual(38.0, largest_amount_usd_billions("Altria lifts bid to $38 billion"))
         self.assertLess(largest_amount_usd_billions("a $500 watch"), 0.001)
 
+    def test_chinese_columns_and_commentary_are_not_events(self) -> None:
+        for title in ("习言道｜习近平：“病树”该拔就拔、该伐就伐", "习近平主席促进中外人民友好事业谱新篇", "习近平总书记关切事｜让未来产业拔节生长",
+                      "澳大利亚学者：美众议院禁止进口中国汽车戳破了“自由贸易”谎言", "日本防卫预算连续第15年创新高 暴露“再军事化”野心"):
+            self.assertLess(assess_news(title).salience, 25, title)
+        for title in ("习近平同普京通电话", "中方对美国芯片实施出口管制"):
+            self.assertGreater(assess_news(title).salience, 40, title)
+
     def test_sourced_report_is_an_event_not_an_opinion(self) -> None:
         self.assertEqual("event", assess_news("Nvidia halts China shipments of several AI chips, sources say").kind)
 

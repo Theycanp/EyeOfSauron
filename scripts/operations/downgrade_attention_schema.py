@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Return a stopped schema 30 database to schema 29.
+"""Return a stopped schema 30, 31 or 32 database to schema 29.
 
-Only structures introduced by schema 30 are removed. Observations, events,
+Only structures introduced since schema 29 are removed. Observations, events,
 digests, alerts, configuration and accounts are untouched. Both services must be
 stopped, and a verified backup must exist, before this is run with ``--apply``.
 """
@@ -15,7 +15,8 @@ import sqlite3
 from pathlib import Path
 
 TABLES = ("event_attention", "event_judgements", "event_judge_calls", "event_feedback", "news_models",
-          "attention_settings", "attention_state")
+          "attention_settings", "attention_state", "ai_settings", "ai_models", "ai_health", "ai_calls", "event_link_checks",
+          "digest_social", "hot_topic_boards", "hot_topics")
 INDEXES = ("observations_unassessed_idx", "event_reports_published_idx")
 COLUMNS = ("salience", "assessment_json")
 
@@ -24,8 +25,8 @@ def downgrade(path: Path, *, apply: bool) -> dict[str, object]:
     connection = sqlite3.connect(path, timeout=5.0, isolation_level=None)
     try:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version != 30:
-            raise RuntimeError(f"expected schema 30, found {version}")
+        if version not in {30, 31, 32}:
+            raise RuntimeError(f"expected schema 30 to 32, found {version}")
         plan: dict[str, object] = {"schema": version, "observations": connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]}
         if not apply:
             return {**plan, "applied": False}

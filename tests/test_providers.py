@@ -32,7 +32,7 @@ class ProviderRegistryTests(unittest.TestCase):
     def test_registry_describes_capabilities_credentials_and_test_strategy(self) -> None:
         kinds = set(DEFAULT_PROVIDER_REGISTRY.kinds)
         self.assertEqual(
-            {"rss", "official_list", "youtube", "x", "imap", "market", "host", "mqtt", "heartbeat"},
+            {"rss", "official_list", "hot_board", "youtube", "x", "imap", "market", "host", "mqtt", "heartbeat"},
             kinds,
         )
         market = DEFAULT_PROVIDER_REGISTRY.require("market")
@@ -233,8 +233,8 @@ class NewsCatalogTests(unittest.TestCase):
         )
         parsed = parse_source_config(disabled)
         self.assertFalse(parsed.enabled)
-        self.assertEqual("feeds.a.dj.com", parsed.allowed_hosts[0])
-        self.assertEqual(7 * 86400, parsed.settings["max_content_age_seconds"])
+        self.assertEqual("feeds.content.dowjones.io", parsed.allowed_hosts[0])
+        self.assertEqual(4 * 86400, parsed.settings["max_content_age_seconds"])
         self.assertIn("2025-01-27", NEWS_SOURCE_CATALOG.require("wall_street_journal").notes)
         with self.assertRaisesRegex(NewsCatalogError, "explicit user confirmation"):
             NEWS_SOURCE_CATALOG.source_template(

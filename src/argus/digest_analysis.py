@@ -5,11 +5,14 @@ import json
 import hashlib
 import re
 import time
+from dataclasses import replace
 from typing import Protocol, Sequence
 
+from .ai_gateway import ChatTransport, ModelRouter
+from .ai_models import KIND_OUTPUT, TASK_DIGEST, AiUnavailable, ModelError, json_object
 from .digest import DigestDocument
-from .model_analyzers import AnalyzerError, OpenAICompatibleAnalyzer
-from .prompts import get_prompt
+from .model_analyzers import AnalyzerError, AnalyzerSettings, OpenAICompatibleAnalyzer
+from .prompts import PromptTemplate, get_prompt
 from .util import sanitize_error
 from urllib.parse import urlsplit
 
@@ -31,6 +34,12 @@ class ApiDigestSummarizer:
         if not self.clients:
             raise ValueError("at least one digest analyzer is required")
         self.last_attempts: list[dict[str, object]] = []
+
+    def prepare(self) -> None:
+        """Hook for the event loop before inference; see RoutedDigestSummarizer."""
+
+    def settle(self) -> None:
+        """Hook for the event loop after inference."""
 
     def summarize(self, digest: DigestDocument) -> str:
         self.last_attempts = []
@@ -86,14 +95,13 @@ class ApiDigestSummarizer:
             raise AnalyzerError("digest index input budget is too small for all selected topics")
         selected_ids: list[int] = []
         try:
-            index_result = json.loads(client.complete(index_payload))
-            raw_ids = index_result.get("expand_topics") if isinstance(index_result, dict) else None
+            raw_ids = json_object(client.complete(index_payload)).get("expand_topics")
             if isinstance(raw_ids, list):
                 selected_ids = list(dict.fromkeys(
                     number for number in raw_ids
                     if type(number) is int and 1 <= number <= len(items)
                 ))
-        except (AnalyzerError, ValueError, TypeError):
+        except (AnalyzerError, ModelError):
             selected_ids = []
         if not selected_ids:
             selected_ids = list(range(1, len(items) + 1))
@@ -128,11 +136,9 @@ class ApiDigestSummarizer:
             raise AnalyzerError("digest evidence input budget is too small")
         raw = client.complete(payload)
         try:
-            result = json.loads(raw)
-        except ValueError as exc:
+            result = json_object(raw)
+        except ModelError as exc:
             raise AnalyzerError("digest response is not JSON") from exc
-        if not isinstance(result, dict):
-            raise AnalyzerError("digest response must be an object")
         summary, citations = result.get("summary"), result.get("citations")
         if not isinstance(summary, str) or not 40 <= len(summary.strip()) <= 16000:
             raise AnalyzerError("digest summary length is invalid")
@@ -175,3 +181,65 @@ class ApiDigestSummarizer:
             "truncated": item.facts.truncated or len(claims) < len(item.facts.claims),
         }
         return result
+
+
+class _GatewayClient:
+    """One model behind the shared gateway, shaped like a digest client."""
+
+    def __init__(self, transport: ChatTransport, settings: AnalyzerSettings, prompt: PromptTemplate) -> None:
+        self.transport = transport
+        self.settings = settings
+        self.prompt = prompt
+        self.failure: ModelError | None = None
+        self.input_tokens = self.output_tokens = 0
+
+    def complete(self, user_text: str) -> str:
+        try:
+            answer = self.transport.chat(self.settings.model, self.prompt.system_text, user_text,
+                                         max_tokens=self.settings.max_tokens, timeout=self.settings.timeout_seconds)
+        except ModelError as exc:
+            self.failure = exc
+            raise AnalyzerError(f"digest model failed: {exc}") from exc
+        self.input_tokens += answer.input_tokens or 0
+        self.output_tokens += answer.output_tokens or 0
+        return answer.text
+
+
+class RoutedDigestSummarizer(ApiDigestSummarizer):
+    """Digest prose by the models chosen on the AI page, with the shared health
+    record. Database work happens only in ``prepare`` and ``settle``."""
+
+    def __init__(self, router: ModelRouter, settings: AnalyzerSettings, prompt: PromptTemplate) -> None:
+        self.router = router
+        self.template = settings
+        self.prompt = prompt
+        self.clients = ()
+        self.last_attempts = []
+
+    def prepare(self) -> None:
+        self.last_attempts = []
+        self.clients = tuple(
+            _GatewayClient(self.router.transport, replace(self.template, model=model), self.prompt)  # type: ignore[misc]
+            for model in self.router.ready(TASK_DIGEST))
+        if not self.clients:
+            raise AiUnavailable("resting", "所有已配置的模型都在暂停中")
+
+    def settle(self) -> None:
+        clients = {client.settings.model: client for client in self.clients}
+        settings, _ = self.router.store.load_settings()
+        for record in self.last_attempts:
+            model, status = str(record["model"]), record.get("status")
+            client = clients.get(model)
+            if client is None or status not in {"succeeded", "failed"}:
+                continue
+            failure = getattr(client, "failure", None) or ModelError(KIND_OUTPUT, str(record.get("error", "")))
+            call = self.router.store.begin_call("summary", 1, model=model, daily_limit=max(1, settings.daily_calls), now=self.router.clock())
+            if call is not None:
+                self.router.store.finish_call(
+                    call, input_tokens=getattr(client, "input_tokens", None), output_tokens=getattr(client, "output_tokens", None),
+                    duration_ms=int(str(record.get("elapsed_ms") or 0)), error_kind=None if status == "succeeded" else failure.kind,
+                    error=None if status == "succeeded" else str(failure)[:300])
+            if status == "succeeded":
+                self.router.report_success(model)
+            else:
+                self.router.report_failure(model, failure)

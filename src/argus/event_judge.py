@@ -9,15 +9,12 @@ the deterministic decision.
 from __future__ import annotations
 
 import json
-import re
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
-from os import environ
 from typing import Mapping, Protocol, Sequence
 
+from .ai_gateway import ModelRouter
+from .ai_models import ANSWER_TOKENS, KIND_OUTPUT, TASK_REVIEW, ModelError, json_object
 from .attention import EventJudgement
-from .model_analyzers import AnalyzerError, OpenAICompatibleAnalyzer
 from .prompts import PromptTemplate
 
 
@@ -43,9 +40,6 @@ reason_zh：不超过 60 字，说明为什么重要或影响谁；不确定就�
 )
 
 MAX_BATCH = 40
-# Chosen on labelled development days for interruption precision per dollar.
-EVENT_JUDGE_MODEL = "gpt-6.1-terra"
-_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,15 +54,14 @@ class JudgeCandidate:
     strongest: float = 0.0
 
 
-@dataclass(frozen=True, slots=True)
-class JudgeUsage:
-    model: str
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-
-
 class EventJudge(Protocol):
-    def judge(self, candidates: Sequence[JudgeCandidate]) -> tuple[Mapping[str, EventJudgement], JudgeUsage]: ...
+    def ready(self) -> bool:
+        """False while every configured model rests; nothing should be asked."""
+        ...
+
+    async def judge(self, candidates: Sequence[JudgeCandidate], *, purpose: str) -> tuple[Mapping[str, EventJudgement], str]:
+        """Opinions by event key and the model that gave them; raises AiUnavailable."""
+        ...
 
 
 def build_judge_payload(candidates: Sequence[JudgeCandidate]) -> str:
@@ -80,13 +73,9 @@ def build_judge_payload(candidates: Sequence[JudgeCandidate]) -> str:
 
 def parse_judgements(content: str, candidates: Sequence[JudgeCandidate]) -> dict[str, EventJudgement]:
     """Keep every valid row; a malformed row only loses its own opinion."""
-    try:
-        data = json.loads(_FENCE_RE.sub("", content))
-    except ValueError as exc:
-        raise AnalyzerError("event judge returned invalid JSON") from exc
-    rows = data.get("events") if isinstance(data, dict) else None
+    rows = json_object(content).get("events")
     if not isinstance(rows, list):
-        raise AnalyzerError("event judge response has no events")
+        raise ModelError(KIND_OUTPUT, "event judge response has no events")
     result: dict[str, EventJudgement] = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -102,53 +91,26 @@ def parse_judgements(content: str, candidates: Sequence[JudgeCandidate]) -> dict
             result[key] = EventJudgement(importance, interrupt and importance >= 4,
                                          " ".join(headline.split())[:80], " ".join(reason.split())[:200])
     if not result:
-        raise AnalyzerError("event judge returned no usable rows")
+        raise ModelError(KIND_OUTPUT, "event judge returned no usable rows")
     return result
 
 
-class ApiEventJudge:
-    """OpenAI-compatible adapter that also reports token use for the budget page."""
+class RoutedEventJudge:
+    """Asks whichever model the owner put first and is healthy."""
 
-    def __init__(self, client: OpenAICompatibleAnalyzer) -> None:
-        self.client = client
+    def __init__(self, router: ModelRouter) -> None:
+        self.router = router
 
-    def judge(self, candidates: Sequence[JudgeCandidate]) -> tuple[Mapping[str, EventJudgement], JudgeUsage]:
+    def ready(self) -> bool:
+        return bool(self.router.ready(TASK_REVIEW))
+
+    async def judge(self, candidates: Sequence[JudgeCandidate], *, purpose: str) -> tuple[Mapping[str, EventJudgement], str]:
         if not 1 <= len(candidates) <= MAX_BATCH:
             raise ValueError("event judge batch size is invalid")
-        settings = self.client.settings
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self.client.api_key_env:
-            token = environ.get(self.client.api_key_env, "")
-            if not token:
-                raise AnalyzerError("event judge credential is not configured")
-            headers["Authorization"] = f"Bearer {token}"
-        body = json.dumps({
-            "model": settings.model, "temperature": 0,
-            "max_tokens": min(settings.max_tokens, 400 + 170 * len(candidates)),
-            "messages": [{"role": "system", "content": (self.client.prompt or JUDGE_PROMPT).system_text},
-                         {"role": "user", "content": build_judge_payload(candidates)}],
-        }, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(
-            settings.base_url.rstrip("/") + "/chat/completions", data=body, headers=headers, method="POST")
-        try:
-            with self.client._opener.open(request, timeout=settings.timeout_seconds) as response:
-                raw = response.read(settings.max_response_bytes + 1)
-        except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            raise AnalyzerError(f"event judge request failed: {type(exc).__name__}") from exc
-        if len(raw) > settings.max_response_bytes:
-            raise AnalyzerError("event judge response exceeded the configured limit")
-        try:
-            envelope = json.loads(raw.decode("utf-8"))
-            content = envelope["choices"][0]["message"]["content"]
-        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
-            raise AnalyzerError("event judge response has an invalid completion shape") from exc
-        if not isinstance(content, str):
-            raise AnalyzerError("event judge completion is not text")
-        usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
-
-        def tokens(name: str) -> int | None:
-            value = usage.get(name)
-            return value if type(value) is int and value >= 0 else None
-
-        return parse_judgements(content, candidates), JudgeUsage(
-            settings.model, tokens("prompt_tokens"), tokens("completion_tokens"))
+        answer = await self.router.complete(
+            TASK_REVIEW, purpose=purpose, items=len(candidates), system=JUDGE_PROMPT.system_text,
+            user=build_judge_payload(candidates), max_tokens=min(10000, ANSWER_TOKENS + 220 * len(candidates)),
+            parse=lambda text: parse_judgements(text, candidates),
+            # A push is worth more now than a better opinion later.
+            timeout=30 if purpose == "push" else 75, deadline=60 if purpose == "push" else 160)
+        return answer.value, answer.model

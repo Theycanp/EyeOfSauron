@@ -30,6 +30,7 @@ class SourceCapability(StrEnum):
     NEWS_ITEMS = "news_items"
     VIDEO_UPDATES = "video_updates"
     SOCIAL_POSTS = "social_posts"
+    HOT_TOPICS = "hot_topics"
     EMAIL_MESSAGES = "email_messages"
     MARKET_QUOTES = "market_quotes"
     HOST_HEALTH = "host_health"
@@ -345,6 +346,15 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
         frozenset({SourceCapability.FEED_ITEMS, SourceCapability.VIDEO_UPDATES}),
         UrlMode.DERIVED,
         (_field("channel_id", "string", required=True, description="Stable YouTube channel ID."),),
+        (),
+        _READ_ONLY_FETCH,
+    ),
+    ProviderSpec(
+        "hot_board",
+        "平台热榜",
+        frozenset({SourceCapability.HOT_TOPICS}),
+        UrlMode.REQUIRED,
+        (_field("board_format", "string", required=True, description="Reviewed parser for this public hot list."),),
         (),
         _READ_ONLY_FETCH,
     ),

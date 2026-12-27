@@ -8,6 +8,7 @@ import socket
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import UTC, datetime
 from dataclasses import replace
 from email.utils import parsedate_to_datetime
@@ -75,6 +76,11 @@ def _decode_transport(payload: bytes, encoding: str, limit: int) -> bytes:
         return decode_http_content(payload, encoding, limit)
     except ValueError as exc:
         raise FeedError(str(exc).replace("content", "feed response")) from exc
+
+
+# RSS 2.0 names pubDate; several official feeds use a namespaced date instead.
+_RSS_DATE_TAGS = ("pubDate", "{http://purl.org/dc/elements/1.1/}date", "{http://www.w3.org/2005/Atom}published",
+                  "{http://www.w3.org/2005/Atom}updated")
 
 
 class _NoDoctypeTreeBuilder(ET.TreeBuilder):
@@ -148,6 +154,27 @@ def _external_id(guid: str, link: str, title: str, published_at: datetime) -> st
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+def mark_untimed(observations: list[Observation]) -> list[Observation]:
+    """Some feeds state a day but stamp every item with one fixed clock time.
+
+    Reading that time literally makes today's announcement look many hours old,
+    so it could never interrupt anybody. The collector only marks such items;
+    the service knows when each one was first seen.
+    """
+    timed = [item for item in observations if not item.attributes.get("published_at_inferred")]
+    if len(timed) < 5 or len({item.published_at.date() for item in timed}) < 2:
+        return observations
+    clocks = Counter(item.published_at.time() for item in timed)
+    usual, _ = clocks.most_common(1)[0]
+    # Summer time moves a fixed local clock by an hour, and one entry in five may
+    # carry a real time.
+    fixed = sum(count for clock, count in clocks.items() if (clock.minute, clock.second) == (usual.minute, usual.second)
+                and abs(clock.hour - usual.hour) in {0, 1, 23})
+    if fixed < 0.8 * len(timed) or (len(clocks) > 2 and fixed != len(timed) and len(clocks) > 1 + len(timed) // 5):
+        return observations
+    return [replace(item, attributes={**item.attributes, "published_date_only": True}) for item in observations]
+
+
 def _apply_entry_policy(
     observations: list[Observation], source: RssSourceConfig
 ) -> list[Observation]:
@@ -157,6 +184,10 @@ def _apply_entry_policy(
             item for item in observations
             if _JMA_GLOBAL_SIGNIFICANCE.search(f"{item.title}\n{item.summary}")
         ]
+    if profile == "gdacs_orange_red":
+        # A raised level is new information under the same identifier.
+        observations = [replace(item, external_id=f"{item.external_id}:{item.title.split()[0].casefold()}")
+                        for item in observations if re.match(r"(?:Orange|Red)\b", item.title)]
     if source.settings.get("notification_eligible", True) is False:
         observations = [
             replace(item, attributes={**item.attributes, "notification_eligible": False})
@@ -262,7 +293,7 @@ def parse_feed(
                 summary_method="rss_description",
                 full_method="rss_content",
             )
-            parsed_date = _parse_datetime(item.findtext("pubDate"))
+            parsed_date = next((parsed for name in _RSS_DATE_TAGS if (parsed := _parse_datetime(item.findtext(name))) is not None), None)
             published_at = parsed_date or datetime.now(UTC)
             guid = item.findtext("guid") or ""
             creator = item.findtext("{http://purl.org/dc/elements/1.1/}creator") or ""
@@ -344,6 +375,7 @@ def parse_feed(
             )
             for item in observations
         ]
+    observations = mark_untimed(observations)
     if apply_entry_policy:
         observations = _apply_entry_policy(observations, source)
     observations.sort(key=lambda item: (item.published_at, item.external_id))
@@ -382,10 +414,16 @@ def _validate_fetch_url(
             raise FeedError("feed host resolved to a non-public address")
 
 
+def _require_fresh(newest: int, limit: int) -> None:
+    age = int(datetime.now(UTC).timestamp()) - newest
+    if age > limit:
+        raise FeedError(f"feed content is stale: newest entry is {age} seconds old (limit {limit} seconds)")
+
+
 class RssCollector:
     content_types = frozenset({
         "application/rss+xml", "application/atom+xml", "application/xml", "text/xml",
-        "application/rdf+xml",
+        "application/rdf+xml", "application/xhtml+xml",
     })
 
     def parse_payload(self, payload: bytes) -> tuple[Observation, ...]:
@@ -414,9 +452,13 @@ class RssCollector:
                 "+https://github.com/Theycanp/EyeOfSauron)"
             ),
         }
-        if state.etag and not max_content_age:
+        # The newest publication time seen so far lets an unchanged answer be
+        # trusted without downloading the same document every few minutes.
+        newest_seen = int(state.cursor) if state.cursor and state.cursor.isdigit() else None
+        conditional = not max_content_age or newest_seen is not None
+        if state.etag and conditional:
             headers["If-None-Match"] = state.etag
-        if state.last_modified and not max_content_age:
+        if state.last_modified and conditional:
             headers["If-Modified-Since"] = state.last_modified
         current_url = str(self.config.url)
         response = None
@@ -430,13 +472,16 @@ class RssCollector:
                 break
             except urllib.error.HTTPError as exc:
                 if exc.code == 304:
-                    if max_content_age:
+                    if max_content_age and newest_seen is None:
                         raise FeedError("feed freshness cannot be verified from HTTP 304") from exc
+                    if max_content_age and newest_seen is not None:
+                        _require_fresh(newest_seen, max_content_age)
                     return FeedFetchResult(
                         observations=(),
                         etag=exc.headers.get("ETag") or state.etag,
                         last_modified=exc.headers.get("Last-Modified") or state.last_modified,
                         not_modified=True,
+                        cursor=state.cursor,
                     )
                 if exc.code in {301, 302, 303, 307, 308}:
                     location = exc.headers.get("Location")
@@ -480,12 +525,8 @@ class RssCollector:
                 ]
                 if not published_dates:
                     raise FeedError("feed freshness cannot be verified without publication timestamps")
-                age = int((datetime.now(UTC) - max(published_dates)).total_seconds())
-                if age > max_content_age:
-                    raise FeedError(
-                        f"feed content is stale: newest entry is {age} seconds old "
-                        f"(limit {max_content_age} seconds)"
-                    )
+                newest_seen = int(max(published_dates).timestamp())
+                _require_fresh(newest_seen, max_content_age)
             if defer_entry_policy:
                 observations = tuple(
                     _apply_entry_policy(list(observations), self.config)
@@ -494,4 +535,5 @@ class RssCollector:
                 observations=observations,
                 etag=response.headers.get("ETag"),
                 last_modified=response.headers.get("Last-Modified"),
+                cursor=str(newest_seen) if max_content_age and newest_seen is not None else state.cursor,
             )

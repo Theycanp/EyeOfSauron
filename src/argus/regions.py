@@ -7,7 +7,7 @@ coverage and regional policy do not depend on one country's naming convention.
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Iterable, Mapping
 
 
 LEGACY_REGIONS = frozenset({"CN", "JP", "US", "GLOBAL", "OTHER"})
@@ -69,6 +69,33 @@ REGION_FAMILIES = {
     "GLOBAL": "GLOBAL",
     "OTHER": "OTHER",
 }
+
+# Country identifiers of the shared news vocabulary by region code. The three
+# historical codes stay in use so that stored reports remain comparable.
+_COUNTRY_GROUPS = {
+    "CN": "cn hk", "JP": "jp", "US": "us", "EAST_ASIA": "kr kp tw mn", "NORTH_AMERICA": "ca mx",
+    "EUROPE": "ru ua gb eu de fr it es pt nl be pl hu ro cz rs gr ch se no fi dk ie at by md bg hr sk lt lv ee is al mk me si lu mt gl xk ba cy",
+    "SOUTHEAST_ASIA": "sg my id th vn ph mm kh la bn tl",
+    "MIDDLE_EAST": "il ps ir iq sy lb ye sa ae qa tr bh kw om jo eg",
+    "SOUTH_AMERICA": "br ar ve co cl pe cu ec bo py uy ht pa gt hn sv ni cr do jm",
+    "AFRICA": "sd et ng za ke cd ma so ly tn dz gh ug rw tz zw zm sn ml ne ci ss mz cm ao td bf mg bw na mw gn",
+    "AUSTRALIA_OCEANIA": "au nz pg fj",
+    "OTHER": "in pk bd af np lk kz uz tm tj kg bt mv ge am az",
+}
+COUNTRY_REGIONS = {code: region for region, codes in _COUNTRY_GROUPS.items() for code in codes.split()}
+
+
+def region_of_countries(codes: Iterable[str], fallback: str) -> str:
+    """Where a story takes place, from the countries its headline names.
+
+    A world desk in London writes about Chad; the desk is not the region. The
+    first country named is usually the subject. East Asia wins when it takes
+    part at all, because that is what the reader follows most closely.
+    """
+    regions = [region for code in codes if (region := COUNTRY_REGIONS.get(code)) is not None]
+    if not regions:
+        return fallback
+    return next((region for region in regions if region_family(region) == "EAST_ASIA"), regions[0])
 
 
 def normalize_region(value: str) -> str:

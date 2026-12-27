@@ -36,7 +36,10 @@ from .digest_operations import digest_run_state
 from .event_identity import EventOccurrenceIdentity, identify_semantic_event
 from .event_fact_projection import EventFactWorkItem, SQLiteEventFacts
 from .event_facts import FACT_EXTRACTOR_VERSION, EventFactCandidate
+from .sqlite_ai import SQLiteAi, migrate_ai
 from .sqlite_attention import SQLiteAttention, assessment_json, migrate_attention
+from .social_topics import DigestTopic
+from .sqlite_social import SQLiteSocial, migrate_social
 from .sqlite_weather import SQLiteWeather
 from .sqlite_weather_policy import SQLiteWeatherPolicy
 from .sqlite_event_quality import SQLiteEventQuality
@@ -72,7 +75,10 @@ from .util import sanitize_error, to_epoch
 from .persistence import RevisionConflictError, SQLiteUnitOfWork
 from .prompts import BUILTIN_PROMPTS, BUILTIN_PROMPT_VERSIONS, PromptTemplate, TRIAGE_V1
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 32
+# From this many failing at once the cause is not the sources.
+WIDESPREAD_OUTAGE_SOURCES = 6
+WIDESPREAD_OUTAGE_WINDOW = 1800
 
 
 _DIGEST_PROVIDER_TRACE_FIELDS = frozenset({
@@ -132,6 +138,18 @@ def read_active_config(path: Path) -> dict[str, Any] | None:
         return payload
     finally:
         connection.close()
+
+
+def _digest_message(digest: DigestDocument) -> str:
+    """Phone text: room for the public topics is kept, the prose gives way."""
+    if not digest.social:
+        return digest.summary
+    topics = "\n\n社会热点\n" + "\n".join(f"· {item.title}" for item in digest.social)
+    room = max(600, 3700 - len(topics.encode("utf-8")))
+    summary = digest.summary
+    if len(summary.encode("utf-8")) > room:
+        summary = summary.encode("utf-8")[:room].decode("utf-8", "ignore").rstrip() + "…（全文见日报）"
+    return summary + topics
 
 
 class Database:
@@ -1805,6 +1823,8 @@ class Database:
                 self.connection.execute("CREATE INDEX IF NOT EXISTS alerts_topic_id_idx ON alerts(topic,id)")
                 self.connection.execute("PRAGMA user_version=29")
         migrate_attention(self)
+        migrate_ai(self)
+        migrate_social(self)
 
     def configure_notification_router(self, router: NotificationRouter) -> None:
         self.notification_router = router
@@ -2459,12 +2479,13 @@ class Database:
                 "UPDATE admin_jobs SET status = 'failed', error = 'job expired', completed_at = ? WHERE status IN ('queued', 'running') AND expires_at <= ?",
                 (now, now),
             )
-            # Jobs are processed serially by the singleton daemon. A running row
-            # seen while claiming the next job therefore belongs to an interrupted
-            # worker and must become terminal instead of remaining stuck forever.
+            # Jobs of one kind are processed serially by the singleton daemon. A
+            # running row seen while claiming the next one therefore belongs to an
+            # interrupted worker and must become terminal instead of staying stuck.
+            # Other kinds have their own worker and may really be running.
             self.connection.execute(
-                "UPDATE admin_jobs SET status = 'failed', error = 'worker interrupted', completed_at = ? WHERE status = 'running'",
-                (now,),
+                "UPDATE admin_jobs SET status = 'failed', error = 'worker interrupted', completed_at = ? WHERE status = 'running' AND kind = ?",
+                (now, kind),
             )
             row = self.connection.execute(
                 "SELECT id FROM admin_jobs WHERE kind = ? AND status = 'queued' ORDER BY created_at, id LIMIT 1",
@@ -2743,6 +2764,17 @@ class Database:
         with self.unit_of_work():
             for observation in result.observations:
                 analysis = analyze_observation(observation, coverage=self.coverage_model)
+                assessment = assessment_json(analysis)
+                if not state.initialized and observation.attributes.get("live_state") is not True:
+                    # The first poll returns what was already there. It may
+                    # confirm an event, but it is never news to the reader, and
+                    # an item without a date cannot be placed in time at all.
+                    undated = observation.attributes.get("published_at_inferred") is True
+                    if assessment is not None:
+                        assessment = json.dumps({**json.loads(assessment), "baseline": True, **({"undated": True} if undated else {})},
+                                                ensure_ascii=False, separators=(",", ":"))
+                    if undated:
+                        analysis = replace(analysis, handling="archive")
                 cursor = self.connection.execute(
                     """
                     INSERT OR IGNORE INTO observations(
@@ -2775,7 +2807,7 @@ class Database:
                         analysis.handling,
                         observation.processing_state,
                         analysis.salience,
-                        assessment_json(analysis),
+                        assessment,
                     ),
                 )
                 if cursor.rowcount != 1:
@@ -2804,7 +2836,19 @@ class Database:
                                 (observation_id,),
                             )
 
-            if state.outage_alerted:
+            flag = self._outage_flag(source_id)
+            if flag == 2:
+                still_out = int(self.connection.execute(
+                    "SELECT COUNT(*) FROM collector_state c JOIN source_runtime r ON r.source_id=c.source_id "
+                    "WHERE r.configured_enabled=1 AND c.outage_alerted=2 AND c.source_id!=?", (source_id,)).fetchone()[0])
+                if still_out < 3:
+                    recovery_queued = self._insert_alert(AlertCandidate(
+                        rule_id="system.source_recovery", category="system",
+                        dedupe_key=f"source-recovery:widespread:{(state.outage_started_at or now) // (2 * WIDESPREAD_OUTAGE_WINDOW)}",
+                        title="Argus 多个数据源已恢复", message="同时中断的数据源基本恢复正常采集。", priority=2, tags=("white_check_mark",),
+                        click_url="", topic=default_topic, incident_key="system:source:widespread", incident_kind="event"), None, now)
+                    queued += int(recovery_queued)
+            elif state.outage_alerted:
                 outage_identity = state.outage_started_at or now
                 recovery = AlertCandidate(
                     rule_id="system.source_recovery", category="system",
@@ -2865,6 +2909,10 @@ class Database:
             recovery_queued=recovery_queued,
         )
 
+    def _outage_flag(self, source_id: str) -> int:
+        row = self.connection.execute("SELECT outage_alerted FROM collector_state WHERE source_id=?", (source_id,)).fetchone()
+        return int(row[0] or 0) if row is not None else 0
+
     def record_source_failure(
         self,
         source_id: str,
@@ -2875,15 +2923,36 @@ class Database:
         duration_ms: int | None = None,
         error_kind: str | None = None,
         http_status: int | None = None,
+        min_outage_seconds: int = 0,
     ) -> bool:
+        """Count a failed poll and report an outage that lasts.
+
+        With many sources a brief hiccup is routine, and one lost connection
+        fails all of them: the owner gets one message about it, not ninety.
+        """
         state = self.get_source_state(source_id)
         failures = state.consecutive_failures + 1
         outage_started = state.outage_started_at or now
-        should_alert = failures >= threshold and not state.outage_alerted
+        should_alert = (failures >= threshold and now - outage_started >= min_outage_seconds and not state.outage_alerted)
+        # Only sources that broke at about the same time share a cause. Feeds that
+        # have been gone for days, or were switched off, say nothing about today.
+        together = self.connection.execute(
+            "SELECT COUNT(*),MIN(c.outage_started_at) FROM collector_state c JOIN source_runtime r ON r.source_id=c.source_id "
+            "WHERE r.configured_enabled=1 AND c.consecutive_failures>=? AND c.source_id!=? AND ABS(c.outage_started_at-?)<=?",
+            (threshold, source_id, outage_started, WIDESPREAD_OUTAGE_WINDOW)).fetchone()
+        widespread = should_alert and int(together[0]) >= WIDESPREAD_OUTAGE_SOURCES - 1
         error_text = sanitize_error(error)
         with self.unit_of_work():
             alert_inserted = False
-            if should_alert:
+            if widespread:
+                alert_inserted = self._insert_alert(AlertCandidate(
+                    rule_id="system.source_failure", category="system", dedupe_key=f"source-failure:widespread:{min(int(together[1] or outage_started), outage_started) // WIDESPREAD_OUTAGE_WINDOW}",
+                    title="Argus 多个数据源同时异常",
+                    message=f"有 {int(together[0]) + 1} 个数据源同时开始连续采集失败，多半是本机网络或代理的问题。服务会继续自动重试。",
+                    priority=4, tags=("warning",), click_url="", topic=default_topic,
+                    incident_key="system:source:widespread", incident_kind="event",
+                ), None, now)
+            elif should_alert:
                 candidate = AlertCandidate(
                     rule_id="system.source_failure", category="system",
                     dedupe_key=f"source-failure:{source_id}:{outage_started}",
@@ -2892,7 +2961,7 @@ class Database:
                         f"数据源 {source_id} 已连续采集失败 {failures} 次。"
                         "服务会继续自动重试，详细原因请查看本机日志。"
                     ),
-                    priority=4,
+                    priority=3 if min_outage_seconds else 4,
                     tags=("warning",),
                     click_url="",
                     topic=default_topic,
@@ -2921,7 +2990,8 @@ class Database:
                 (
                     now,
                     failures,
-                    int(state.outage_alerted or should_alert),
+                    # 2: covered by the message about a widespread outage.
+                    2 if widespread else int(self._outage_flag(source_id) or should_alert),
                     outage_started,
                     error_text,
                     duration_ms,
@@ -4292,10 +4362,13 @@ class Database:
                 UPDATE observations
                 SET importance = ?, urgency = ?, relevance = ?, confidence = ?,
                     region = ?, topic = ?, source_tier = ?, information_type = ?,
-                    handling = CASE WHEN handling = 'immediate' THEN handling ELSE ? END,
+                    handling = CASE WHEN handling = 'immediate' OR json_extract(assessment_json, '$.undated') = 1
+                                    THEN handling ELSE ? END,
                     processing_state = ?, analysis_lease_token = NULL,
                     analysis_lease_until = NULL, analysis_error = ?, analyzed_at = ?,
-                    salience = COALESCE(?, salience), assessment_json = COALESCE(?, assessment_json)
+                    salience = COALESCE(?, salience),
+                    -- Collection facts (rule hint, first poll) outlive a new assessment.
+                    assessment_json = json_patch(COALESCE(assessment_json, '{}'), COALESCE(?, '{}'))
                 WHERE id = ? AND processing_state = 'processing'
                   AND analysis_lease_token = ?
                 """,
@@ -4892,6 +4965,14 @@ class Database:
     def attention(self) -> SQLiteAttention:
         return SQLiteAttention(self)
 
+    @property
+    def ai(self) -> SQLiteAi:
+        return SQLiteAi(self)
+
+    @property
+    def social(self) -> SQLiteSocial:
+        return SQLiteSocial(self)
+
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int:
         return SQLiteEventWorkspace(self).maintain_event_lifecycle(now=now, limit=limit)
 
@@ -4919,6 +5000,10 @@ class Database:
                            actor: str, reason: str, now: int) -> str:
         return SQLiteEventWorkspace(self).apply_event_repair(action, event_keys, observation_ids=observation_ids,
                                                             expected_revision=expected_revision, actor=actor, reason=reason, now=now)
+
+    def merge_same_events(self, event_keys: Sequence[str], *, actor: str, reason: str, now: int) -> str:
+        """Join events a reviewer called the same; reversible through a split."""
+        return SQLiteEventWorkspace(self).merge_same_events(event_keys, actor=actor, reason=reason, now=now)
 
     def list_event_audit(self, event_key: str, *, limit: int = 50) -> list[dict[str, Any]]:
         return SQLiteEventWorkspace(self).list_event_audit(event_key, limit=limit)
@@ -4996,7 +5081,7 @@ class Database:
             or not 0 <= since < until <= 2**63 - 1
         ):
             raise ValueError("event page time range is invalid")
-        self.connection.create_aggregate("argus_event_salience", 5, EventSalienceAggregate)  # type: ignore[arg-type]
+        self.connection.create_aggregate("argus_event_salience", 6, EventSalienceAggregate)  # type: ignore[arg-type]
         self.connection.create_function(
             "argus_importance_level", 1, importance_from_salience, deterministic=True
         )
@@ -5026,7 +5111,7 @@ class Database:
                        MIN(published_at) AS first_seen_at, MAX(published_at) AS last_seen_at,
                        MAX(urgency) AS urgency,
                        MAX(relevance) AS relevance, MAX(confidence) AS confidence,
-                       argus_event_salience(report_salience, publisher, published_at, report_kind, source_tier) AS salience,
+                       argus_event_salience(report_salience, publisher, published_at, report_kind, source_tier, title) AS salience,
                        COUNT(DISTINCT COALESCE(
                            NULLIF(LOWER(TRIM(publisher)), ''), NULLIF(source_id, '')
                        )) AS independent_source_count,
@@ -5922,6 +6007,9 @@ class Database:
                         frozen_facts,
                     ),
                 )
+            if digest.social:
+                self.connection.execute("INSERT INTO digest_social(digest_id,payload_json) VALUES(?,?)", (
+                    digest_id, json.dumps([item.to_payload() for item in digest.social], ensure_ascii=False)))
             for item in digest.coverage:
                 self.connection.execute(
                     """
@@ -5983,7 +6071,7 @@ class Database:
             rule_id="digest.daily",
             dedupe_key=f"digest:{digest.digest_key}:{digest.version}",
             title=digest.title,
-            message=digest.summary,
+            message=_digest_message(digest),
             priority=3,
             tags=("newspaper", "eye"),
             click_url=click_url,
@@ -6305,7 +6393,9 @@ class Database:
                 (digest_id,),
             )
         )
+        social_row = self.connection.execute("SELECT payload_json FROM digest_social WHERE digest_id=?", (digest_id,)).fetchone()
         return DigestDocument(
+            social=(tuple(DigestTopic.from_payload(item) for item in json.loads(social_row[0])) if social_row is not None else ()),
             digest_key=str(row["digest_key"]),
             version=int(row["version"]),
             period_start=int(row["period_start"]),
@@ -6468,6 +6558,9 @@ class Database:
                 """,
                 (cutoff,),
             ).rowcount
+            SQLiteAi(self).cleanup(cutoff, int(time.time()))
+            SQLiteSocial(self).cleanup(cutoff, int(time.time()))
+            SQLiteEventWorkspace(self).cleanup_automatic_merges(cutoff)
             SQLiteAttention(self).cleanup(cutoff)
             if incident_cutoff is not None:
                 self.connection.execute(

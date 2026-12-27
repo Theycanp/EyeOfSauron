@@ -16,7 +16,7 @@ from .analysis_orchestrator import AnalysisOrchestrator
 from .database import Database, read_active_config
 from .content import PublicDocumentFetcher
 from .digest import DigestScheduler
-from .digest_analysis import ApiDigestSummarizer
+from .digest_analysis import RoutedDigestSummarizer
 from .model_analyzers import (
     AnalyzerSettings,
     FailoverAnalyzer,
@@ -27,7 +27,8 @@ from .notifier import DEFAULT_NOTIFIER_REGISTRY, NotifyError
 from .open_meteo import OpenMeteoProvider
 from .qweather import QWeatherProvider
 from .prompts import PromptTemplate
-from .event_judge import EVENT_JUDGE_MODEL, JUDGE_PROMPT, ApiEventJudge
+from .ai_gateway import ModelRouter, OpenAICompatibleGateway
+from .ai_models import DEFAULT_CHAINS, TASK_DIGEST, digest_chain
 from .rules import RuleSet
 from .service import AlreadyRunningError, ProcessLock, ArgusService
 from .util import now_epoch
@@ -138,8 +139,16 @@ def _build_service(
             local_analyzer=local_analyzer,
             api_analyzer=api_analyzer,
         )
+    model_router = None
+    if config.analysis.enabled and config.analysis.api_enabled and config.analysis.api_model:
+        # Building the client costs nothing; the AI page decides what runs.
+        model_router = ModelRouter(
+            OpenAICompatibleGateway(config.analysis.api_base_url, api_key_env=config.analysis.api_key_env or None),
+            database.ai,
+            defaults={**DEFAULT_CHAINS, TASK_DIGEST: digest_chain((config.analysis.api_model, *config.analysis.api_model_fallbacks))},
+        )
     summarizer = None
-    if config.digest.enabled and config.digest.api_summary and config.analysis.enabled and config.analysis.api_enabled:
+    if config.digest.enabled and config.digest.api_summary and model_router is not None:
         stored_digest_prompt = database.get_prompt(config.digest.prompt_id, config.digest.prompt_version)
         if stored_digest_prompt is None:
             raise ConfigError("configured digest prompt version does not exist")
@@ -147,23 +156,14 @@ def _build_service(
             str(stored_digest_prompt['prompt_id']), int(stored_digest_prompt['version']),
             str(stored_digest_prompt['system_text']),
         )
-        digest_common = {
-            "timeout_seconds": config.analysis.timeout_seconds,
-            "max_input_chars": config.analysis.max_input_chars,
-            "max_response_bytes": config.analysis.max_response_bytes,
-            "max_tokens": config.analysis.max_tokens,
-            "prompt_id": config.digest.prompt_id,
-            "prompt_version": config.digest.prompt_version,
-        }
-        digest_clients = [
-            OpenAICompatibleAnalyzer(
-                AnalyzerSettings(config.analysis.api_base_url, model, **digest_common),
-                api_key_env=config.analysis.api_key_env,
-                prompt=digest_prompt,
-            )
-            for model in tuple(dict.fromkeys((config.analysis.api_model, *config.analysis.api_model_fallbacks)))
-        ]
-        summarizer = ApiDigestSummarizer(digest_clients)
+        summarizer = RoutedDigestSummarizer(
+            model_router,
+            AnalyzerSettings(
+                config.analysis.api_base_url, config.analysis.api_model, timeout_seconds=config.analysis.timeout_seconds,
+                max_input_chars=config.analysis.max_input_chars, max_response_bytes=config.analysis.max_response_bytes,
+                max_tokens=config.analysis.max_tokens, prompt_id=config.digest.prompt_id,
+                prompt_version=config.digest.prompt_version,
+            ), digest_prompt)
     digest_scheduler = (
         DigestScheduler(
             config.digest,
@@ -177,17 +177,6 @@ def _build_service(
         )
         if config.digest.enabled else None
     )
-    event_judge = None
-    if config.analysis.enabled and config.analysis.api_enabled and config.analysis.api_model:
-        # Building the client costs nothing; the console decides whether it runs.
-        event_judge = ApiEventJudge(OpenAICompatibleAnalyzer(
-            AnalyzerSettings(
-                config.analysis.api_base_url, EVENT_JUDGE_MODEL, timeout_seconds=max(60, config.analysis.timeout_seconds),
-                max_input_chars=config.analysis.max_input_chars, max_response_bytes=config.analysis.max_response_bytes,
-                max_tokens=4096, prompt_id=JUDGE_PROMPT.prompt_id, prompt_version=JUDGE_PROMPT.version,
-            ),
-            api_key_env=config.analysis.api_key_env or None, prompt=JUDGE_PROMPT,
-        ))
     return ArgusService(
         config,
         database,
@@ -200,7 +189,7 @@ def _build_service(
         content_fetcher=PublicDocumentFetcher(),
         weather_provider=OpenMeteoProvider(),
         local_weather_provider=QWeatherProvider.from_environment(),
-        event_judge=event_judge,
+        model_router=model_router,
     )
 
 

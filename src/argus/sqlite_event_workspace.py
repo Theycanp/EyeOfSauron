@@ -219,12 +219,18 @@ class SQLiteEventWorkspace:
         rows = self.connection.execute(
             "SELECT o.*,json_extract(o.assessment_json,'$.kind') AS news_kind FROM observations o JOIN event_reports er ON er.observation_id=o.id WHERE er.event_id=?", (identifier,),
         ).fetchall()
-        representative = min(reports, key=lambda report: (report.source_tier != "primary", -report.published_at, report.observation_id))
+        # Name the event after its clearest report, as the projector does; the
+        # latest one is often a reaction. Unassessed evidence keeps the old order.
+        clarity = {int(row["id"]): (float(row["salience"]) + (6.0 if row["news_kind"] in {None, "event", "data_release"} else 0.0)
+                                    + (3.0 if row["source_tier"] == "primary" else 0.0)) for row in rows if row["salience"] is not None}
+        representative = min(reports, key=lambda report: (
+            -clarity.get(report.observation_id, 0.0) if len(clarity) == len(rows) else 0.0,
+            report.source_tier != "primary", -report.published_at, report.observation_id))
         independent = len({report.publisher.strip().casefold() or report.source_id for report in reports})
         salience, _ = event_salience([
             ReportSignal(float(row["salience"]) if row["salience"] is not None else int(row["importance"]) * 20.0 - 14.0,
                          str(row["publisher"]), int(row["published_at"]),
-                         str(row["news_kind"] or "event"), str(row["source_tier"])) for row in rows
+                         str(row["news_kind"] or "event"), str(row["source_tier"]), str(row["title"])) for row in rows
         ])
         last = max(report.published_at for report in reports)
         self.database._save_event(replace(
@@ -242,6 +248,81 @@ class SQLiteEventWorkspace:
         self.connection.execute(
             "UPDATE event_reports SET is_representative=(id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY source_id ORDER BY published_at DESC,id DESC) n FROM event_reports WHERE event_id=?) WHERE n=1)) WHERE event_id=?", (identifier, identifier),
         )
+
+    @staticmethod
+    def _merge_target(preview: dict[str, Any]) -> str:
+        """Prefer an official container, then the earliest evidence."""
+        first = min(preview["reports"], key=lambda report: (
+            report["source_tier"] != "primary", report["published_at"], report["observation_id"]))
+        return str(first["event_key"])
+
+    def _merge(self, preview: dict[str, Any], identifiers: Sequence[int], actor: str, reason: str, now: int) -> str:
+        """Move every report to one event; the caller owns the transaction."""
+        target = self._merge_target(preview)
+        target_id = self._id(target)
+        for identifier in identifiers:
+            if identifier == target_id:
+                continue
+            self.connection.execute("UPDATE event_reports SET event_id=? WHERE event_id=?", (target_id, identifier))
+            self.connection.execute("UPDATE events SET status='closed',updated_at=? WHERE id=?", (now, identifier))
+            self.connection.execute("UPDATE event_aliases SET target_id=? WHERE target_id=?", (target_id, identifier))
+            self.connection.execute("INSERT INTO event_aliases(event_id,target_id) VALUES(?,?)", (identifier, target_id))
+        self.connection.execute(
+            "UPDATE event_occurrences SET event_id=? WHERE event_id IN "
+            "(SELECT value FROM json_each(?))", (target_id, json.dumps(identifiers)),
+        )
+        # An unread event remains unread after a merge; following any
+        # member keeps the combined event in this user's bookmarks.
+        preferences = self.connection.execute(
+            "SELECT actor,COUNT(*) AS members,MIN(is_read) AS is_read,MAX(followed) AS followed,MIN(ignored) AS ignored "
+            "FROM event_preferences WHERE event_id IN (SELECT value FROM json_each(?)) GROUP BY actor",
+            (json.dumps(identifiers),),
+        ).fetchall()
+        for preference in preferences:
+            target_preference = self.connection.execute(
+                "SELECT is_read,ignored FROM event_preferences WHERE event_id=? AND actor=?",
+                (target_id, preference["actor"]),
+            ).fetchone()
+            self.connection.execute(
+                "INSERT INTO event_preferences(event_id,actor,is_read,followed,ignored,updated_at) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(event_id,actor) DO UPDATE SET is_read=excluded.is_read,followed=excluded.followed,ignored=excluded.ignored,updated_at=excluded.updated_at",
+                (target_id, preference["actor"],
+                 preference["is_read"] if preference["members"] == len(identifiers) else (target_preference["is_read"] if target_preference is not None else 0),
+                 preference["followed"],
+                 preference["ignored"] if preference["members"] == len(identifiers) else (target_preference["ignored"] if target_preference is not None else 0), now),
+            )
+        choices = preview["digest_choices"]
+        if choices:
+            self.connection.execute(
+                "INSERT INTO event_editorial(event_id,choice,actor,reason,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING",
+                (target_id, next(iter(choices.values())), actor, reason, now),
+            )
+        self.database.attention.transfer_decisions(preview["event_keys"], target)
+        return target
+
+    def merge_same_events(self, event_keys: Sequence[str], *, actor: str, reason: str, now: int) -> str:
+        """Join events without a person confirming each one.
+
+        The same guards, aliases and frozen digests as a manual merge apply. The
+        audit keeps the previous assignment of every report, which is all a
+        later split needs, instead of a copy of the articles.
+        """
+        self._metadata(actor, reason, now)
+        with self.database.unit_of_work():
+            preview = self.preview_event_repair("merge", event_keys)
+            keys = preview["event_keys"]
+            identifiers = [self._id(key) for key in keys]
+            self._freeze_digest_reports(identifiers)
+            target = self._merge_target(preview)
+            moving = [int(report["report_id"]) for report in preview["reports"] if report["event_key"] != target]
+            SQLiteEventFacts(self.database).detach_automatic_facts(moving, now)
+            self._merge(preview, identifiers, actor, reason, now)
+            self._rebuild(target, now)
+            self._audit("merge", actor, reason, now, {
+                "action": "merge", "event_keys": keys, "target_event_key": target,
+                "reports": [{"observation_id": item["observation_id"], "event_key": item["event_key"]} for item in preview["reports"]],
+            }, identifiers)
+            return target
 
     def apply_event_repair(self, action: str, event_keys: Sequence[str], *,
                            observation_ids: Sequence[int], expected_revision: str,
@@ -265,45 +346,7 @@ class SQLiteEventWorkspace:
             if moving_report_ids:
                 SQLiteEventFacts(self.database).detach_automatic_facts(moving_report_ids, now)
             if action == "merge":
-                target = min(preview["reports"], key=lambda report: (report["source_tier"] != "primary", report["published_at"], report["observation_id"]))["event_key"]
-                target_id = self._id(target)
-                for identifier in identifiers:
-                    if identifier == target_id:
-                        continue
-                    self.connection.execute("UPDATE event_reports SET event_id=? WHERE event_id=?", (target_id, identifier))
-                    self.connection.execute("UPDATE events SET status='closed',updated_at=? WHERE id=?", (now, identifier))
-                    self.connection.execute("UPDATE event_aliases SET target_id=? WHERE target_id=?", (target_id, identifier))
-                    self.connection.execute("INSERT INTO event_aliases(event_id,target_id) VALUES(?,?)", (identifier, target_id))
-                self.connection.execute(
-                    "UPDATE event_occurrences SET event_id=? WHERE event_id IN "
-                    "(SELECT value FROM json_each(?))", (target_id, json.dumps(identifiers)),
-                )
-                # An unread event remains unread after a merge; following any
-                # member keeps the combined event in this user's bookmarks.
-                preferences = self.connection.execute(
-                    "SELECT actor,COUNT(*) AS members,MIN(is_read) AS is_read,MAX(followed) AS followed,MIN(ignored) AS ignored "
-                    "FROM event_preferences WHERE event_id IN (SELECT value FROM json_each(?)) GROUP BY actor",
-                    (json.dumps(identifiers),),
-                ).fetchall()
-                for preference in preferences:
-                    target_preference = self.connection.execute(
-                        "SELECT is_read,ignored FROM event_preferences WHERE event_id=? AND actor=?",
-                        (target_id, preference["actor"]),
-                    ).fetchone()
-                    self.connection.execute(
-                        "INSERT INTO event_preferences(event_id,actor,is_read,followed,ignored,updated_at) VALUES(?,?,?,?,?,?) "
-                        "ON CONFLICT(event_id,actor) DO UPDATE SET is_read=excluded.is_read,followed=excluded.followed,ignored=excluded.ignored,updated_at=excluded.updated_at",
-                        (target_id, preference["actor"],
-                         preference["is_read"] if preference["members"] == len(identifiers) else (target_preference["is_read"] if target_preference is not None else 0),
-                         preference["followed"],
-                         preference["ignored"] if preference["members"] == len(identifiers) else (target_preference["ignored"] if target_preference is not None else 0), now),
-                    )
-                choices = preview["digest_choices"]
-                if choices:
-                    self.connection.execute(
-                        "INSERT INTO event_editorial(event_id,choice,actor,reason,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING",
-                        (target_id, next(iter(choices.values())), actor, reason, now),
-                    )
+                target = self._merge(preview, identifiers, actor, reason, now)
             else:
                 original = self.database.get_event(keys[0])
                 assert original is not None
@@ -325,6 +368,14 @@ class SQLiteEventWorkspace:
             self._rebuild(target, now)
             self._audit(action, actor, reason, now, {**preview, "target_event_key": target}, identifiers)
             return str(target)
+
+    def cleanup_automatic_merges(self, cutoff: int) -> None:
+        """Forget machine merges with the evidence they joined; people's stay."""
+        self.connection.execute("DELETE FROM event_review_audit WHERE actor='ai' AND created_at<?", (cutoff,))
+        self.connection.execute(
+            "DELETE FROM event_aliases WHERE event_id IN (SELECT e.id FROM events e WHERE e.last_seen_at<? AND e.status='closed' "
+            "AND NOT EXISTS (SELECT 1 FROM event_review_audit_events x WHERE x.event_id=e.id) "
+            "AND NOT EXISTS (SELECT 1 FROM digest_items d WHERE d.event_id=e.id))", (cutoff,))
 
     def list_event_audit(self, event_key: str, *, limit: int = 50) -> list[dict[str, Any]]:
         if not 1 <= limit <= 100:

@@ -18,9 +18,9 @@ from argus.attention_engine import AttentionEngine, judgement_is_current
 from argus.database import SCHEMA_VERSION, Database
 from argus.digest import DigestCluster
 from argus.digest_selection import present_judged_cluster, select_digest_clusters
-from argus.event_judge import JudgeCandidate, JudgeUsage, build_judge_payload, parse_judgements
+from argus.ai_models import AiSettings, AiUnavailable, ModelError
+from argus.event_judge import JudgeCandidate, build_judge_payload, parse_judgements
 from argus.event_pool import EventPoolProjector
-from argus.model_analyzers import AnalyzerError
 from argus.models import FeedFetchResult, Observation
 from argus.rules import RuleSet
 from argus.sqlite_attention import AttentionConflict, StoredJudgement
@@ -130,7 +130,7 @@ class JudgeParsingTests(unittest.TestCase):
 
     def test_unusable_answers_are_errors(self) -> None:
         for content in ("not json", "[]", '{"events":[]}', '{"events":[{"id":"1"}]}'):
-            with self.assertRaises(AnalyzerError):
+            with self.assertRaises(ModelError):
                 parse_judgements(content, self.candidates)
 
     def test_payload_uses_local_numbers_only(self) -> None:
@@ -148,14 +148,17 @@ class JudgeParsingTests(unittest.TestCase):
 
 
 class _Judge:
-    def __init__(self, answer: EventJudgement | None) -> None:
-        self.answer, self.calls = answer, 0
+    def __init__(self, answer: EventJudgement | None, *, resting: bool = False) -> None:
+        self.answer, self.resting, self.calls = answer, resting, 0
 
-    def judge(self, candidates):  # type: ignore[no-untyped-def]
+    def ready(self) -> bool:
+        return not self.resting
+
+    async def judge(self, candidates, *, purpose):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.answer is None:
-            raise AnalyzerError("offline")
-        return {item.event_key: self.answer for item in candidates}, JudgeUsage("test-model", 100, 20)
+            raise AiUnavailable("quota", "no quota left")
+        return {item.event_key: self.answer for item in candidates}, "test-model"
 
 
 class AttentionEngineTests(unittest.TestCase):
@@ -242,20 +245,18 @@ class AttentionEngineTests(unittest.TestCase):
         self.assertEqual(0, self.run_once())
         self.assertEqual("suppress", self.database.attention.list_decisions(since=0)[0]["outcome"])
 
-    def enable_review(self, **changes: object) -> None:
-        self.database.attention.save_settings(
-            replace(AttentionSettings(), ai_push_enabled=True, **changes), expected_revision=0, actor="test", now=NOW)  # type: ignore[arg-type]
+    def enable_review(self) -> None:
+        self.database.ai.save_settings(AiSettings(review_pushes=True, review_digest=True), expected_revision=0, actor="test", now=NOW)
 
-    def test_model_review_supplies_headline_and_is_budgeted(self) -> None:
-        self.enable_review(ai_daily_calls=1)
+    def test_model_review_supplies_headline_and_is_not_repeated(self) -> None:
+        self.enable_review()
         judge = _Judge(EventJudgement(5, True, "日本央行加息", "利率升至31年高位"))
         self.engine.judge = judge
         self.arrive("Bank of Japan raises rates to 31-year high")
         self.assertEqual(1, self.run_once())
         self.assertEqual("日本央行加息", self.alerts()[0]["title"])
-        usage = self.database.attention.judge_usage(since=0)
-        self.assertEqual((1, 100, 20, "test-model"), tuple(usage[0][name] for name in ("calls", "input_tokens", "output_tokens", "model")))
-        self.arrive("Belgian Prime Minister Resigns as Budget Woes Topple Government", "FT", at=NOW + 60)
+        self.assertEqual("test-model", self.database.connection.execute("SELECT model FROM event_judgements").fetchone()[0])
+        self.arrive("BOJ raises interest rates to 31-year high", "CNA", at=NOW + 60)
         self.run_once(NOW + 60)
         self.assertEqual(1, judge.calls)
 
@@ -267,7 +268,55 @@ class AttentionEngineTests(unittest.TestCase):
         self.engine.judge = _Judge(None)
         self.arrive("Turkey declares war on Greece", "FT", at=NOW + 60)
         self.assertEqual(1, self.run_once(NOW + 60))
-        self.assertEqual(1, self.database.attention.judge_usage(since=0)[0]["failed"] + self.database.attention.judge_usage(since=0)[-1]["failed"])
+        self.assertIn("AI 暂不可用", self.alerts()[0]["message"])
+
+    def test_events_held_during_an_outage_are_reviewed_once_it_ends(self) -> None:
+        self.enable_review()
+        title = "At Least 21 Killed in Stadium Crush in Cameroon"
+        for number, judge in enumerate((_Judge(None), _Judge(None, resting=True))):
+            self.engine.judge = judge
+            self.arrive(title, f"P{number}", at=NOW + number)
+            self.assertEqual(0, self.run_once(NOW + number))
+        store = self.database.attention
+        waiting = store.list_events_needing_review(since=0)
+        self.assertEqual(1, len(waiting))
+        recovered = _Judge(EventJudgement(5, True, "喀麦隆踩踏21死", "重大伤亡"))
+        self.engine.judge = recovered
+        self.assertEqual(0, self.run_once(NOW + 60))
+        self.assertEqual(0, recovered.calls)
+        self.assertEqual(1, self.run_once(NOW + 600))
+        self.assertEqual("喀麦隆踩踏21死", self.alerts()[0]["title"])
+        self.assertEqual([], store.list_events_needing_review(since=0))
+
+    def test_a_failed_review_still_knows_what_was_just_pushed(self) -> None:
+        self.enable_review()
+        self.database.attention.save_settings(replace(AttentionSettings(), daily_limit=1), expected_revision=0, actor="t", now=NOW)
+        self.engine.judge = _Judge(None)
+        for index, title in enumerate(("Turkey declares war on Greece", "Fed cuts rates by 75 basis points at emergency meeting", "China invades Taiwan")):
+            self.arrive(title, f"P{index}", at=NOW + index)
+        self.run_once(NOW + 5)
+        self.assertEqual(["China invades Taiwan"], [row["title"] for row in self.alerts()])
+
+    def test_switching_review_off_releases_what_waited_for_it(self) -> None:
+        self.enable_review()
+        self.engine.judge = _Judge(None, resting=True)
+        self.arrive("Swiss National Bank raises key rate to 1.5%, first increase since 2023")
+        self.assertEqual(0, self.run_once())
+        held = self.database.attention.list_events_needing_review(since=0)
+        self.assertEqual(1, len(held))
+        self.database.ai.save_settings(AiSettings(), expected_revision=1, actor="t", now=NOW)
+        self.run_once(NOW + 60)
+        self.assertEqual([], self.database.attention.list_events_needing_review(since=0))
+
+    def test_an_outage_is_not_caught_up_after_the_news_is_old(self) -> None:
+        self.enable_review()
+        self.engine.judge = _Judge(None)
+        self.arrive("At Least 21 Killed in Stadium Crush in Cameroon")
+        self.run_once()
+        late = _Judge(EventJudgement(5, True, "旧闻", ""))
+        self.engine.judge = late
+        self.assertEqual(0, self.run_once(NOW + 9 * 3600))
+        self.assertEqual((0, []), (late.calls, self.alerts()))
 
     def test_settings_use_optimistic_revisions_and_are_audited(self) -> None:
         store = self.database.attention
@@ -362,8 +411,9 @@ class SchemaTests(unittest.TestCase):
             database.connection.execute(
                 "INSERT INTO observations(source_id,publisher,dedupe_scope,external_id,published_at,fetched_at,title,summary,url,attributes_json) "
                 "VALUES('ft','FT','ft','1',100,100,'Fed raises rates','','','{}')")
-            for table in ("event_attention", "event_judgements", "event_judge_calls", "event_feedback", "news_models",
-                          "attention_settings", "attention_state"):
+            for table in ("event_attention", "event_judgements", "event_feedback", "news_models",
+                          "attention_settings", "attention_state", "ai_settings", "ai_models", "ai_health", "ai_calls",
+                          "event_link_checks", "digest_social", "hot_topic_boards", "hot_topics"):
                 database.connection.execute(f"DROP TABLE {table}")
             database.connection.execute("DROP INDEX observations_unassessed_idx")
             database.connection.execute("ALTER TABLE observations DROP COLUMN salience")

@@ -28,12 +28,13 @@ sys.path.insert(0, str(ROOT / "src"))
 from argus.analysis import analyze_observation  # noqa: E402
 from argus.attention import AttentionSettings  # noqa: E402
 from argus.attention_engine import AttentionEngine  # noqa: E402
-from argus.coverage_model import CoverageExample, train_coverage_model  # noqa: E402
+from argus.coverage_model import CoverageExample, bundled_coverage_model, train_coverage_model  # noqa: E402
 from argus.database import Database  # noqa: E402
 from argus.digest import DigestBuilder  # noqa: E402
 from argus.attention import EventJudgement  # noqa: E402
-from argus.event_judge import JudgeCandidate, JudgeUsage  # noqa: E402
-from argus.model_analyzers import AnalyzerError  # noqa: E402
+from argus.ai_models import AiSettings, AiUnavailable  # noqa: E402
+from argus.event_judge import JudgeCandidate  # noqa: E402
+from argus.event_linker import EventLinker, LinkQuestion  # noqa: E402
 from argus.event_pool import EventPoolProjector  # noqa: E402
 from argus.models import Observation  # noqa: E402
 from argus.sqlite_attention import assessment_json  # noqa: E402
@@ -55,7 +56,10 @@ class RecordedJudge:
     def key(candidate: JudgeCandidate) -> str:
         return hashlib.sha256(json.dumps([candidate.titles, candidate.publishers], ensure_ascii=False).encode()).hexdigest()[:24]
 
-    def judge(self, candidates: Sequence[JudgeCandidate]) -> tuple[Mapping[str, EventJudgement], JudgeUsage]:
+    def ready(self) -> bool:
+        return True
+
+    async def judge(self, candidates: Sequence[JudgeCandidate], *, purpose: str) -> tuple[Mapping[str, EventJudgement], str]:
         self.requests += 1
         result = {}
         for candidate in candidates:
@@ -67,8 +71,38 @@ class RecordedJudge:
                 with self.missing.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps({"key": key, **asdict(candidate)}, ensure_ascii=False) + "\n")
         if not result:
-            raise AnalyzerError("no recorded judgement")
-        return result, JudgeUsage("recorded")
+            raise AiUnavailable("recorded", "no recorded judgement")
+        return result, "recorded"
+
+
+class RecordedLinkJudge:
+    """Same idea for same-event questions; one answer per pair of headlines."""
+
+    def __init__(self, recorded: Path | None, missing: Path | None) -> None:
+        self.answers = json.loads(recorded.read_text(encoding="utf-8")) if recorded and recorded.exists() else {}
+        self.missing = missing
+        self.requests = 0
+
+    @staticmethod
+    def key(left: Sequence[str], right: Sequence[str]) -> str:
+        return hashlib.sha256(json.dumps([list(left)[:3], list(right)[:2]], ensure_ascii=False).encode()).hexdigest()[:24]
+
+    def ready(self) -> bool:
+        return True
+
+    async def same_events(self, questions: Sequence[LinkQuestion]) -> tuple[Mapping[str, frozenset[str]], str]:
+        self.requests += 1
+        result = {}
+        for question in questions:
+            keys = [self.key(question.titles, item.titles) for item in question.candidates]
+            if all(key in self.answers for key in keys):
+                result[question.event_key] = frozenset(
+                    item.event_key for key, item in zip(keys, question.candidates, strict=True) if self.answers[key])
+            elif self.missing is not None:
+                with self.missing.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"event": question.titles[:3], "candidates": [
+                        [key, item.titles[:2]] for key, item in zip(keys, question.candidates, strict=True)]}, ensure_ascii=False) + "\n")
+        return result, "recorded"
 
 
 COLUMNS = ("id,source_id,publisher,dedupe_scope,external_id,published_at,fetched_at,title,summary,url,attributes_json,"
@@ -98,13 +132,21 @@ async def replay(args: argparse.Namespace) -> None:
     database.connection.execute("PRAGMA synchronous=OFF")
     settings = replace(AttentionSettings(), **json.loads(args.settings.read_text())) if args.settings else AttentionSettings()
     database.attention.save_settings(settings, expected_revision=0, actor="replay", now=epoch(args.start))
+    reviewed, linked = bool(args.judgements or args.missing), bool(args.link_judgements or args.missing_links)
+    database.ai.save_settings(AiSettings(review_pushes=reviewed, review_digest=reviewed, link_events=linked),
+                              expected_revision=0, actor="replay", now=epoch(args.start))
     projector = EventPoolProjector(database)
-    judge = RecordedJudge(args.judgements, args.missing) if args.judgements or args.missing else None
+    judge = RecordedJudge(args.judgements, args.missing) if reviewed else None
+    link_judge = RecordedLinkJudge(args.link_judgements, args.missing_links) if linked else None
+    linker = EventLinker(database.attention, projector, link_judge)
+    if args.bundled_prior:
+        database.coverage_model = bundled_coverage_model()
     engine = AttentionEngine(database.attention, projector, topic="replay", judge=judge)
     begin, end = epoch(args.start), epoch(args.end)
     rows = snapshot.execute(
         f"SELECT {COLUMNS} FROM observations WHERE fetched_at>=? AND fetched_at<? ORDER BY fetched_at,id", (begin, end))
     database.attention.set_state("report_watermark", "0", begin)
+    database.attention.set_state("link_watermark", "0", begin)
     step_end = begin + args.step
     next_digest = begin - begin % 86400 + 12 * 3600
     next_training = begin + args.train_after * 86400
@@ -115,7 +157,12 @@ async def replay(args: argparse.Namespace) -> None:
     async def flush(now: int) -> int:
         while projector.project_pending(now=now, limit=500):
             pass
-        return await engine.process_once(now)
+        while await linker.process_once(now):
+            pass
+        grown = linker.grown()
+        pushed = await engine.process_once(now, also=grown)
+        linker.settle_grown(grown, now)
+        return pushed
 
     for record in rows:
         row = dict(record)
@@ -132,7 +179,7 @@ async def replay(args: argparse.Namespace) -> None:
                     timezone="Asia/Shanghai", created_at=step_end)
                 database.publish_digest(document.digest_key, document.version, step_end)
                 next_digest += 86400
-            if step_end >= next_training:
+            if step_end >= next_training and not args.bundled_prior:
                 examples = [CoverageExample(title, count) for title, count in database.attention.list_coverage_examples(
                     max(0, step_end - 60 * 86400), step_end - 36 * 3600, limit=30000)]
                 database.coverage_model = train_coverage_model(examples) or database.coverage_model
@@ -161,7 +208,7 @@ async def replay(args: argparse.Namespace) -> None:
         pending += 1
         total += 1
     pushes += await flush(step_end)
-    print(json.dumps({"judge_calls": judge.requests if judge else 0, "observations": total, "pushes": pushes, "seconds": round(time.monotonic() - started, 1)}))
+    print(json.dumps({"judge_calls": judge.requests if judge else 0, "link_calls": link_judge.requests if link_judge else 0, "observations": total, "pushes": pushes, "seconds": round(time.monotonic() - started, 1)}))
     database.close()
 
 
@@ -176,6 +223,9 @@ def main() -> None:
     parser.add_argument("--train-after", type=int, default=14, help="days of history before the first fit")
     parser.add_argument("--judgements", type=Path, help="recorded model answers, JSON")
     parser.add_argument("--missing", type=Path, help="append candidates without a recorded answer to this JSONL file")
+    parser.add_argument("--link-judgements", type=Path, help="recorded same-event answers, JSON")
+    parser.add_argument("--missing-links", type=Path, help="append unanswered same-event questions to this JSONL file")
+    parser.add_argument("--bundled-prior", action="store_true", help="use the shipped vocabulary prior, as a fresh installation does")
     parser.add_argument("--settings", type=Path, help="JSON file with overrides for the attention settings")
     logging.basicConfig(level=logging.ERROR)
     asyncio.run(replay(parser.parse_args()))

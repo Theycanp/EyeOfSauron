@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from .analysis import NEWS_SOURCE_KINDS, InformationAnalysis
@@ -142,7 +141,8 @@ class SQLiteAttention:
                             assessment_json(result), int(row["id"])))
         with self.database.unit_of_work():
             self.connection.executemany(
-                "UPDATE observations SET importance=?,urgency=?,topic=?,handling=?,salience=?,assessment_json=? WHERE id=?", updates)
+                "UPDATE observations SET importance=?,urgency=?,topic=?,handling=?,salience=?,"
+                "assessment_json=json_patch(COALESCE(assessment_json,'{}'),COALESCE(?,'{}')) WHERE id=?", updates)
         return len(updates)
 
     # --- event pool support ---------------------------------------------------
@@ -161,6 +161,19 @@ class SQLiteAttention:
     def event_adjustment_marker(self) -> int:
         """Changes whenever a person or a repair moved reports between events."""
         return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_review_audit").fetchone()[0])
+
+    def merged_event_keys(self, event_key: str, *, limit: int = 40) -> list[str]:
+        """An event and the events that were merged into it."""
+        return [event_key, *(str(row[0]) for row in self.connection.execute(
+            "SELECT old.event_key FROM event_aliases a JOIN events old ON old.id=a.event_id JOIN events target ON target.id=a.target_id "
+            "WHERE target.event_key=? ORDER BY a.event_id DESC LIMIT ?", (event_key, limit)))]
+
+    def separated_by_person(self, event_keys: Sequence[str]) -> bool:
+        """A person took one of these apart; software must not undo that."""
+        return self.connection.execute(
+            "SELECT 1 FROM event_review_audit a JOIN event_review_audit_events x ON x.audit_id=a.id JOIN events e ON e.id=x.event_id "
+            "WHERE a.action='split' AND e.event_key IN (SELECT value FROM json_each(?)) LIMIT 1",
+            (json.dumps(list(event_keys)),)).fetchone() is not None
 
     def event_report_high_water(self) -> int:
         return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_reports").fetchone()[0])
@@ -210,9 +223,9 @@ class SQLiteAttention:
                 (actor, "attention.settings", json.dumps(settings.to_payload(), ensure_ascii=False), now))
         return current + 1
 
-    def list_changed_events(self, *, limit: int = 40) -> tuple[list[str], int]:
-        """Events that received reports after the durable high-water mark."""
-        mark = self.get_state("report_watermark")
+    def list_changed_events(self, *, limit: int = 40, watermark: str = "report_watermark") -> tuple[list[str], int]:
+        """Events that received reports after a durable high-water mark."""
+        mark = self.get_state(watermark)
         high = int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_reports").fetchone()[0])
         if mark is None:
             # Enabling the engine must not notify about everything already known.
@@ -249,9 +262,39 @@ class SQLiteAttention:
                 kind=str(details.get("kind") or "event"), realized=details.get("realized") is not False,
                 reasons=tuple(str(item) for item in details.get("reasons", ()) if isinstance(item, str)),
                 rule_hint=str(hint) if isinstance(hint, str) else None,
-                notifiable=row["eligible"] not in (0, False),
+                notifiable=row["eligible"] not in (0, False) and details.get("baseline") is not True,
             ))
         return result
+
+    def list_events_needing_review(self, *, since: int, until: int | None = None, limit: int = 24) -> list[str]:
+        """Held events a model would have been asked about, had one answered.
+        ``until`` spaces repeated questions about an event no model answers."""
+        return [str(row[0]) for row in self.connection.execute(
+            "SELECT e.event_key FROM event_attention a JOIN events e ON e.id=a.event_id "
+            "WHERE a.needs_review=1 AND a.decided_at>=? AND a.decided_at<=? ORDER BY a.score DESC,a.event_id DESC LIMIT ?",
+            (since, 2**62 if until is None else until, limit))]
+
+    def transfer_decisions(self, sources: Sequence[str], target: str) -> None:
+        """After a merge the surviving event remembers that the reader was told.
+        Part of the caller's merge transaction."""
+        row = self.connection.execute("SELECT id FROM events WHERE event_key=?", (target,)).fetchone()
+        if row is None:
+            raise ValueError("event no longer exists")
+        keys = json.dumps([key for key in sources if key != target])
+        self.connection.execute(
+            "INSERT INTO event_attention(event_id,outcome,score,priority,publishers,reasons_json,headline,first_push_at,last_push_at,"
+            "push_score,push_salience,alert_id,decided_at) SELECT ?,a.outcome,a.score,a.priority,a.publishers,a.reasons_json,a.headline,"
+            "a.first_push_at,a.last_push_at,a.push_score,a.push_salience,a.alert_id,a.decided_at FROM event_attention a "
+            "JOIN events e ON e.id=a.event_id WHERE e.event_key IN (SELECT value FROM json_each(?)) AND a.last_push_at IS NOT NULL "
+            "ORDER BY a.last_push_at DESC LIMIT 1 ON CONFLICT(event_id) DO UPDATE SET first_push_at=COALESCE("
+            "MIN(event_attention.first_push_at,excluded.first_push_at),excluded.first_push_at),"
+            "push_score=CASE WHEN COALESCE(event_attention.last_push_at,0)<excluded.last_push_at THEN excluded.push_score ELSE event_attention.push_score END,"
+            "push_salience=CASE WHEN COALESCE(event_attention.last_push_at,0)<excluded.last_push_at THEN excluded.push_salience ELSE event_attention.push_salience END,"
+            "alert_id=CASE WHEN COALESCE(event_attention.last_push_at,0)<excluded.last_push_at THEN excluded.alert_id ELSE event_attention.alert_id END,"
+            "last_push_at=MAX(COALESCE(event_attention.last_push_at,0),excluded.last_push_at)", (int(row[0]), keys))
+        # The merged shells own no reports any more and must not be decided again.
+        self.connection.execute(
+            "DELETE FROM event_attention WHERE event_id IN (SELECT id FROM events WHERE event_key IN (SELECT value FROM json_each(?)))", (keys,))
 
     def add_rule_hint(self, observation_id: int, rule_id: str) -> None:
         """Remember a broad rule match without letting it notify by itself."""
@@ -275,7 +318,7 @@ class SQLiteAttention:
         return RecentPush(event_key, int(row[0]), 88.0 if int(row[1]) >= 5 else 70.0, 1.0) if row is not None else None
 
     def record_decision(self, event_key: str, decision: AttentionDecision, *, now: int, topic: str,
-                        title: str = "", message: str = "", event_url: str = "") -> int | None:
+                        title: str = "", message: str = "", event_url: str = "", needs_review: bool = False) -> int | None:
         """Persist one decision and, for a push, its outbox row in the same transaction."""
         with self.database.unit_of_work():
             row = self.connection.execute("SELECT id FROM events WHERE event_key=?", (event_key,)).fetchone()
@@ -301,19 +344,19 @@ class SQLiteAttention:
                     "UPDATE observations SET handling='immediate' WHERE id=?", (decision.headline.observation_id,))
             self.connection.execute(
                 "INSERT INTO event_attention(event_id,outcome,score,priority,publishers,reasons_json,headline,first_push_at,last_push_at,"
-                "push_score,push_salience,alert_id,decided_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET "
+                "push_score,push_salience,alert_id,decided_at,needs_review) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET "
                 "outcome=excluded.outcome,score=excluded.score,priority=COALESCE(excluded.priority,event_attention.priority),"
                 "publishers=excluded.publishers,reasons_json=excluded.reasons_json,headline=excluded.headline,"
                 "first_push_at=COALESCE(event_attention.first_push_at,excluded.first_push_at),"
                 "last_push_at=COALESCE(excluded.last_push_at,event_attention.last_push_at),"
                 "push_score=COALESCE(excluded.push_score,event_attention.push_score),"
                 "push_salience=COALESCE(excluded.push_salience,event_attention.push_salience),"
-                "alert_id=COALESCE(excluded.alert_id,event_attention.alert_id),decided_at=excluded.decided_at",
+                "alert_id=COALESCE(excluded.alert_id,event_attention.alert_id),decided_at=excluded.decided_at,needs_review=excluded.needs_review",
                 (event_id, decision.outcome, decision.score, decision.priority, decision.publishers,
                  json.dumps(list(decision.reasons), ensure_ascii=False), decision.headline.title[:500],
                  now if alert_id is not None else None, now if alert_id is not None else None,
                  decision.score if alert_id is not None else None,
-                 decision.headline.salience if alert_id is not None else None, alert_id, now))
+                 decision.headline.salience if alert_id is not None else None, alert_id, now, int(needs_review)))
         return alert_id
 
     def list_decisions(self, *, since: int, limit: int = 100) -> list[dict[str, Any]]:
@@ -354,24 +397,6 @@ class SQLiteAttention:
             (json.dumps(sorted(NEWS_SOURCE_KINDS)),)).fetchone()[0])
 
     # --- model review ----------------------------------------------------------------
-    def reserve_judge_call(self, purpose: str, events: int, *, daily_limit: int, now: int) -> int | None:
-        day = datetime.fromtimestamp(now, UTC).date().isoformat()
-        with self.database.unit_of_work():
-            used = int(self.connection.execute(
-                "SELECT COUNT(*) FROM event_judge_calls WHERE budget_day=?", (day,)).fetchone()[0])
-            if used >= daily_limit:
-                return None
-            return int(self.connection.execute(
-                "INSERT INTO event_judge_calls(purpose,budget_day,status,events,created_at) VALUES(?,?,'running',?,?)",
-                (purpose, day, events, now)).lastrowid or 0)
-
-    def finish_judge_call(self, call_id: int, *, model: str | None, input_tokens: int | None, output_tokens: int | None,
-                          duration_ms: int, error: str | None = None) -> None:
-        with self.database.unit_of_work():
-            self.connection.execute(
-                "UPDATE event_judge_calls SET status=?,model=?,input_tokens=?,output_tokens=?,duration_ms=?,error=? WHERE id=?",
-                ("failed" if error else "succeeded", model, input_tokens, output_tokens, max(0, duration_ms), error, call_id))
-
     def save_judgements(self, judgements: Mapping[str, EventJudgement], *, counts: Mapping[str, tuple[int, int, float]],
                         model: str, prompt_version: int, now: int) -> None:
         with self.database.unit_of_work():
@@ -393,12 +418,6 @@ class SQLiteAttention:
         return {str(row["event_key"]): StoredJudgement(
             EventJudgement(int(row["importance"]), bool(row["interrupt"]), str(row["headline_zh"]), str(row["reason_zh"])),
             int(row["report_count"]), int(row["publishers"]), int(row["judged_at"]), float(row["strongest"])) for row in rows}
-
-    def judge_usage(self, *, since: int) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.connection.execute(
-            "SELECT budget_day,purpose,COALESCE(model,'') AS model,COUNT(*) AS calls,SUM(events) AS events,SUM(status='failed') AS failed,"
-            "COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens "
-            "FROM event_judge_calls WHERE created_at>=? GROUP BY budget_day,purpose,COALESCE(model,'') ORDER BY budget_day DESC,purpose", (since,))]
 
     # --- reader feedback ---------------------------------------------------------------
     def save_feedback(self, event_key: str, actor: str, verdict: str, now: int) -> None:
@@ -452,7 +471,6 @@ class SQLiteAttention:
             "AND NOT EXISTS (SELECT 1 FROM event_editorial c WHERE c.event_id=events.id) "
             "AND NOT EXISTS (SELECT 1 FROM event_preferences p WHERE p.event_id=events.id) "
             "AND NOT EXISTS (SELECT 1 FROM event_feedback f WHERE f.event_id=events.id)", (cutoff,)).rowcount
-        self.connection.execute("DELETE FROM event_judge_calls WHERE created_at<?", (cutoff,))
         return int(removed)
 
 
