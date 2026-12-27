@@ -105,6 +105,9 @@ this is separate from the per-observation remote-analysis daily budget.
    supersedes the prior published version, and sends a second digest notification.
 4. If all five attempts fail, the state is marked failed and the day counts toward
    the consecutive-failure streak. The algorithmic report remains readable.
+   While every model of the chain is resting (see `AI_MODELS.md`), nothing is asked
+   and no attempt is used; the digest looks again every ten minutes until the window
+   closes, so a refilled account is noticed soon.
 5. Three consecutive local digest days with fully exhausted attempts enqueue one
    high-priority operator notification. Reprocessing the same day is idempotent.
    The next successful AI digest resets the streak.
