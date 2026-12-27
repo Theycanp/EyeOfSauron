@@ -72,6 +72,22 @@ class RuntimeRepository(
 ):
     """Persistence port used by the always-on application service."""
 
+    coverage_model: Any = None
+    gated_rules: frozenset[str] = frozenset()
+
+    @property
+    def attention(self) -> Any: ...
+
+    def list_recent_event_reports(
+        self, since: int, *, after_id: int = 0, limit: int = 20000
+    ) -> list[dict[str, Any]]: ...
+
+    def list_recent_titles(self, since: int, *, limit: int = 12000) -> list[str]: ...
+
+    def event_adjustment_marker(self) -> int: ...
+
+    def event_report_high_water(self) -> int: ...
+
     def get_source_state(self, source_id: str) -> SourceState: ...
 
     def mark_source_runtime(
@@ -246,6 +262,9 @@ class ControlPlaneRepository(
     EventFactAdministrationRepository, EventFactCorrectionRepository, EventQualityRepository, Protocol
 ):
     """Narrow persistence port used by the local administration API."""
+
+    @property
+    def attention(self) -> Any: ...
 
     def status(self) -> dict[str, Any]: ...
     def metrics_prometheus(self) -> str: ...

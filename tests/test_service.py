@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import threading
 import time
@@ -631,7 +632,12 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("JP", rows[0]["region"])
         self.assertEqual("primary", rows[0]["source_tier"])
         self.assertEqual("policy", rows[0]["topic"])
-        self.assertEqual(4, rows[0]["importance"])
+        # A source default is a small prior. An empty announcement from an
+        # important institution must not inherit importance four by itself.
+        self.assertLess(rows[0]["importance"], 4)
+        stored = self.database.connection.execute("SELECT salience,assessment_json FROM observations").fetchone()
+        self.assertIsNotNone(stored["salience"])
+        self.assertIn("reasons", json.loads(stored["assessment_json"]))
 
     async def test_notification_failure_returns_alert_to_pending(self) -> None:
         self.database.enqueue_test_alert("eos", int(time.time()))

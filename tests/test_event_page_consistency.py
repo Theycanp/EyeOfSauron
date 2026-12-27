@@ -8,8 +8,17 @@ from typing import Any
 
 from argus.database import Database
 from argus.event_clustering import event_aggregate_score, event_evidence_score
+from argus.news_assessment import ReportSignal, event_salience
 from argus.events import PersistedEvent, PersistedEventReport
 from argus.models import AlertCandidate
+
+
+def window_score(*reports: tuple[int, str]) -> float:
+    """Expected score of a window that holds exactly these (importance, publisher) reports."""
+    salience, _ = event_salience([
+        ReportSignal(importance * 20.0 - 14.0, publisher, 100) for importance, publisher in reports
+    ])
+    return round(salience / 20.0, 4)
 
 
 class EventPageConsistencyTests(unittest.TestCase):
@@ -146,7 +155,7 @@ class EventPageConsistencyTests(unittest.TestCase):
             since=0, until=1200, sort="importance", limit=10, cursor=first.next_cursor
         )
         self.assertEqual(["B", "C"], [item.event.event_key for item in second.items])
-        self.assertEqual(event_aggregate_score(event_evidence_score(3, 2, 3, 0.8), 1), second.items[0].event.score)
+        self.assertEqual(window_score((3, "a")), second.items[0].event.score)
 
     def test_late_arriving_backdated_reports_do_not_change_cursor_membership(self) -> None:
         for key, published_at in (("A", 300), ("B", 200), ("C", 100)):
@@ -186,7 +195,7 @@ class EventPageConsistencyTests(unittest.TestCase):
         self.assertEqual("Old title", event.title)
         self.assertEqual("Old title summary", event.summary)
         self.assertEqual((1, 1, 1, 0.2), (event.importance, event.urgency, event.relevance, event.confidence))
-        self.assertEqual(event_aggregate_score(event_evidence_score(1, 1, 1, 0.2), 1), event.score)
+        self.assertEqual(window_score((1, "a")), event.score)
         self.assertEqual((100, 100), (event.first_seen_at, event.last_seen_at))
         self.assertEqual(("US",), event.regions)
         self.assertEqual(("policy",), event.topics)
@@ -204,7 +213,7 @@ class EventPageConsistencyTests(unittest.TestCase):
         self.assertEqual(1, len(limited.reports))
         self.assertTrue(limited.reports_truncated)
         self.assertEqual((100, 300), (limited.event.first_seen_at, limited.event.last_seen_at))
-        self.assertEqual(event_aggregate_score(event_evidence_score(5, 2, 3, 0.8), 3), limited.event.score)
+        self.assertEqual(window_score((5, "a"), (1, "b"), (1, "c")), limited.event.score)
 
     def test_representatives_are_computed_inside_the_frozen_window(self) -> None:
         first = self.add_report("event", 100, source_id="same")
@@ -224,7 +233,7 @@ class EventPageConsistencyTests(unittest.TestCase):
         item = self.database.list_event_page(since=0, until=1000).items[0]
         self.assertEqual(3, item.report_count)
         self.assertEqual(2, item.event.independent_source_count)
-        self.assertEqual(event_aggregate_score(event_evidence_score(3, 2, 3, 0.8), 2), item.event.score)
+        self.assertEqual(window_score((3, "Bloomberg"), (3, " bloomberg "), (3, "")), item.event.score)
 
     def test_delayed_alert_enters_window_once_and_cancelled_alert_does_not(self) -> None:
         delayed = self.add_report("delayed", 100)

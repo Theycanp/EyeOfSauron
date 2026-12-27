@@ -16,14 +16,18 @@ from zoneinfo import ZoneInfo
 
 from . import __version__
 from .adapters import build_collector
+from .analysis import NEWS_SOURCE_KINDS, analyze_observation
 from .analysis_orchestrator import AnalysisOrchestrator
+from .attention_engine import AttentionEngine
+from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, train_coverage_model
 from .content import ContentFetchError, PublicDocumentFetcher
 from .digest import DigestScheduler
+from .event_judge import EventJudge
 from .event_pool import EventPoolProjector
 from .event_fact_projection import EventFactProjector
 from .config import AppConfig, parse_source_config
 from .persistence import RuntimeRepository
-from .models import FeedFetchResult, SourceState
+from .models import FeedFetchResult, Observation, SourceState
 from .notifier import Notifier, delivery_error_details
 from .rules import RuleSet
 from .runtime_io import run_local_call, run_network_call
@@ -35,6 +39,8 @@ from .weather import (
 
 
 LOGGER = logging.getLogger("argus")
+EVENT_POOL_VERSION = "2"
+EVENT_POOL_REBUILD_SECONDS = 48 * 3600
 
 
 def _sd_notify(message: str) -> None:
@@ -106,6 +112,7 @@ class ArgusService:
         content_fetcher: PublicDocumentFetcher | None = None,
         weather_provider: WeatherProvider | None = None,
         local_weather_provider: LocalWeatherProvider | None = None,
+        event_judge: EventJudge | None = None,
     ) -> None:
         self.config = config
         self.database = database
@@ -117,6 +124,13 @@ class ArgusService:
         self.analysis_orchestrator = analysis_orchestrator
         self.digest_scheduler = digest_scheduler
         self.event_pool = EventPoolProjector(database)
+        self.attention = AttentionEngine(
+            database.attention, self.event_pool, topic=config.ntfy.default_topic, judge=event_judge)
+        if digest_scheduler is not None:
+            # One projector owns the live grouping; digest preparation only
+            # asks it to catch up.
+            digest_scheduler.builder.projector = self.event_pool
+            digest_scheduler.event_reviewer = self.attention.review_digest_window
         self.event_facts = EventFactProjector(database)
         self.content_fetcher = content_fetcher
         self.weather_provider = weather_provider
@@ -197,6 +211,7 @@ class ArgusService:
                     "source_tier": source_config.source_tier,
                     "importance": source_config.default_importance,
                     "topic": str(source_config.settings.get("topic", item.topic)),
+                    "source_kind": source_config.kind,
                     **item.attributes,
                 },
             )
@@ -479,7 +494,6 @@ class ArgusService:
         """Backfill and retry projections independently of source schedules."""
         while not self.stop_event.is_set():
             try:
-                # One projection can compare against up to 1,000 candidates.
                 # Yield after every observation so large source bursts cannot
                 # starve source polling, delivery, shutdown or the watchdog.
                 projected = self.process_event_pool_once(limit=1)
@@ -848,6 +862,90 @@ class ArgusService:
         """Project one deliberately small batch to protect daemon heartbeats."""
         return self.event_pool.project_pending(now=now_epoch(), limit=limit)
 
+    def _news_source_ids(self) -> list[str]:
+        return [source.id for source in self.config.sources if source.kind in NEWS_SOURCE_KINDS]
+
+    def prepare_news_quality(self, now: int) -> None:
+        """Load the learned prior and let the attention engine take over broad rules."""
+        store = self.database.attention
+        saved = store.get_news_model(MODEL_KIND)
+        if saved is not None:
+            try:
+                self.database.coverage_model = CoverageModel.from_json(saved[0])
+            except (ValueError, KeyError, TypeError) as exc:
+                LOGGER.warning("coverage_model_ignored error=%s", sanitize_error(exc))
+        settings, _ = store.load_settings()
+        self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
+        if store.get_state("event_pool_version") != EVENT_POOL_VERSION:
+            released = store.reset_recent_events(now - EVENT_POOL_REBUILD_SECONDS, now)
+            store.set_state("event_pool_version", EVENT_POOL_VERSION, now)
+            LOGGER.info("event_pool_rebuild_scheduled reports=%d", released)
+
+    def reassess_backlog_once(self, *, limit: int = 100) -> int:
+        """Give reports collected by older versions a real assessment."""
+        sources = {source.id: source for source in self.config.sources if source.kind in NEWS_SOURCE_KINDS}
+
+        def assess(item: Mapping[str, Any]):  # type: ignore[no-untyped-def]
+            source = sources[str(item["source_id"])]
+            attributes = {**item["attributes"], "source_kind": source.kind, "importance": source.default_importance}
+            return analyze_observation(Observation(
+                source_id=str(item["source_id"]), publisher=str(item["publisher"]), dedupe_scope="", external_id="",
+                published_at=datetime.fromtimestamp(int(item["published_at"]), ZoneInfo("UTC")), title=str(item["title"]),
+                summary=str(item["summary"]), url="", attributes=attributes, region=str(item["region"]),
+                topic=str(item["topic"]), source_tier=str(item["source_tier"]), confidence=float(item["confidence"]),
+            ), coverage=self.database.coverage_model)
+
+        return self.database.attention.reassess_backlog(list(sources), assess, limit=limit)
+
+    async def train_coverage_once(self, now: int) -> bool:
+        """Relearn the vocabulary prior from the archive once a day."""
+        store = self.database.attention
+        saved = store.get_news_model(MODEL_KIND)
+        if saved is not None and now - saved[1] < 86400:
+            return False
+        rows = store.list_coverage_examples(now - 60 * 86400, now - 36 * 3600, limit=30000)
+        examples = [CoverageExample(title, publishers) for title, publishers in rows]
+        model = await asyncio.to_thread(train_coverage_model, examples)
+        if model is None:
+            return False
+        store.save_news_model(MODEL_KIND, model.to_json(), model.examples, now)
+        self.database.coverage_model = model
+        LOGGER.info("coverage_model_trained examples=%d tokens=%d", model.examples, len(model.weights))
+        return True
+
+    async def _news_quality_loop(self) -> None:
+        next_training = now_epoch() + 600
+        while not self.stop_event.is_set():
+            busy = False
+            try:
+                busy = self.reassess_backlog_once() > 0
+                if not busy and now_epoch() >= next_training:
+                    next_training = now_epoch() + 3600
+                    await self.train_coverage_once(now_epoch())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.error("news_quality_worker_failed error=%s", sanitize_error(exc))
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=0.5 if busy else 60.0)
+            except TimeoutError:
+                pass
+
+    async def _attention_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                settings, _ = self.database.attention.load_settings()
+                self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
+                await self.attention.process_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.error("attention_worker_failed error=%s", sanitize_error(exc))
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=5.0)
+            except TimeoutError:
+                pass
+
     async def _heartbeat_loop(self) -> None:
         interval = self.config.service.heartbeat_interval_seconds
         while not self.stop_event.is_set():
@@ -953,6 +1051,7 @@ class ArgusService:
             configured_sources=len(enabled_sources),
             active_sources=len(self.collectors),
         )
+        self.prepare_news_quality(now_epoch())
         _sd_notify("READY=1\nSTATUS=Argus watcher engine is ready")
         LOGGER.info(
             "service_started sources=%d revision=%s instance=%s",
@@ -983,6 +1082,8 @@ class ArgusService:
                 group.create_task(self._maintenance_loop(), name="maintenance")
                 group.create_task(self._event_pool_loop(), name="event-pool")
                 group.create_task(self._event_fact_loop(), name="event-facts")
+                group.create_task(self._attention_loop(), name="attention")
+                group.create_task(self._news_quality_loop(), name="news-quality")
                 if self.weather_provider is not None:
                     group.create_task(self._weather_loop(), name="weather")
                 if self.local_weather_provider is not None:
@@ -1010,6 +1111,7 @@ class ArgusService:
     async def run_once(self, deliver: bool = False) -> None:
         await asyncio.gather(*(self.poll_source_once(source.id) for source in self.config.sources if source.id in self.collectors))
         self.process_event_pool_once()
+        await self.attention.process_once()
         if self.analysis_orchestrator is not None:
             await self.analysis_orchestrator.process_once()
         while await self.process_content_fetch_once():

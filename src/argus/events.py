@@ -257,7 +257,8 @@ class EventPoolRepository(EventPageRepository, Protocol):
         ...
 
     def list_unassigned_event_observations(
-        self, *, since: int | None = None, until: int | None = None, limit: int = 500
+        self, *, since: int | None = None, until: int | None = None, limit: int = 500,
+        fetched_since: int | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def list_event_candidates(
@@ -267,6 +268,20 @@ class EventPoolRepository(EventPageRepository, Protocol):
     def find_event_by_occurrence(self, occurrence_key: str) -> PersistedEvent | None: ...
 
     def list_event_occurrences(self, event_key: str) -> tuple[EventOccurrenceIdentity, ...]: ...
+
+
+@runtime_checkable
+class EventSimilarityRepository(Protocol):
+    """Recent text needed to group reports without scanning whole event rows."""
+
+    def list_recent_event_reports(self, since: int, *, after_id: int = 0, limit: int = 20000) -> list[dict[str, Any]]: ...
+
+    def list_recent_titles(self, since: int, *, limit: int = 12000) -> list[str]: ...
+
+    def event_adjustment_marker(self) -> int: ...
+
+    def event_report_high_water(self) -> int: ...
+
 
 # Backward-compatible shorthand used by the repository protocol and API
 # adapters.  The persisted aggregate remains named explicitly above.

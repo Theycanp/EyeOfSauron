@@ -258,15 +258,19 @@ function DailyEventCard({ event, open, onToggle, api, canWrite, onChange, onUnau
     <button className="daily-event-summary" type="button" aria-expanded={open} onClick={onToggle}>
       <span className={`daily-event-score ${event.importance >= 4 ? 'high' : ''}`}><strong>{event.importance}</strong><small>重要度</small></span>
       <span className="daily-event-copy">
-        <span className="daily-event-title"><strong>{event.title}</strong>{event.handling === 'immediate' && <span className="status-pill warning">即时通知</span>}<span className={`status-pill ${event.status === 'active' ? 'info' : 'neutral'}`}>{event.status === 'active' ? '活跃' : event.status === 'quiet' ? '低活跃' : '已结束'}</span></span>
-        <span className="daily-event-description">{event.summary || '暂无事件摘要。'}</span>
-        <span className="daily-event-meta"><span><Clock3 size={13} />更新于 {formatDate(event.last_seen_at)}</span><span><Signal size={13} />{event.independent_source_count || 0} 个独立来源</span><span>综合分 {Number(event.score || 0).toFixed(1)}</span></span>
+        <span className="daily-event-title"><strong>{event.insight?.headline_zh || event.title}</strong>{event.handling === 'immediate' && <span className="status-pill warning">即时通知</span>}<span className={`status-pill ${event.status === 'active' ? 'info' : 'neutral'}`}>{event.status === 'active' ? '活跃' : event.status === 'quiet' ? '低活跃' : '已结束'}</span></span>
+        <span className="daily-event-description">{event.insight?.reason_zh || event.summary || '暂无事件摘要。'}</span>
+        <span className="daily-event-meta"><span><Clock3 size={13} />更新于 {formatDate(event.last_seen_at)}</span><span><Signal size={13} />{event.independent_source_count || 0} 个独立来源</span><span>重要性 {Math.round(Number(event.score || 0) * 20)} / 100</span></span>
         {tags.length > 0 && <span className="daily-event-tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</span>}
       </span>
       <span className="daily-event-chevron" aria-hidden="true">{open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</span>
     </button>
 
     {open && <div className="daily-event-reports">
+      {event.insight && <div className="event-insight">
+        {event.insight.headline_zh && <p>原题：{event.title}</p>}
+        {event.insight.reasons.length > 0 && <p>判断依据：{event.insight.reasons.join('、')}</p>}
+      </div>}
       <EventReviewPanel api={api} event={event} canWrite={canWrite} onChange={onChange} onUnauthorized={onUnauthorized} />
       <div className="daily-event-report-heading"><strong>原始报道</strong><span>{event.report_count || reports.length} 篇{event.reports_truncated ? `，当前展示 ${reports.length} 篇` : ''}</span></div>
       {reports.length ? reports.map((report) => <article className="daily-event-report" key={report.report_id || `${report.observation_id}-${report.source_id}`}>

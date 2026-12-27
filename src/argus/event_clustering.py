@@ -16,11 +16,13 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Mapping, Sequence
 
 from .event_identity import (
     event_occurrences_compatible, identify_event_occurrence, identify_semantic_event,
 )
+from .event_similarity import CorpusWeights, ReportVector, report_issuer, report_similarity, vectorize
 
 
 _SPACE_RE = re.compile(r"\s+")
@@ -196,21 +198,31 @@ def _canonical_terms(value: Any, finance_region: str = "") -> frozenset[str]:
     )
 
 
-def _canonicalize(value: Any, finance_region: str = "") -> str:
-    """Replace only reviewed cross-language aliases with stable signal terms."""
+_ALIAS_PATTERNS = tuple(
+    (re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])" if alias.isascii() else re.escape(alias)), f" {canonical} ")
+    for alias, canonical in sorted(_MULTILINGUAL_ALIASES, key=lambda pair: len(pair[0]), reverse=True)
+)
+_FINANCE_MINISTRY_PATTERNS = tuple(
+    (re.compile(pattern), f" entity_finance_ministry_{country.lower()} ") for country, pattern in _FINANCE_MINISTRY_ALIASES
+)
+
+
+@lru_cache(maxsize=8192)
+def _canonicalize_text(value: str, finance_region: str) -> str:
     text = _text(value)
-    for country, pattern in _FINANCE_MINISTRY_ALIASES:
-        text = re.sub(pattern, f" entity_finance_ministry_{country.lower()} ", text)
+    for expression, canonical in _FINANCE_MINISTRY_PATTERNS:
+        text = expression.sub(canonical, text)
     text = _FINANCE_MINISTRY_RE.sub(
         f" entity_finance_ministry_{finance_region.lower()} " if finance_region else " finance_ministry ", text
     )
-    for alias, canonical in sorted(_MULTILINGUAL_ALIASES, key=lambda pair: len(pair[0]), reverse=True):
-        if all(ord(character) < 128 for character in alias):
-            pattern = rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])"
-        else:
-            pattern = re.escape(alias)
-        text = re.sub(pattern, f" {canonical} ", text)
+    for expression, canonical in _ALIAS_PATTERNS:
+        text = expression.sub(canonical, text)
     return _SPACE_RE.sub(" ", text).strip()
+
+
+def _canonicalize(value: Any, finance_region: str = "") -> str:
+    """Replace only reviewed cross-language aliases with stable signal terms."""
+    return _canonicalize_text(str(value or ""), finance_region)
 
 
 def generic_event_title(title: str) -> bool:
@@ -400,6 +412,70 @@ def _region_compatible(left: str, right: str) -> bool:
     return families.get(left, left) == families.get(right, right)
 
 
+_STATIC_WEIGHTS = CorpusWeights()
+# A similarity of 0.30 between two isolated reports is the point where the
+# development labels stop describing the same event.
+_SIMILARITY_MIDPOINT = 0.30
+
+
+@lru_cache(maxsize=4096)
+def _static_vector(title: str, summary: str, issuer: str) -> ReportVector:
+    return vectorize(title, summary, _STATIC_WEIGHTS, issuer=issuer)
+
+
+def _vector(item: Mapping[str, Any]) -> ReportVector:
+    return _static_vector(str(item.get("title", "")), str(item.get("summary", ""))[:600], report_issuer(item))
+
+
+def content_match(left: Mapping[str, Any], right: Mapping[str, Any]) -> float:
+    """Rarity-weighted word, name and figure overlap mapped onto the match scale."""
+    similarity = report_similarity(_vector(left), _vector(right))
+    if similarity <= _SIMILARITY_MIDPOINT:
+        return 0.57 * similarity / _SIMILARITY_MIDPOINT
+    return 0.57 + 0.43 * (similarity - _SIMILARITY_MIDPOINT) / (1.0 - _SIMILARITY_MIDPOINT)
+
+
+def _explicit_entities(item: Mapping[str, Any]) -> frozenset[str]:
+    attributes = item.get("attributes")
+    values = attributes.get("entities") if isinstance(attributes, Mapping) else None
+    if not isinstance(values, (list, tuple, set)):
+        return frozenset()
+    region = _finance_region(item)
+    return frozenset(_canonicalize(value, region) for value in values if str(value).strip())
+
+
+def reports_conflict(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    """Reviewed facts that make two reports different events however similar they read."""
+    if event_occurrences_compatible(identify_event_occurrence(left), identify_event_occurrence(right)) is False:
+        return True
+    # Section headings and recurring columns identify a format, not an event.
+    if generic_event_title(str(left.get("title", ""))) or generic_event_title(str(right.get("title", ""))):
+        return True
+    finance_left, countries_left = _finance_ministry_scope(left)
+    finance_right, countries_right = _finance_ministry_scope(right)
+    if len(countries_left) > 1 or len(countries_right) > 1:
+        return True
+    if finance_left and finance_right and (
+        not countries_left or not countries_right or countries_left != countries_right
+    ):
+        return True
+    entities_left, entities_right = _explicit_entities(left), _explicit_entities(right)
+    if entities_left and entities_right and 3 * len(entities_left & entities_right) < len(entities_left | entities_right):
+        return True
+    left_at, right_at = int(left.get("published_at", 0) or 0), int(right.get("published_at", 0) or 0)
+    semantic_left = identify_semantic_event(str(left.get("title", "")), str(left.get("summary", "")))
+    semantic_right = identify_semantic_event(str(right.get("title", "")), str(right.get("summary", "")))
+    if semantic_left is not None and semantic_right is not None:
+        return not semantic_left.compatible(semantic_right, left_at, right_at)
+    decisive_left = {term for term in _title_actions(left) if term.startswith("action_rate_")}
+    decisive_right = {term for term in _title_actions(right) if term.startswith("action_rate_")}
+    return bool(decisive_left and decisive_right and decisive_left.isdisjoint(decisive_right))
+
+
+def _title_actions(item: Mapping[str, Any]) -> frozenset[str]:
+    return frozenset(term for term in _canonical_terms(str(item.get("title", ""))) if term.startswith("action_"))
+
+
 def _pair_score(left: Mapping[str, Any], right: Mapping[str, Any], *, window: int) -> tuple[float, bool]:
     occurrence_match = event_occurrences_compatible(
         identify_event_occurrence(left), identify_event_occurrence(right),
@@ -410,16 +486,7 @@ def _pair_score(left: Mapping[str, Any], right: Mapping[str, Any], *, window: in
         return 1.0, False
     if abs(int(left.get("published_at", 0) or 0) - int(right.get("published_at", 0) or 0)) > window:
         return 0.0, False
-    # Section headings and recurring columns identify a format, not an event.
-    if generic_event_title(str(left.get("title", ""))) or generic_event_title(str(right.get("title", ""))):
-        return 0.0, False
-    finance_left, countries_left = _finance_ministry_scope(left)
-    finance_right, countries_right = _finance_ministry_scope(right)
-    if len(countries_left) > 1 or len(countries_right) > 1:
-        return 0.0, False
-    if finance_left and finance_right and (
-        not countries_left or not countries_right or countries_left != countries_right
-    ):
+    if reports_conflict(left, right):
         return 0.0, False
     topic_left = _text(left.get("topic", "general"))
     topic_right = _text(right.get("topic", "general"))
@@ -435,7 +502,10 @@ def _pair_score(left: Mapping[str, Any], right: Mapping[str, Any], *, window: in
     if not nums_left and not nums_right:
         number_overlap = 0.5
     region_score = 1.0 if _region_compatible(region_left, region_right) else 0.0
-    score = 0.35 * title + 0.25 * entity_score + 0.15 * time_score + 0.15 * number_overlap + 0.10 * region_score
+    # Elapsed time and a compatible region never create a match; they only
+    # weaken one. The former additive credit merged unrelated reports that
+    # were merely recent and shared one institution or the word "decision".
+    score = content_match(left, right) * (0.88 + 0.12 * time_score)
     # A reviewed decisive action is a hard semantic boundary. Reports that
     # share an institution but describe opposite policy directions remain
     # sibling reports under separate events (for example, hike vs cut).

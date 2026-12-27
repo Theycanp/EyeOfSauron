@@ -1,4 +1,5 @@
 import type {
+  AttentionSettings, AttentionSnapshot, EventVerdict,
   AdminJob,
   AdminAuthAuditResponse,
   AdminUserResponse,
@@ -259,6 +260,13 @@ export class AdminApi {
     return this.request(`/api/news-events/${encodeURIComponent(key)}/quality-label`, {
       method: 'POST', body: JSON.stringify({ label, reason }),
     })
+  }
+  attention(hours = 48): Promise<AttentionSnapshot> { return this.request(`/api/attention?hours=${hours}`) }
+  saveAttention(settings: AttentionSettings, revision: number): Promise<{ revision: number }> {
+    return this.request('/api/attention', { method: 'POST', body: JSON.stringify(settings), headers: { 'If-Match': `"${revision}"` } })
+  }
+  eventFeedback(key: string, verdict: EventVerdict): Promise<{ saved: boolean }> {
+    return this.request(`/api/news-events/${encodeURIComponent(key)}/feedback`, { method: 'POST', body: JSON.stringify({ verdict }) })
   }
   eventReview(key: string): Promise<EventReviewDetail> { return this.request(`/api/news-events/${encodeURIComponent(key)}`) }
   eventPreference(key: string, state: EventWorkspaceState): Promise<{ state: EventWorkspaceState }> {
