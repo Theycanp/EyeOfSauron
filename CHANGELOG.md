@@ -13,6 +13,8 @@ Semantic Versioning and the Keep a Changelog structure.
   before printing: they get a Chinese headline, and what does not belong drops out.
 - Technology items the model finds unimportant earn neither the bonus nor a reserved
   place in the digest.
+- Attacks on ships and airliners have a rule of their own, in Chinese too. "Near" and
+  "close to" mark an expectation only before a deal or another outcome, not a place.
 
 ## [0.31.0] - 2026-12-28
 
