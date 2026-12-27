@@ -15,6 +15,7 @@ Semantic Versioning and the Keep a Changelog structure.
 - Recognise states and institutions as speakers in title-case headlines, stop
   "firing squad" and "novel ways" from meaning sports or books, and add country names
   that were missing from the shared vocabulary.
+- Stop counting host-health records as news still waiting for assessment.
 
 ## [0.30.0] - 2026-12-27
 

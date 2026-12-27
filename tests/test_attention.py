@@ -376,6 +376,8 @@ class SchemaTests(unittest.TestCase):
             row = upgraded.connection.execute("SELECT title,salience FROM observations").fetchone()
             self.assertEqual(("Fed raises rates", None), tuple(row))
             self.assertEqual(1, upgraded.attention.unassessed_count())
+            upgraded.sync_source_runtime([("ft", "host", True, 60)], {"ft"}, config_revision=None, now=200)
+            self.assertEqual(0, upgraded.attention.unassessed_count())
             self.assertEqual("ok", upgraded.connection.execute("PRAGMA integrity_check").fetchone()[0])
             upgraded.close()
 

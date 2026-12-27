@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
-from .analysis import InformationAnalysis
+from .analysis import NEWS_SOURCE_KINDS, InformationAnalysis
 from .attention import AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush
 from .models import AlertCandidate
 
@@ -347,8 +347,11 @@ class SQLiteAttention:
         } for row in rows}
 
     def unassessed_count(self) -> int:
+        """News reports still waiting; host, market and mail items never get a score."""
         return int(self.connection.execute(
-            "SELECT COUNT(*) FROM observations INDEXED BY observations_unassessed_idx WHERE salience IS NULL").fetchone()[0])
+            "SELECT COUNT(*) FROM observations INDEXED BY observations_unassessed_idx WHERE salience IS NULL "
+            "AND source_id NOT IN (SELECT source_id FROM source_runtime WHERE kind NOT IN (SELECT value FROM json_each(?)))",
+            (json.dumps(sorted(NEWS_SOURCE_KINDS)),)).fetchone()[0])
 
     # --- model review ----------------------------------------------------------------
     def reserve_judge_call(self, purpose: str, events: int, *, daily_limit: int, now: int) -> int | None:
