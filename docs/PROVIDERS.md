@@ -37,6 +37,7 @@ requires another core `if kind == ...` branch.
 |---|---|---|---|---|
 | `rss` | feed/news items | none | one bounded HTTPS fetch | active |
 | `official_list` | dated official news announcements | none | one bounded HTTPS fetch/parser pass | active |
+| `hot_board` | ranked entries of a public hot list; feeds social topics, not events | none | one bounded HTTPS fetch/parser pass | active |
 | `youtube` | feed/video updates | none | one bounded official channel-feed fetch | active |
 | `x` | social posts | `bearer_token_env` | read-only API call | active |
 | `imap` | email messages | `username_env`, `password_env` | read-only mailbox probe | active |

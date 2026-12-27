@@ -43,8 +43,11 @@ refuses a database newer than the running code. Schema 30 adds per-report
 assessments, event attention decisions, optional model judgements and their call
 log, reader feedback, the learned vocabulary prior and attention settings; see
 `NEWS_QUALITY.md`. It is additive, re-assesses old news rows in the background and
-regroups only the most recent 48 hours of machine-made events. Returning to
-schema 29 needs the pre-release backup or, with both services stopped,
+regroups only the most recent 48 hours of machine-made events. Schema 31
+gathers model settings, catalogue, health and call accounting in `ai_*` tables and
+keeps same-event verdicts; see `AI_MODELS.md`. Schema 32 adds hot-list topics and
+their digest snapshots; see `SOCIAL_TOPICS.md`. Returning to schema 29 needs the
+pre-release backup or, with both services stopped,
 `scripts/operations/downgrade_attention_schema.py`. Schema 15 adds persistent digest
 AI attempt usage, retry state, and consecutive failure state; schema 16 adds
 source-tier evidence to digest items; schema 17 adds the event/report/claim/
