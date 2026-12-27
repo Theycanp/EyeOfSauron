@@ -12,7 +12,7 @@ import logging
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Protocol, Sequence, runtime_checkable
+from typing import Callable, Protocol, Sequence, runtime_checkable
 
 from .analysis import (
     HANDLING_DIGEST,
@@ -23,6 +23,7 @@ from .analysis import (
     merge_advisory_analysis,
 )
 from .config import AnalysisConfig
+from .coverage_model import CoverageModel
 from .models import AnalysisWorkItem, Observation
 from .regions import region_weight
 from .runtime_io import run_network_call
@@ -67,7 +68,7 @@ def _with_region_policy(
     weight = region_weight(config.region_weights, baseline.region)
     relevance = max(baseline.relevance, max(1, min(5, int(weight))))
     handling = baseline.handling
-    if handling != "immediate" and (baseline.importance >= 3 or relevance >= 3):
+    if baseline.salience is None and handling != "immediate" and (baseline.importance >= 3 or relevance >= 3):
         handling = HANDLING_DIGEST
     reasons = baseline.reasons
     if relevance > baseline.relevance:
@@ -101,7 +102,9 @@ class AnalysisOrchestrator:
         local_analyzer: Analyzer | None = None,
         api_analyzer: Analyzer | None = None,
         lease_seconds: int = 300,
+        coverage: Callable[[], CoverageModel | None] | None = None,
     ) -> None:
+        self.coverage = coverage or (lambda: None)
         self.config = config
         self.repository = repository
         self.local_analyzer = local_analyzer
@@ -140,7 +143,8 @@ class AnalysisOrchestrator:
         )
 
     async def _process_item(self, item: AnalysisWorkItem, now: int) -> None:
-        baseline = _with_region_policy(analyze_observation(item.observation), self.config)
+        baseline = _with_region_policy(
+            analyze_observation(item.observation, coverage=self.coverage()), self.config)
         final = baseline
         attempts: list[AnalysisAttempt] = [
             AnalysisAttempt(
@@ -154,6 +158,7 @@ class AnalysisOrchestrator:
                     "region": baseline.region,
                     "topic": baseline.topic,
                     "handling": baseline.handling,
+                    **({"salience": baseline.salience, "kind": baseline.kind} if baseline.salience is not None else {}),
                     "reasons": list(baseline.reasons),
                 },
             )

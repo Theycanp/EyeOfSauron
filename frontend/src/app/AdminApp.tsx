@@ -13,6 +13,7 @@ import { catalogSourceDraft, createSourceDraft, editSourceDraft, ruleForSource, 
 import { SourceDialog, SourcesPage } from '../features/sources/Sources'
 import { EventsPage } from '../features/events/EventsPage'
 import { DigestsPage } from '../features/digests/DigestsPage'
+import { AttentionPage } from '../features/attention/AttentionPage'
 import { DailyEventsPage } from '../features/daily-events/DailyEventsPage'
 import { OutboxPanel } from '../features/settings/OutboxPanel'
 import { SettingsPage } from '../features/settings/SettingsPage'
@@ -28,6 +29,7 @@ const pages = [
   { id: 'sources', label: '监测来源', subtitle: '决定 EyeOfSauron 要观察什么', icon: Radar },
   { id: 'events', label: '事件', subtitle: '异常、恢复和重要动态', icon: Inbox },
   { id: 'daily-events', label: '日常事件', subtitle: '浏览聚合事件和原始报道', icon: Newspaper },
+  { id: 'attention', label: '重要性与推送', subtitle: '什么值得打断你，以及为什么', icon: ShieldCheck },
   { id: 'digests', label: '日报', subtitle: '阅读每日汇总的重要信息', icon: FileText },
   { id: 'source-quality', label: '信源质量', subtitle: '长期校准来源可信度', icon: Gauge },
   { id: 'users', label: '用户与权限', subtitle: '管理后台访问和登录会话', icon: UserRoundCog },
@@ -522,6 +524,7 @@ export default function AdminApp() {
         {page === 'notifications' && <NotificationTopicsPanel api={api} canWrite={can('settings:write')} onUnauthorized={logout} onSaved={() => { void refresh(true) }} />}
         {page === 'sources' && <SourcesPage api={api} sources={managedSources} sourceStates={sourceStates} busy={busy || !can('sources:write')} query={sourceQuery} onQuery={setSourceQuery} onCreate={openSource} catalog={newsCatalog} catalogError={resources.newsCatalog.error} onCatalogFeed={prepareCatalogFeed} onEdit={editSource} onToggle={(source) => { void toggleSource(source) }} onDelete={deleteSource} />}
         {page === 'events' && <EventsPage api={api} onUnauthorized={logout} initialAlertId={/^\/events\/([1-9]\d*)$/.exec(window.location.pathname)?.[1]} incidents={incidents} managedSources={managedSources} total={resources.incidents.data?.pagination?.total} health={health} openCount={openIncidents} canCreate={can('events:write')} onCreated={() => { void refresh(true) }} notify={notify} />}
+        {page === 'attention' && <AttentionPage api={api} canWrite={can('settings:write')} onUnauthorized={logout} />}
         {page === 'daily-events' && <DailyEventsPage api={api} onUnauthorized={logout} canWrite={can('events:write')} />}
         {page === 'digests' && <DigestsPage api={api} onUnauthorized={logout} canRetry={can('operations:write')} initialKey={window.location.pathname.startsWith('/digests/') ? decodeURIComponent(window.location.pathname.slice('/digests/'.length)) : undefined} />}
         {page === 'source-quality' && <SourceQualityPage api={api} profiles={sourceQuality} busy={busy || !can('quality:write')} onFeedback={submitQualityFeedback} onOverride={setQualityOverride} onClearOverride={clearQualityOverride} />}

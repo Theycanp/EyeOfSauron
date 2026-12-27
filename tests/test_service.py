@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import threading
 import time
@@ -631,7 +632,49 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("JP", rows[0]["region"])
         self.assertEqual("primary", rows[0]["source_tier"])
         self.assertEqual("policy", rows[0]["topic"])
-        self.assertEqual(4, rows[0]["importance"])
+        # A source default is a small prior. An empty announcement from an
+        # important institution must not inherit importance four by itself.
+        self.assertLess(rows[0]["importance"], 4)
+        stored = self.database.connection.execute("SELECT salience,assessment_json FROM observations").fetchone()
+        self.assertIsNotNone(stored["salience"])
+        self.assertIn("reasons", json.loads(stored["assessment_json"]))
+
+    async def test_learned_prior_ignores_events_grouped_by_older_versions(self) -> None:
+        service = self._service(_Collector(FeedFetchResult((), None, None)), _Notifier())
+        now = int(time.time())
+        service.prepare_news_quality(now)
+        bundled = self.database.coverage_model
+        self.assertIsNotNone(bundled)
+        self.assertFalse(await service.train_coverage_once(now + 86400))
+        self.assertIs(bundled, self.database.coverage_model)
+
+    async def test_upgrade_regroups_quietly_then_starts_watching(self) -> None:
+        recent = int(time.time()) - 900
+        titles = ("Bank of Japan raises rates to 31-year high", "Belgian Prime Minister Resigns as Budget Woes Topple Government")
+        collector = _Collector(FeedFetchResult(tuple(
+            observation(str(index), title, timestamp=recent) for index, title in enumerate(titles)), None, None))
+        service = self._service(collector, _Notifier())
+        await service.poll_source_once(self.source.id)
+        self.database.connection.execute("UPDATE observations SET salience=NULL,assessment_json=NULL")
+        self.database.connection.commit()
+        service.process_event_pool_once()
+        service.prepare_news_quality(int(time.time()))
+        self.assertEqual(0, self.database.attention.unassessed_count())
+        self.assertEqual(0, self.database.connection.execute("SELECT COUNT(*) FROM event_reports").fetchone()[0])
+        loops = [asyncio.create_task(service._event_pool_loop()), asyncio.create_task(service._attention_loop())]
+        await asyncio.sleep(2.5)
+        service.stop_event.set()
+        await asyncio.gather(*loops)
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(*) FROM event_reports").fetchone()[0])
+        self.assertIsNotNone(self.database.attention.get_state("report_watermark"))
+        self.assertEqual(0, self.database.connection.execute("SELECT COUNT(*) FROM alerts WHERE rule_id='attention.event'").fetchone()[0])
+
+    async def test_future_publication_dates_are_limited_to_collection_time(self) -> None:
+        item = observation("scheduled", "Anniversary ceremony", timestamp=int(time.time()) + 26 * 86400)
+        service = self._service(_Collector(FeedFetchResult((item,), None, None)), _Notifier())
+        self.assertTrue(await service.poll_source_once(self.source.id))
+        stored = self.database.connection.execute("SELECT published_at,fetched_at FROM observations").fetchone()
+        self.assertEqual(stored["fetched_at"], stored["published_at"])
 
     async def test_notification_failure_returns_alert_to_pending(self) -> None:
         self.database.enqueue_test_alert("eos", int(time.time()))

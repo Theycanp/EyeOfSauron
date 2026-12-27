@@ -54,8 +54,8 @@ RemoveIPC=true
 RestrictSUIDSGID=true
 SystemCallArchitectures=native
 
-MemoryHigh=256M
-MemoryMax=384M
+MemoryHigh=384M
+MemoryMax=512M
 TasksMax=64
 LimitNOFILE=1024
 

@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from dataclasses import replace
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from .event_clustering import (
-    cluster_events, event_match_score, event_report_is_context, generic_event_title,
+    cluster_events, event_report_is_context, generic_event_title, reports_conflict,
 )
-from .event_identity import EventOccurrenceIdentity, identify_event_occurrence, identify_semantic_event
+from .event_identity import (
+    EventOccurrenceIdentity, identify_event_occurrence, identify_report_event, identify_semantic_event,
+)
+from .event_similarity import CorpusWeights, EventGroup, EventGrouper, GroupingPolicy, cosine, report_issuer, vectorize
 from .events import (
+    EventSimilarityRepository,
     EventPoolRepository,
     EventRepository,
     PersistedEvent,
@@ -21,49 +26,91 @@ from .events import (
 )
 
 
+from .news_assessment import ReportSignal, event_salience, importance_from_salience
+from .news_text import extract_features
+
+
 LOGGER = logging.getLogger("argus.event_pool")
+COMPLETE_SCAN_SECONDS = 1800
+RECENT_SCAN_SECONDS = 2 * 86400
+SAME_SUBJECT_SIMILARITY = 0.35
 
 
 class EventPoolProjector:
     """Incrementally maintain the event pool outside HTTP read paths.
 
-    Each unassigned observation is compared with a fixed-size candidate set.
-    Runtime is therefore O(new observations * candidate_limit), never an
-    unbounded all-history pairwise comparison.
+    Recent reports are held as compact vectors. A new report is compared with
+    the events that share its unusual words, found through an inverted index,
+    so recall no longer depends on how many unrelated events are recent.
     """
 
     def __init__(
         self,
         repository: EventPoolRepository | EventRepository,
         *,
-        match_window_seconds: int = 72 * 3600,
-        candidate_limit: int = 1000,
-        match_threshold: float = 0.57,
+        policy: GroupingPolicy | None = None,
     ) -> None:
-        if match_window_seconds < 1 or not 1 <= candidate_limit <= 1000:
-            raise ValueError("event projector bounds are invalid")
-        if not 0.5 <= match_threshold <= 1.0:
-            raise ValueError("event projector threshold is invalid")
         if not isinstance(repository, EventPoolRepository) or not isinstance(
             repository, EventRepository
-        ):
+        ) or not isinstance(repository, EventSimilarityRepository):
             raise TypeError("event projector requires event pool persistence ports")
         self.repository = repository
-        self.match_window_seconds = match_window_seconds
-        self.candidate_limit = candidate_limit
-        self.match_threshold = match_threshold
+        self.policy = policy or GroupingPolicy()
         self._last_maintenance = -60
+        self._grouper: EventGrouper | None = None
+        self._loaded_since = 0
+        self._newest = 0
+        self._marker = -1
+        self._weights_at = 0
+        self._report_high = 0
+        self._last_complete_scan = -COMPLETE_SCAN_SECONDS
+        self._now = 0
 
-    @staticmethod
-    def _shape(event: PersistedEvent) -> dict[str, Any]:
-        return {
-            "title": event.title,
-            "summary": event.summary,
-            "topic": event.topics[0] if event.topics else "general",
-            "region": event.regions[0] if event.regions else "GLOBAL",
-            "published_at": (event.first_seen_at if identify_semantic_event(event.title) is not None
-                             else event.last_seen_at),
-        }
+    @property
+    def horizon(self) -> int:
+        return self.policy.window_seconds + self.policy.span_seconds
+
+    def _clock(self, published_at: int) -> int:
+        """Publication time as seen from now. A page dated next month must not
+        make every report of the coming weeks look like an old backfill."""
+        return min(published_at, self._now) if self._now else published_at
+
+    def _load(self, published_at: int) -> EventGrouper:
+        """Rebuild the working set after a restart, a manual repair or a far backfill."""
+        since = max(0, published_at - self.horizon - 5 * 86400)
+        weights = CorpusWeights.from_titles(self.repository.list_recent_titles(max(0, published_at - 7 * 86400)))
+        grouper = EventGrouper(weights, self.policy)
+        self._newest = published_at
+        self._report_high = self.repository.event_report_high_water()
+        for row in self.repository.list_recent_event_reports(since):
+            self._remember(grouper, str(row["event_key"]), row)
+        self._loaded_since, self._weights_at = since, published_at
+        self._marker = self.repository.event_adjustment_marker()
+        self._grouper = grouper
+        return grouper
+
+    def _working_set(self, published_at: int) -> EventGrouper:
+        grouper = self._grouper
+        if (grouper is None or self._marker != self.repository.event_adjustment_marker()
+                or published_at - self._weights_at > 6 * 3600):
+            return self._load(published_at)
+        # Another writer (digest preparation, the console) may have added reports.
+        high = self.repository.event_report_high_water()
+        if high < self._report_high:
+            return self._load(published_at)
+        if high > self._report_high:
+            for row in self.repository.list_recent_event_reports(self._loaded_since, after_id=self._report_high):
+                self._remember(grouper, str(row["event_key"]), row)
+            self._report_high = high
+        if published_at > self._newest:
+            self._newest = published_at
+            grouper.expire(published_at - self.horizon - 5 * 86400)
+        return grouper
+
+    def _remember(self, grouper: EventGrouper, event_key: str, row: Mapping[str, Any]) -> None:
+        published_at = self._clock(int(row["published_at"]))
+        vector = vectorize(str(row["title"]), str(row.get("summary", "")), grouper.weights, issuer=report_issuer(row))
+        grouper.insert(event_key, str(row["id"]), vector, published_at, str(row.get("publisher", "")), row)
 
     def _match(
         self, observation: dict[str, Any], occurrence: EventOccurrenceIdentity | None,
@@ -72,48 +119,95 @@ class EventPoolProjector:
             bound = self.repository.find_event_by_occurrence(occurrence.key)
             if bound is not None:
                 return bound, 1.0
-        published_at = int(observation.get("published_at", 0))
-        candidates = self.repository.list_event_candidates(
-            max(0, published_at - self.match_window_seconds),
-            published_at + self.match_window_seconds + 1,
-            limit=self.candidate_limit,
-        )
-        ranked = sorted(
-            (
-                (event_match_score(observation, self._shape(candidate)), candidate)
-                for candidate in candidates
-            ),
-            key=lambda item: (-item[0], item[1].event_key),
-        )
-        semantic = identify_semantic_event(str(observation.get("title", "")))
-        for score, candidate in ranked:
-            if score < self.match_threshold:
-                break
-            if occurrence is not None and any(
-                prior.key != occurrence.key
-                for prior in self.repository.list_event_occurrences(candidate.event_key)
-            ):
-                continue
-            reports = self.repository.list_event_reports(candidate.event_key, limit=2000)
-            if len(reports) == 2000:
-                continue
-            # Guard the whole evidence set, not just a representative that can
-            # change when an official source arrives later.
-            if any(event_match_score(observation, {
-                "title": report.title, "summary": report.summary, "published_at": report.published_at,
-                "region": candidate.regions[0] if candidate.regions else "GLOBAL",
-                "topic": candidate.topics[0] if candidate.topics else "general",
-            }) < 0.5 for report in reports):
-                continue
-            if semantic is not None:
-                if any(
-                    prior is not None and not semantic.compatible(prior, published_at, report.published_at)
-                    for report in reports
-                    if (prior := identify_semantic_event(report.title)) is not None
-                ):
+        published_at = self._clock(int(observation.get("published_at", 0)))
+        if self._grouper is not None and published_at < self._newest - self.horizon:
+            # A first poll or a feed backfill can deliver months of old pages.
+            # They keep their own events instead of forcing the live working
+            # set back in time for every single one.
+            return None, 0.0
+        grouper = self._working_set(published_at)
+        if generic_event_title(str(observation.get("title", ""))):
+            return None, 0.0
+        semantic = identify_report_event(observation)
+
+        def accept(group: EventGroup) -> bool:
+            rows = group.rows
+            # Bounded evidence check: the first reports define the event and
+            # the latest ones show where it moved.
+            sample = rows if len(rows) <= 24 else [*rows[:8], *rows[-16:]]
+            if any(reports_conflict(observation, row) for row in sample):
+                return False
+            return occurrence is None or all(
+                prior.key == occurrence.key for prior in self.repository.list_event_occurrences(group.key))
+
+        if semantic is not None:
+            # A dated central-bank decision is recognised by identity, because
+            # its reports rarely share enough wording.
+            for group in sorted(grouper.groups.values(), key=lambda item: (item.first_at, item.key)):
+                if abs(group.last_at - published_at) > 6 * 3600 and abs(group.first_at - published_at) > 6 * 3600:
                     continue
-            return candidate, score
-        return None, 0.0
+                if any(
+                    prior is not None and semantic.compatible(prior, published_at, int(row["published_at"]))  # type: ignore[call-overload]
+                    for row in group.rows if (prior := identify_report_event(row)) is not None
+                ) and accept(group):
+                    event = self.repository.get_event(group.key)
+                    if event is not None:
+                        return event, 0.96
+        vector = vectorize(str(observation["title"]), str(observation.get("summary", "")), grouper.weights,
+                           issuer=report_issuer(observation))
+        matched, score = grouper.match(vector, published_at, accept)
+        if matched is None:
+            return None, 0.0
+        event = self.repository.get_event(matched.key)
+        return (event, min(1.0, score)) if event is not None else (None, 0.0)
+
+    def event_similarity(self, event_key: str, others: Sequence[str]) -> dict[str, float]:
+        """Topic closeness between live events, for story-level quiet periods."""
+        grouper = self._grouper
+        group = grouper.groups.get(event_key) if grouper is not None else None
+        if grouper is None or group is None:
+            return {}
+        subject = group.subject()
+        result = {}
+        for key in others:
+            other = grouper.groups.get(key)
+            if other is None:
+                continue
+            closeness = cosine(group.centroid, other.centroid, math.sqrt(group.centroid_square), math.sqrt(other.centroid_square))
+            # Same institution or person doing the same thing is one story for a
+            # reader even when the two headlines share little other wording.
+            shared = subject & other.subject()
+            if any(token[:2] in {"o:", "p:", "b:"} for token in shared) and any(token[:1] in {"k", "~"} for token in shared):
+                closeness = max(closeness, SAME_SUBJECT_SIMILARITY)
+            result[key] = closeness
+        return result
+
+    def _event_assessment(self, event_key: str, observation: Mapping[str, Any]) -> tuple[float, int] | None:
+        """Event salience over its current evidence; None for non-news evidence."""
+        group = self._grouper.groups.get(event_key) if self._grouper is not None else None
+        rows = [*(group.rows if group is not None else ()), observation]
+        signals = [
+            ReportSignal(float(row["salience"]), str(row.get("publisher", "")), int(row["published_at"]),
+                         str(row.get("kind") or "event"), str(row.get("source_tier", "secondary")))
+            for row in rows if row.get("salience") is not None
+        ]
+        if not signals:
+            return None
+        salience, _ = event_salience(signals)
+        return salience, importance_from_salience(salience)
+
+    def _prefer_incoming(self, event_key: str, observation: Mapping[str, Any], *, has_primary: bool) -> bool:
+        """Name the event after its clearest report, not merely its first one."""
+        primary = observation.get("source_tier") == "primary"
+        group = self._grouper.groups.get(event_key) if self._grouper is not None else None
+        if observation.get("salience") is None or group is None or not group.rows:
+            return primary and not has_primary
+
+        def rank(row: Mapping[str, Any]) -> float:
+            return (float(row.get("salience") or 0.0) + (6.0 if row.get("kind") in {"event", "data_release"} else 0.0)
+                    + (3.0 if row.get("source_tier") == "primary" else 0.0))
+
+        return rank(observation) > max(rank(row) for row in group.rows) + 2.0
 
     def project_pending(
         self,
@@ -130,12 +224,20 @@ class EventPoolProjector:
         if since is not None and until is not None and until <= since:
             raise ValueError("event projection time range is invalid")
         projected = 0
+        self._now = now
         if now - self._last_maintenance >= 60 and isinstance(self.repository, EventWorkspaceRepository):
             self.repository.maintain_event_lifecycle(now=now)
             self._last_maintenance = now
-        for observation in self.repository.list_unassigned_event_observations(
-            since=since, until=until, limit=limit
-        ):
+        # New work is always recent; the complete archive is only re-checked now
+        # and then, so idle polling does not scan every stored observation.
+        complete = abs(now - self._last_complete_scan) >= COMPLETE_SCAN_SECONDS
+        pending = self.repository.list_unassigned_event_observations(
+            since=since, until=until, limit=limit, fetched_since=None if complete else max(0, now - RECENT_SCAN_SECONDS))
+        if complete and len(pending) < limit:
+            self._last_complete_scan = now
+        # Work is claimed newest first so a backlog never delays fresh news, but
+        # each batch is grouped in the order it was published.
+        for observation in sorted(pending, key=lambda item: (int(item["published_at"]), int(item["id"]))):
             try:
                 clustered = cluster_events((observation,))
                 if not clustered:
@@ -194,7 +296,7 @@ class EventPoolProjector:
                         updated_at=now,
                     )
                 else:
-                    prefer_incoming = report.source_tier == "primary" and not has_primary
+                    prefer_incoming = self._prefer_incoming(event_key, observation, has_primary=has_primary)
                     event = replace(
                         existing,
                         title=incoming.title if prefer_incoming else existing.title,
@@ -212,6 +314,9 @@ class EventPoolProjector:
                         independent_source_count=len(prior_sources | {report.source_id}),
                         updated_at=now,
                     )
+                assessed = self._event_assessment(event_key, observation)
+                if assessed is not None:
+                    event = replace(event, score=round(assessed[0] / 20.0, 4), importance=assessed[1])
                 relation_updates = []
                 if report.source_tier == "primary" and not has_primary:
                     for prior in prior_reports:
@@ -226,7 +331,7 @@ class EventPoolProjector:
                                 })):
                             continue
                         relation_updates.append(replace(prior, relation="corroborates"))
-                self.repository.save_event_projection(
+                saved = self.repository.save_event_projection(
                     event,
                     PersistedEventReport(
                         event_key=event_key,
@@ -246,6 +351,12 @@ class EventPoolProjector:
                     relation_updates=relation_updates,
                     occurrence=occurrence,
                 )
+                if (self._grouper is not None and saved.event_key == event_key
+                        and self._clock(report.published_at) >= self._newest - self.horizon):
+                    self._remember(self._grouper, event_key, observation)
+                    self._grouper.weights.add(extract_features(str(observation["title"])))
+                if self._grouper is not None:
+                    self._report_high = max(self._report_high, int(saved.report_id or 0))
                 projected += 1
             except (KeyError, TypeError, ValueError) as exc:
                 LOGGER.warning(

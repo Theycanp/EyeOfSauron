@@ -15,12 +15,13 @@ import unicodedata
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
-from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence, runtime_checkable
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from .config import DigestConfig
 from .digest_operations import DigestRunRepository
+from .digest_selection import present_judged_cluster, select_digest_clusters
 from .event_clustering import cluster_events, event_match_score
 from .event_pool import EventPoolProjector
 from .events import (
@@ -676,7 +677,9 @@ class DigestBuilder:
         observation_limit: int = 5000,
         item_limit: int = 50,
         source_quality_weights: Mapping[str, float] | None = None,
+        projector: EventPoolProjector | None = None,
     ) -> None:
+        self.projector = projector
         if not 1 <= observation_limit <= 5000:
             raise ValueError("digest observation limit is out of range")
         self.repository = repository
@@ -703,7 +706,7 @@ class DigestBuilder:
             # Close the small race between the latest source poll and the
             # background projector. The batch is fixed so digest generation
             # cannot turn into an unbounded history rebuild.
-            projector = EventPoolProjector(self.repository)
+            projector = self.projector or EventPoolProjector(self.repository)
             for _ in range((self.observation_limit + 499) // 500 + 1):
                 batch = projector.project_pending(
                     now=created_at,
@@ -819,30 +822,11 @@ class DigestBuilder:
             if not source_ids:
                 continue
             reports = tuple(reports_by_source[source_id] for source_id in source_ids)
-            quality = max(
-                (
-                    max(0.70, min(1.15, float(self.source_quality_weights.get(source_id, 1.0))))
-                    for source_id in source_ids
-                    if isinstance(self.source_quality_weights.get(source_id, 1.0), (int, float))
-                ),
-                default=1.0,
-            )
-            regional_interest = max(
-                (region_weight(weights, region) for region in event.regions), default=3
-            )
-            primary_bonus = 0.35 if any(
-                report.source_tier == "primary" for report in reports
-            ) else 0.0
             candidate = DigestCluster(
                 cluster_key=event.event_key,
                 title=event.title,
                 summary=event.summary,
-                score=round(
-                    event.score * quality
-                    + max(0, regional_interest - 3) * 0.15
-                    + primary_bonus,
-                    4,
-                ),
+                score=event.score,
                 importance=event.importance,
                 urgency=event.urgency,
                 relevance=event.relevance,
@@ -864,10 +848,11 @@ class DigestBuilder:
                 if existing is not None else candidate
             )
         candidates = list(candidates_by_key.values())
+        keys = tuple(candidate.cluster_key for candidate in candidates)
         editorial_reader = getattr(self.repository, "get_event_digest_choices", None)
         editorial: Mapping[str, str] = {}
         if callable(editorial_reader) and candidates:
-            raw_editorial = editorial_reader(tuple(candidate.cluster_key for candidate in candidates))
+            raw_editorial = editorial_reader(keys)
             if isinstance(raw_editorial, Mapping):
                 editorial = {
                     str(key): str(value)
@@ -878,31 +863,15 @@ class DigestBuilder:
                     candidate for candidate in candidates
                     if editorial.get(candidate.cluster_key) != "exclude"
                 ]
-        included = {key for key, value in editorial.items() if value == "include"}
-        selection_limit = adaptive_digest_item_count(
-            candidates, max_items=self.item_limit
+        judgement_reader = getattr(self.repository, "get_event_judgements", None)
+        judgements = judgement_reader(keys) if callable(judgement_reader) and candidates else {}
+        if not isinstance(judgements, Mapping):
+            judgements = {}
+        selected = select_digest_clusters(
+            candidates, region_weights=weights, quality_weights=self.source_quality_weights, judgements=judgements,
+            included={key for key, value in editorial.items() if value == "include"}, max_items=self.item_limit,
         )
-        selected: list[DigestCluster] = []
-        counts: dict[str, int] = {}
-        while candidates and len(selected) < selection_limit:
-            candidates.sort(key=lambda candidate: (
-                candidate.cluster_key not in included,
-                candidate.handling != "immediate",
-                -(
-                    candidate.score
-                    / (1 + 0.35 * min(
-                        (counts.get(source_id, 0) for source_id in candidate.source_ids),
-                        default=0,
-                    ))
-                ),
-                -candidate.published_at,
-                candidate.cluster_key,
-            ))
-            chosen = candidates.pop(0)
-            selected.append(chosen)
-            for source_id in chosen.source_ids:
-                counts[source_id] = counts.get(source_id, 0) + 1
-        return tuple(selected)
+        return tuple(present_judged_cluster(item, judgements.get(item.cluster_key)) for item in selected)
 
     def _persist_events(
         self, clusters: Sequence[DigestCluster], *, created_at: int
@@ -1113,6 +1082,8 @@ class DigestScheduler:
         # Retry state is persisted by production repositories.  The in-memory
         # fallback keeps the domain service usable with lightweight test ports.
         self._retry_memory: dict[str, DigestRetryState] = {}
+        # Optional model review of the day's leading events before selection.
+        self.event_reviewer: Callable[[int, int, int], Awaitable[None]] | None = None
         self._failure_streak_memory = 0
 
     def process_once(self, now: int) -> DigestDocument | None:
@@ -1382,7 +1353,7 @@ class DigestScheduler:
             previous_at = self._latest_occurrence(scheduled_at - 1)
             if previous_at is None:
                 raise RuntimeError("cannot resolve previous digest boundary")
-            projector = EventPoolProjector(self.repository)
+            projector = self.builder.projector or EventPoolProjector(self.repository)
             for _ in range((self.builder.observation_limit + 49) // 50 + 1):
                 projected = projector.project_pending(
                     now=now, since=previous_at, until=scheduled_at, limit=50,
@@ -1390,6 +1361,8 @@ class DigestScheduler:
                 if projected == 0:
                     break
                 await asyncio.sleep(0)
+            if self.event_reviewer is not None:
+                await self.event_reviewer(previous_at, scheduled_at, now)
         except Exception as exc:
             self._record_preparation_failure(digest_key, "projection", exc, now)
             raise
@@ -1410,7 +1383,7 @@ class DigestScheduler:
             previous_at = self._latest_occurrence(scheduled_at - 1)
             if previous_at is None:
                 raise RuntimeError("cannot resolve previous digest boundary")
-            projector = EventPoolProjector(self.repository)
+            projector = self.builder.projector or EventPoolProjector(self.repository)
             for _ in range((self.builder.observation_limit + 499) // 500 + 1):
                 projected = projector.project_pending(
                     now=now, since=previous_at, until=scheduled_at, limit=500,

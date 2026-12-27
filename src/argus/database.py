@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .analysis import AnalysisAttempt, InformationAnalysis, analyze_observation
+from .coverage_model import CoverageModel
 from .content import (
     ContentDocumentDraft,
     ContentFetchRequest,
@@ -28,11 +29,14 @@ from .digest import (
     DIGEST_RETRY_INTERVAL_SECONDS, DigestCluster, DigestDocument, DigestEventFacts,
     DigestRetryState, SourceCoverage, freeze_digest_event_facts,
 )
-from .event_clustering import cluster_events, event_aggregate_score, event_evidence_score
+from .attention import EventJudgement
+from .event_clustering import cluster_events
+from .news_assessment import EventSalienceAggregate, importance_from_salience
 from .digest_operations import digest_run_state
 from .event_identity import EventOccurrenceIdentity, identify_semantic_event
 from .event_fact_projection import EventFactWorkItem, SQLiteEventFacts
 from .event_facts import FACT_EXTRACTOR_VERSION, EventFactCandidate
+from .sqlite_attention import SQLiteAttention, assessment_json, migrate_attention
 from .sqlite_weather import SQLiteWeather
 from .sqlite_weather_policy import SQLiteWeatherPolicy
 from .sqlite_event_quality import SQLiteEventQuality
@@ -68,7 +72,7 @@ from .util import sanitize_error, to_epoch
 from .persistence import RevisionConflictError, SQLiteUnitOfWork
 from .prompts import BUILTIN_PROMPTS, BUILTIN_PROMPT_VERSIONS, PromptTemplate, TRIAGE_V1
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 
 _DIGEST_PROVIDER_TRACE_FIELDS = frozenset({
@@ -133,6 +137,10 @@ def read_active_config(path: Path) -> dict[str, Any] | None:
 class Database:
     def __init__(self, path: Path) -> None:
         self.notification_router: NotificationRouter | None = None
+        self.coverage_model: CoverageModel | None = None
+        # Broad headline rules that only advise the attention engine. Empty
+        # unless the running service has an engine to take that advice.
+        self.gated_rules: frozenset[str] = frozenset()
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         # Serialize the version read and the complete migration sequence. SQLite
@@ -1796,6 +1804,7 @@ class Database:
                     self.connection.execute("ALTER TABLE alerts ADD COLUMN routing_revision INTEGER")
                 self.connection.execute("CREATE INDEX IF NOT EXISTS alerts_topic_id_idx ON alerts(topic,id)")
                 self.connection.execute("PRAGMA user_version=29")
+        migrate_attention(self)
 
     def configure_notification_router(self, router: NotificationRouter) -> None:
         self.notification_router = router
@@ -2733,15 +2742,16 @@ class Database:
         recovery_queued = False
         with self.unit_of_work():
             for observation in result.observations:
-                analysis = analyze_observation(observation)
+                analysis = analyze_observation(observation, coverage=self.coverage_model)
                 cursor = self.connection.execute(
                     """
                     INSERT OR IGNORE INTO observations(
                         source_id, publisher, dedupe_scope, external_id,
                         published_at, fetched_at, title, summary, url, attributes_json,
                         importance, urgency, relevance, confidence, region, topic,
-                        source_tier, information_type, handling, processing_state
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_tier, information_type, handling, processing_state,
+                        salience, assessment_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         observation.source_id,
@@ -2764,6 +2774,8 @@ class Database:
                         analysis.information_type,
                         analysis.handling,
                         observation.processing_state,
+                        analysis.salience,
+                        assessment_json(analysis),
                     ),
                 )
                 if cursor.rowcount != 1:
@@ -2782,6 +2794,9 @@ class Database:
                     self._enqueue_content_fetch(observation_id, observation.content_fetch, now)
                 if state.initialized or observation.attributes.get("live_state") is True:
                     for candidate in rules.evaluate(observation, now):
+                        if candidate.rule_id in self.gated_rules and candidate.category == "news":
+                            SQLiteAttention(self).add_rule_hint(observation_id, candidate.rule_id)
+                            continue
                         if self._insert_alert(candidate, observation_id, now):
                             queued += 1
                             self.connection.execute(
@@ -4279,7 +4294,8 @@ class Database:
                     region = ?, topic = ?, source_tier = ?, information_type = ?,
                     handling = CASE WHEN handling = 'immediate' THEN handling ELSE ? END,
                     processing_state = ?, analysis_lease_token = NULL,
-                    analysis_lease_until = NULL, analysis_error = ?, analyzed_at = ?
+                    analysis_lease_until = NULL, analysis_error = ?, analyzed_at = ?,
+                    salience = COALESCE(?, salience), assessment_json = COALESCE(?, assessment_json)
                 WHERE id = ? AND processing_state = 'processing'
                   AND analysis_lease_token = ?
                 """,
@@ -4296,6 +4312,8 @@ class Database:
                     processing_state,
                     sanitize_error(error) if error else None,
                     now,
+                    analysis.salience,
+                    assessment_json(analysis),
                     observation_id,
                     lease_token,
                 ),
@@ -4789,9 +4807,14 @@ class Database:
         return [self._event_from_row(row) for row in rows]
 
     def list_unassigned_event_observations(
-        self, *, since: int | None = None, until: int | None = None, limit: int = 500
+        self, *, since: int | None = None, until: int | None = None, limit: int = 500,
+        fetched_since: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Return a bounded newest-first batch for the background event projector."""
+        """Return a bounded newest-first batch for the background event projector.
+
+        ``fetched_since`` lets a frequent caller stay on the recent end of the
+        (handling, fetched_at) index instead of re-reading the whole archive.
+        """
         if not 1 <= limit <= 500:
             raise ValueError("event projection limit is out of range")
         if since is not None and since < 0 or until is not None and until < 0:
@@ -4806,13 +4829,17 @@ class Database:
         if until is not None:
             clauses.append("o.published_at < ?")
             params.append(until)
+        if fetched_since is not None:
+            clauses.append("o.fetched_at >= ?")
+            params.append(fetched_since)
         params.append(limit)
         rows = self.connection.execute(
             f"""
             SELECT o.id, o.source_id, o.publisher, o.external_id, o.published_at,
                    o.title, o.summary, o.url, o.attributes_json, o.importance,
                    o.urgency, o.relevance, o.confidence, o.region, o.topic,
-                   o.source_tier, o.handling
+                   o.source_tier, o.handling, o.salience,
+                   json_extract(o.assessment_json, '$.kind') AS kind
             FROM observations AS o
             LEFT JOIN event_reports AS er ON er.observation_id = o.id
             WHERE {' AND '.join(clauses)} AND trim(COALESCE(o.title, '')) <> ''
@@ -4845,6 +4872,25 @@ class Database:
             (since, until, limit),
         )
         return [self._event_from_row(row) for row in rows]
+
+    def list_recent_event_reports(self, since: int, *, after_id: int = 0, limit: int = 20000) -> list[dict[str, Any]]:
+        return SQLiteAttention(self).list_recent_event_reports(since, after_id=after_id, limit=limit)
+
+    def event_report_high_water(self) -> int:
+        return SQLiteAttention(self).event_report_high_water()
+
+    def get_event_judgements(self, event_keys: Sequence[str]) -> dict[str, EventJudgement]:
+        return {key: item.judgement for key, item in SQLiteAttention(self).get_judgements(event_keys).items()}
+
+    def list_recent_titles(self, since: int, *, limit: int = 12000) -> list[str]:
+        return SQLiteAttention(self).list_recent_titles(since, limit=limit)
+
+    def event_adjustment_marker(self) -> int:
+        return SQLiteAttention(self).event_adjustment_marker()
+
+    @property
+    def attention(self) -> SQLiteAttention:
+        return SQLiteAttention(self)
 
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int:
         return SQLiteEventWorkspace(self).maintain_event_lifecycle(now=now, limit=limit)
@@ -4950,11 +4996,9 @@ class Database:
             or not 0 <= since < until <= 2**63 - 1
         ):
             raise ValueError("event page time range is invalid")
+        self.connection.create_aggregate("argus_event_salience", 5, EventSalienceAggregate)  # type: ignore[arg-type]
         self.connection.create_function(
-            "argus_event_window_score", 2, event_aggregate_score, deterministic=True
-        )
-        self.connection.create_function(
-            "argus_event_evidence_score", 4, event_evidence_score, deterministic=True
+            "argus_importance_level", 1, importance_from_salience, deterministic=True
         )
         window_sql = """
             WITH window_reports AS (
@@ -4966,9 +5010,8 @@ class Database:
                              AND a.created_at >= :since AND a.created_at < :until
                              AND a.status != 'cancelled'
                        ) THEN 1 ELSE 0 END AS is_immediate,
-                       argus_event_evidence_score(
-                           o.importance, o.urgency, o.relevance, o.confidence
-                       ) AS report_score
+                       COALESCE(o.salience, o.importance * 20.0 - 14.0) AS report_salience,
+                       COALESCE(json_extract(o.assessment_json, '$.kind'), 'event') AS report_kind
                 FROM event_reports er JOIN observations o ON o.id=er.observation_id
                 WHERE er.id <= :report_max AND (
                     (er.published_at >= :since AND er.published_at < :until) OR EXISTS (
@@ -4981,9 +5024,9 @@ class Database:
             ), window_metrics AS (
                 SELECT event_id, COUNT(*) AS report_count,
                        MIN(published_at) AS first_seen_at, MAX(published_at) AS last_seen_at,
-                       MAX(importance) AS importance, MAX(urgency) AS urgency,
+                       MAX(urgency) AS urgency,
                        MAX(relevance) AS relevance, MAX(confidence) AS confidence,
-                       MAX(report_score) AS base_score,
+                       argus_event_salience(report_salience, publisher, published_at, report_kind, source_tier) AS salience,
                        COUNT(DISTINCT COALESCE(
                            NULLIF(LOWER(TRIM(publisher)), ''), NULLIF(source_id, '')
                        )) AS independent_source_count,
@@ -4994,15 +5037,17 @@ class Database:
             ), window_representatives AS (
                 SELECT *, ROW_NUMBER() OVER (
                     PARTITION BY event_id
-                    ORDER BY (source_tier='primary') DESC, report_score DESC,
+                    ORDER BY report_salience
+                               + CASE WHEN report_kind IN ('event', 'data_release') THEN 6 ELSE 0 END
+                               + CASE WHEN source_tier='primary' THEN 3 ELSE 0 END DESC,
                              published_at DESC, id DESC
                 ) AS representative_position
                 FROM window_reports
             ), window_events AS (
                 SELECT e.id, e.event_key, e.fingerprint, r.title,
                        CASE WHEN TRIM(r.summary) != '' THEN r.summary ELSE r.title END AS summary,
-                       argus_event_window_score(m.base_score, m.independent_source_count) AS score,
-                       m.importance, m.urgency, m.relevance, m.confidence,
+                       ROUND(m.salience / 20.0, 4) AS score,
+                       argus_importance_level(m.salience) AS importance, m.urgency, m.relevance, m.confidence,
                        m.first_seen_at, m.last_seen_at, m.regions_json, m.topics_json,
                        e.status, m.independent_source_count, e.created_at, e.updated_at,
                        m.report_count, m.handling
@@ -6423,6 +6468,7 @@ class Database:
                 """,
                 (cutoff,),
             ).rowcount
+            SQLiteAttention(self).cleanup(cutoff)
             if incident_cutoff is not None:
                 self.connection.execute(
                     """

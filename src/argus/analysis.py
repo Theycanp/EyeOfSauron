@@ -10,12 +10,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol, runtime_checkable
 
+from .coverage_model import CoverageModel
 from .models import Observation
+from .news_assessment import KIND_ROUTINE, assess_news
 
 
 HANDLING_IMMEDIATE = "immediate"
 HANDLING_DIGEST = "digest"
 HANDLING_ARCHIVE = "archive"
+# Collector kinds whose items are news text and are assessed from their words.
+NEWS_SOURCE_KINDS = frozenset({"rss", "official_list", "youtube", "x"})
+# Below this salience an item stays searchable but never becomes an event.
+ARCHIVE_SALIENCE = 14.0
 HANDLINGS = frozenset({HANDLING_IMMEDIATE, HANDLING_DIGEST, HANDLING_ARCHIVE})
 
 
@@ -31,6 +37,11 @@ class InformationAnalysis:
     information_type: str
     handling: str
     reasons: tuple[str, ...] = ()
+    # Present only for news text; None keeps the legacy coarse scoring.
+    salience: float | None = None
+    kind: str | None = None
+    realized: bool = True
+    casualties: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,14 +84,55 @@ def _text(value: Any, default: str, limit: int = 64) -> str:
     return value[:limit] or default
 
 
-def analyze_observation(observation: Observation) -> InformationAnalysis:
+def is_news_observation(observation: Observation) -> bool:
+    return observation.attributes.get("source_kind") in NEWS_SOURCE_KINDS
+
+
+def _analyze_news(observation: Observation, coverage: CoverageModel | None) -> InformationAnalysis:
+    attributes = observation.attributes
+    tier = _text(attributes.get("source_tier", observation.source_tier), "secondary", 24)
+    source_topic = _text(attributes.get("topic", observation.topic), "general", 80)
+    prior = _bounded_int(attributes.get("importance", observation.importance), 3)
+    result = assess_news(
+        observation.title, observation.summary, source_id=observation.source_id,
+        publisher=observation.publisher, source_tier=tier, prior=prior, coverage=coverage,
+    )
+    if attributes.get("immediate") is True or observation.handling == HANDLING_IMMEDIATE:
+        handling = HANDLING_IMMEDIATE
+    elif result.kind == KIND_ROUTINE or result.salience < ARCHIVE_SALIENCE:
+        handling = HANDLING_ARCHIVE
+    else:
+        handling = HANDLING_DIGEST
+    reasons = (("一手来源",) if tier == "primary" else ()) + result.reasons
+    return InformationAnalysis(
+        importance=result.importance, urgency=result.urgency,
+        relevance=_bounded_int(attributes.get("relevance", observation.relevance), 3),
+        confidence=max(_bounded_confidence(attributes.get("confidence", observation.confidence), 0.5),
+                       0.8 if tier == "primary" else 0.0),
+        region=_text(attributes.get("region", observation.region), "GLOBAL", 16).upper(),
+        topic=(result.topic if result.topic and source_topic in {"general", "world"} else source_topic),
+        source_tier=tier,
+        information_type=_text(attributes.get("information_type", observation.information_type), "report", 32),
+        handling=handling, reasons=tuple(dict.fromkeys(reasons)), salience=result.salience, kind=result.kind,
+        realized=result.realized, casualties=result.casualties,
+    )
+
+
+def analyze_observation(
+    observation: Observation, *, coverage: CoverageModel | None = None
+) -> InformationAnalysis:
     """Return a conservative, deterministic classification.
+
+    News text is assessed from its own words. Everything else (market, host,
+    mail, manual entries) keeps the explicit values supplied by its collector.
 
     Collectors may provide explicit values on ``Observation``. Attribute
     values are accepted for source adapters that cannot yet use the expanded
     model fields. No language model or network call occurs here.
     """
 
+    if is_news_observation(observation):
+        return _analyze_news(observation, coverage)
     attributes = observation.attributes
     importance = _bounded_int(attributes.get("importance", observation.importance), 3)
     urgency = _bounded_int(attributes.get("urgency", observation.urgency), 2)
@@ -149,7 +201,9 @@ def merge_advisory_analysis(
         baseline.confidence,
         _bounded_confidence(advisory.get("confidence"), baseline.confidence),
     )
-    if baseline.importance >= 4 and baseline.urgency >= 4 and baseline.confidence >= 0.7:
+    if baseline.salience is not None:
+        handling = baseline.handling
+    elif baseline.importance >= 4 and baseline.urgency >= 4 and baseline.confidence >= 0.7:
         handling = HANDLING_IMMEDIATE
     elif importance >= 3 or relevance >= 3:
         handling = HANDLING_DIGEST
@@ -168,4 +222,5 @@ def merge_advisory_analysis(
         information_type=baseline.information_type,
         handling=handling,
         reasons=tuple(dict.fromkeys(reasons)),
+        salience=baseline.salience, kind=baseline.kind, realized=baseline.realized, casualties=baseline.casualties,
     )

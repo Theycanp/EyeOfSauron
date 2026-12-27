@@ -740,3 +740,51 @@ test('map selection resolves a name and saves the original pin on desktop and mo
   await page.screenshot({ path: testInfo.outputPath('weather-place-name.png'), fullPage: true })
   expect(await page.locator('body').evaluate(node => node.scrollWidth)).toBe(await page.locator('body').evaluate(node => node.clientWidth))
 })
+
+test('attention page explains pushes, saves policy and records feedback on desktop and mobile', async ({ page }, testInfo) => {
+  await mockAdminApi(page)
+  const settings = {
+    enabled: true, push_score: 66, corroborated_score: 60, corroborated_publishers: 3, urgent_score: 84, max_age_minutes: 480, daily_limit: 8,
+    story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'], ai_push_enabled: true, ai_digest_enabled: true, ai_daily_calls: 40,
+  }
+  let revision = 2
+  let saved: typeof settings | null = null
+  const verdicts: unknown[] = []
+  await page.route('**/api/attention**', async (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().headers()['if-match']).toBe('"2"')
+      saved = route.request().postDataJSON() as typeof settings
+      revision += 1
+      await route.fulfill({ json: { revision, restart_required: false } })
+      return
+    }
+    await route.fulfill({ json: {
+      settings: saved || settings, revision, window_hours: 48, totals: { push: 2, hold: 31, suppress: 6 }, feedback: {}, unassessed: 0,
+      learned: { trained_at: 1798380000, examples: 14689, vocabulary: 3352, rising: [] },
+      usage: [{ budget_day: '2026-12-27', purpose: 'push', model: 'gpt-6.1-terra', calls: 9, events: 14, failed: 0, input_tokens: 11800, output_tokens: 1450 }],
+      decisions: [
+        { event_key: 'truce', outcome: 'suppress', score: 94, push_score: 92, priority: 5, publishers: 4, reasons: ['停火进展', '大国协议或外交进展', '4 家独立媒体报道'], headline: 'US and China agree 6-month extension to trade truce', headline_zh: '中美同意将贸易休战延长六个月', reason_zh: '为关税谈判争取时间，直接影响两国贸易与供应链预期。', last_push_at: 1798372000, decided_at: 1798379000 },
+        { event_key: 'bank', outcome: 'hold', score: 58, push_score: null, priority: null, publishers: 2, reasons: ['并购', '大额资金', '未达到推送线 66'], headline: 'Dubai lender takes control of Islamic bank in $4.8 billion share swap', headline_zh: '迪拜国民银行换股控股迪拜伊斯兰银行', reason_zh: '海湾银行业整合，影响范围有限。', last_push_at: null, decided_at: 1798378000 },
+      ],
+    } })
+  })
+  await page.route('**/api/news-events/*/feedback', async (route) => {
+    verdicts.push(route.request().postDataJSON())
+    await route.fulfill({ json: { saved: true } })
+  })
+  await login(page)
+  const menu = page.getByRole('button', { name: '打开导航' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('button', { name: '重要性与推送', exact: true }).click()
+  await expect(page.getByText('中美同意将贸易休战延长六个月')).toBeVisible()
+  await expect(page.getByText('US and China agree 6-month extension to trade truce')).toBeVisible()
+  await page.getByRole('button', { name: /^该推：Dubai/ }).click()
+  await expect(page.getByRole('button', { name: /^该推：Dubai/ })).toHaveAttribute('aria-pressed', 'true')
+  expect(verdicts).toEqual([{ verdict: 'should_push' }])
+  await page.screenshot({ path: testInfo.outputPath('attention.png'), fullPage: true })
+  await page.getByLabel('每日上限（条）').fill('6')
+  await page.getByRole('button', { name: '保存推送策略' }).click()
+  await expect(page.getByText('推送策略已保存，几秒内生效')).toBeVisible()
+  expect(saved).toEqual({ ...settings, daily_limit: 6 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})

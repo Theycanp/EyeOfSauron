@@ -1,0 +1,462 @@
+"""SQLite adapter for news assessment, event attention and the learned prior."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+
+from .analysis import InformationAnalysis
+from .attention import AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush
+from .models import AlertCandidate
+
+if TYPE_CHECKING:
+    from .database import Database
+
+
+ATTENTION_RULE_ID = "attention.event"
+FEEDBACK_VERDICTS = frozenset({"important", "unimportant", "should_push", "should_not_push"})
+
+
+class AttentionConflict(ValueError):
+    """Settings changed after the editor loaded them."""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredJudgement:
+    judgement: EventJudgement
+    report_count: int
+    publishers: int
+    judged_at: int
+    strongest: float = 0.0
+
+
+def report_salience(salience: Any, importance: int) -> float:
+    """One scale for every item: explicit importance stands in for non-news."""
+    return float(salience) if salience is not None else max(1, min(5, importance)) * 20.0 - 14.0
+
+
+def decode_assessment(value: Any) -> dict[str, Any]:
+    try:
+        data = json.loads(value) if value else {}
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def migrate_attention(database: Database) -> None:
+    """Additive schema 30. Existing rows keep their old scores until re-assessed."""
+    connection = database.connection
+    with database.unit_of_work():
+        if int(connection.execute("PRAGMA user_version").fetchone()[0]) >= 30:
+            return
+        columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(observations)")}
+        if "salience" not in columns:
+            connection.execute("ALTER TABLE observations ADD COLUMN salience REAL")
+        if "assessment_json" not in columns:
+            connection.execute("ALTER TABLE observations ADD COLUMN assessment_json TEXT")
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS observations_unassessed_idx ON observations(id) WHERE salience IS NULL",
+            "CREATE INDEX IF NOT EXISTS event_reports_published_idx ON event_reports(published_at)",
+            # One row per event whose attention outcome was considered; the
+            # latest decision replaces the earlier one, pushes are never undone.
+            "CREATE TABLE IF NOT EXISTS event_attention ("
+            "event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, "
+            "outcome TEXT NOT NULL CHECK(outcome IN ('push','hold','suppress')), "
+            "score REAL NOT NULL, priority INTEGER CHECK(priority BETWEEN 1 AND 5), publishers INTEGER NOT NULL, "
+            "reasons_json TEXT NOT NULL, headline TEXT NOT NULL, first_push_at INTEGER, last_push_at INTEGER, "
+            "push_score REAL, push_salience REAL, alert_id INTEGER, decided_at INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS event_attention_push_idx ON event_attention(last_push_at)",
+            "CREATE INDEX IF NOT EXISTS event_attention_decided_idx ON event_attention(decided_at)",
+            "CREATE TABLE IF NOT EXISTS event_judgements ("
+            "event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, "
+            "importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5), interrupt INTEGER NOT NULL CHECK(interrupt IN (0,1)), "
+            "headline_zh TEXT NOT NULL, reason_zh TEXT NOT NULL, model TEXT NOT NULL, prompt_version INTEGER NOT NULL, "
+            "report_count INTEGER NOT NULL, publishers INTEGER NOT NULL, strongest REAL NOT NULL, judged_at INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS event_judge_calls ("
+            "id INTEGER PRIMARY KEY, purpose TEXT NOT NULL CHECK(purpose IN ('push','digest','trial')), budget_day TEXT NOT NULL, "
+            "status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed')), events INTEGER NOT NULL, model TEXT, "
+            "input_tokens INTEGER, output_tokens INTEGER, duration_ms INTEGER, error TEXT, created_at INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS event_judge_calls_day_idx ON event_judge_calls(budget_day,purpose)",
+            "CREATE TABLE IF NOT EXISTS event_feedback ("
+            "event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE, actor TEXT NOT NULL, "
+            "verdict TEXT NOT NULL CHECK(verdict IN ('important','unimportant','should_push','should_not_push')), "
+            "created_at INTEGER NOT NULL, PRIMARY KEY(event_id,actor))",
+            "CREATE TABLE IF NOT EXISTS news_models ("
+            "kind TEXT PRIMARY KEY, payload_json TEXT NOT NULL, examples INTEGER NOT NULL, trained_at INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS attention_settings ("
+            "id INTEGER PRIMARY KEY CHECK(id=1), payload_json TEXT NOT NULL, revision INTEGER NOT NULL, "
+            "updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS attention_state (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+        ):
+            connection.execute(statement)
+        connection.execute("PRAGMA user_version=30")
+
+
+class SQLiteAttention:
+    """Feature repository; the caller owns policy, this class owns SQL."""
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.connection = database.connection
+
+    # --- small durable state ------------------------------------------------
+    def get_state(self, name: str) -> str | None:
+        row = self.connection.execute("SELECT value FROM attention_state WHERE name=?", (name,)).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def get_state_time(self, name: str) -> int | None:
+        row = self.connection.execute("SELECT updated_at FROM attention_state WHERE name=?", (name,)).fetchone()
+        return int(row[0]) if row is not None else None
+
+    def set_state(self, name: str, value: str, now: int) -> None:
+        with self.database.unit_of_work():
+            self.connection.execute(
+                "INSERT INTO attention_state(name,value,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (name, value, now))
+
+    # --- assessment ---------------------------------------------------------
+    def reassess_backlog(self, source_ids: Sequence[str], assess: Callable[[Mapping[str, Any]], InformationAnalysis],
+                         *, limit: int) -> int:
+        """Assess a bounded newest-first batch that predates schema 30."""
+        if not 1 <= limit <= 1000 or not source_ids:
+            return 0
+        rows = self.connection.execute(
+            "SELECT id,source_id,publisher,title,summary,published_at,source_tier,importance,urgency,relevance,confidence,"
+            "region,topic,handling,attributes_json FROM observations INDEXED BY observations_unassessed_idx "
+            "WHERE salience IS NULL AND source_id IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ?",
+            (json.dumps(list(source_ids)), limit),
+        ).fetchall()
+        updates = []
+        for row in rows:
+            item = dict(row)
+            try:
+                attributes = json.loads(item.pop("attributes_json"))
+            except (TypeError, ValueError):
+                attributes = {}
+            item["attributes"] = attributes if isinstance(attributes, dict) else {}
+            result = assess(item)
+            handling = "immediate" if item["handling"] == "immediate" else result.handling
+            updates.append((result.importance, result.urgency, result.topic, handling, result.salience,
+                            assessment_json(result), int(row["id"])))
+        with self.database.unit_of_work():
+            self.connection.executemany(
+                "UPDATE observations SET importance=?,urgency=?,topic=?,handling=?,salience=?,assessment_json=? WHERE id=?", updates)
+        return len(updates)
+
+    # --- event pool support ---------------------------------------------------
+    def list_recent_event_reports(self, since: int, *, after_id: int = 0, limit: int = 20000) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT er.id AS report_id,e.event_key,er.observation_id AS id,er.source_id,o.external_id,o.publisher,er.source_tier,er.published_at,"
+            "er.title,er.summary,o.region,o.salience,json_extract(o.assessment_json,'$.kind') AS kind "
+            "FROM event_reports er JOIN events e ON e.id=er.event_id JOIN observations o ON o.id=er.observation_id "
+            "WHERE er.published_at>=? AND er.id>? ORDER BY er.published_at DESC,er.id DESC LIMIT ?", (since, after_id, limit))
+        return [dict(row) for row in rows][::-1]
+
+    def list_recent_titles(self, since: int, *, limit: int = 12000) -> list[str]:
+        return [str(row[0]) for row in self.connection.execute(
+            "SELECT title FROM observations WHERE published_at>=? AND handling!='archive' ORDER BY id DESC LIMIT ?", (since, limit))]
+
+    def event_adjustment_marker(self) -> int:
+        """Changes whenever a person or a repair moved reports between events."""
+        return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_review_audit").fetchone()[0])
+
+    def event_report_high_water(self) -> int:
+        return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_reports").fetchone()[0])
+
+    def reset_recent_events(self, since: int, now: int) -> int:
+        """Release recent, machine-made groupings so they can be projected again.
+
+        Digest items, human preferences, editorial choices, audits, aliases and
+        verified occurrences pin an event: those containers are kept.
+        """
+        pinned = (
+            "SELECT event_id FROM event_editorial UNION SELECT event_id FROM event_preferences "
+            "UNION SELECT event_id FROM event_aliases UNION SELECT target_id FROM event_aliases "
+            "UNION SELECT event_id FROM event_review_audit_events UNION SELECT event_id FROM event_occurrences"
+        )
+        with self.database.unit_of_work():
+            released = self.connection.execute(
+                f"DELETE FROM event_reports WHERE published_at>=? AND event_id NOT IN ({pinned})", (since,)).rowcount
+            self.connection.execute(
+                "DELETE FROM events WHERE last_seen_at>=? AND NOT EXISTS (SELECT 1 FROM event_reports r WHERE r.event_id=events.id) "
+                f"AND id NOT IN ({pinned}) AND NOT EXISTS (SELECT 1 FROM digest_items d WHERE d.event_id=events.id)", (since,))
+            self.connection.execute(
+                "UPDATE events SET status='closed',updated_at=? WHERE last_seen_at>=? AND status!='closed' "
+                "AND NOT EXISTS (SELECT 1 FROM event_reports r WHERE r.event_id=events.id)", (now, since))
+        return int(released)
+
+    # --- attention -----------------------------------------------------------------
+    def load_settings(self) -> tuple[AttentionSettings, int]:
+        row = self.connection.execute("SELECT payload_json,revision FROM attention_settings WHERE id=1").fetchone()
+        return (AttentionSettings(), 0) if row is None else (AttentionSettings.from_json(str(row[0])), int(row[1]))
+
+    def save_settings(self, settings: AttentionSettings, *, expected_revision: int, actor: str, now: int) -> int:
+        if not actor.strip() or len(actor) > 128:
+            raise ValueError("attention settings actor is invalid")
+        with self.database.unit_of_work():
+            row = self.connection.execute("SELECT revision FROM attention_settings WHERE id=1").fetchone()
+            current = int(row[0]) if row is not None else 0
+            if current != expected_revision:
+                raise AttentionConflict("推送策略已被其他人修改，请刷新后重试")
+            self.connection.execute(
+                "INSERT INTO attention_settings(id,payload_json,revision,updated_by,updated_at) VALUES(1,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,revision=excluded.revision,"
+                "updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+                (json.dumps(settings.to_payload(), ensure_ascii=False, sort_keys=True), current + 1, actor, now))
+            self.connection.execute(
+                "INSERT INTO config_audit(revision_id,actor,action,details_json,created_at) VALUES(NULL,?,?,?,?)",
+                (actor, "attention.settings", json.dumps(settings.to_payload(), ensure_ascii=False), now))
+        return current + 1
+
+    def list_changed_events(self, *, limit: int = 40) -> tuple[list[str], int]:
+        """Events that received reports after the durable high-water mark."""
+        mark = self.get_state("report_watermark")
+        high = int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_reports").fetchone()[0])
+        if mark is None:
+            # Enabling the engine must not notify about everything already known.
+            return [], high
+        rows = self.connection.execute(
+            "SELECT er.id,e.event_key FROM event_reports er JOIN events e ON e.id=er.event_id WHERE er.id>? ORDER BY er.id LIMIT 400",
+            (int(mark),)).fetchall()
+        keys: list[str] = []
+        reached = int(mark)
+        for row in rows:
+            key = str(row["event_key"])
+            if key not in keys:
+                if len(keys) == limit:
+                    break
+                keys.append(key)
+            reached = int(row["id"])
+        return keys, reached if rows else high
+
+    def list_attention_reports(self, event_key: str, *, since: int, limit: int = 200) -> list[AttentionReport]:
+        rows = self.connection.execute(
+            "SELECT o.id,o.title,o.summary,o.url,o.publisher,o.source_id,er.source_tier,o.published_at,o.fetched_at,o.salience,"
+            "o.importance,o.assessment_json,json_extract(o.attributes_json,'$.notification_eligible') AS eligible "
+            "FROM event_reports er JOIN events e ON e.id=er.event_id JOIN observations o ON o.id=er.observation_id "
+            "WHERE e.event_key=? AND o.published_at>=? ORDER BY o.published_at DESC,o.id DESC LIMIT ?", (event_key, since, limit))
+        result = []
+        for row in rows:
+            details = decode_assessment(row["assessment_json"])
+            hint = details.get("rule_hint")
+            result.append(AttentionReport(
+                observation_id=int(row["id"]), title=str(row["title"]), summary=str(row["summary"]), url=str(row["url"]),
+                publisher=str(row["publisher"]), source_id=str(row["source_id"]), source_tier=str(row["source_tier"]),
+                published_at=int(row["published_at"]), fetched_at=int(row["fetched_at"]),
+                salience=report_salience(row["salience"], int(row["importance"])),
+                kind=str(details.get("kind") or "event"), realized=details.get("realized") is not False,
+                reasons=tuple(str(item) for item in details.get("reasons", ()) if isinstance(item, str)),
+                rule_hint=str(hint) if isinstance(hint, str) else None,
+                notifiable=row["eligible"] not in (0, False),
+            ))
+        return result
+
+    def add_rule_hint(self, observation_id: int, rule_id: str) -> None:
+        """Remember a broad rule match without letting it notify by itself."""
+        self.connection.execute(
+            "UPDATE observations SET assessment_json=json_set(COALESCE(assessment_json,'{}'),'$.rule_hint',?) WHERE id=?",
+            (rule_id, observation_id))
+
+    def list_recent_pushes(self, since: int) -> list[RecentPush]:
+        return [RecentPush(str(row["event_key"]), int(row["last_push_at"]), float(row["push_score"] or 0.0), 0.0,
+                           float(row["push_salience"] or 60.0))
+                for row in self.connection.execute(
+                    "SELECT e.event_key,a.last_push_at,a.push_score,a.push_salience FROM event_attention a JOIN events e ON e.id=a.event_id "
+                    "WHERE a.last_push_at>=? ORDER BY a.last_push_at DESC LIMIT 200", (since,))]
+
+    def direct_alert(self, event_key: str, since: int) -> RecentPush | None:
+        """A subscription rule may already have told the reader about this event."""
+        row = self.connection.execute(
+            "SELECT a.created_at,a.priority FROM alerts a JOIN event_reports er ON er.observation_id=a.observation_id "
+            "JOIN events e ON e.id=er.event_id WHERE e.event_key=? AND a.created_at>=? "
+            "AND a.status IN ('pending','sending','delivered') ORDER BY a.created_at DESC LIMIT 1", (event_key, since)).fetchone()
+        return RecentPush(event_key, int(row[0]), 88.0 if int(row[1]) >= 5 else 70.0, 1.0) if row is not None else None
+
+    def record_decision(self, event_key: str, decision: AttentionDecision, *, now: int, topic: str,
+                        title: str = "", message: str = "", event_url: str = "") -> int | None:
+        """Persist one decision and, for a push, its outbox row in the same transaction."""
+        with self.database.unit_of_work():
+            row = self.connection.execute("SELECT id FROM events WHERE event_key=?", (event_key,)).fetchone()
+            if row is None:
+                return None
+            event_id = int(row[0])
+            alert_id: int | None = None
+            if decision.outcome == "push":
+                assert decision.priority is not None
+                pushes = int(self.connection.execute(
+                    "SELECT COUNT(*) FROM alerts WHERE rule_id=? AND incident_key=?", (ATTENTION_RULE_ID, f"attention:{event_key}")).fetchone()[0])
+                candidate = AlertCandidate(
+                    rule_id=ATTENTION_RULE_ID, dedupe_key=f"attention:{event_key}:{pushes + 1}", title=title, message=message,
+                    priority=decision.priority, tags=("rotating_light",) if decision.priority >= 5 else ("newspaper",),
+                    click_url=event_url or decision.headline.url, topic=topic, confidence=min(1.0, decision.score / 100.0),
+                    evidence=decision.reasons, incident_key=f"attention:{event_key}", category="news",
+                )
+                if not self.database._insert_alert(candidate, decision.headline.observation_id, now):
+                    return None
+                alert_id = int(self.connection.execute(
+                    "SELECT id FROM alerts WHERE dedupe_key=?", (candidate.dedupe_key,)).fetchone()[0])
+                self.connection.execute(
+                    "UPDATE observations SET handling='immediate' WHERE id=?", (decision.headline.observation_id,))
+            self.connection.execute(
+                "INSERT INTO event_attention(event_id,outcome,score,priority,publishers,reasons_json,headline,first_push_at,last_push_at,"
+                "push_score,push_salience,alert_id,decided_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET "
+                "outcome=excluded.outcome,score=excluded.score,priority=COALESCE(excluded.priority,event_attention.priority),"
+                "publishers=excluded.publishers,reasons_json=excluded.reasons_json,headline=excluded.headline,"
+                "first_push_at=COALESCE(event_attention.first_push_at,excluded.first_push_at),"
+                "last_push_at=COALESCE(excluded.last_push_at,event_attention.last_push_at),"
+                "push_score=COALESCE(excluded.push_score,event_attention.push_score),"
+                "push_salience=COALESCE(excluded.push_salience,event_attention.push_salience),"
+                "alert_id=COALESCE(excluded.alert_id,event_attention.alert_id),decided_at=excluded.decided_at",
+                (event_id, decision.outcome, decision.score, decision.priority, decision.publishers,
+                 json.dumps(list(decision.reasons), ensure_ascii=False), decision.headline.title[:500],
+                 now if alert_id is not None else None, now if alert_id is not None else None,
+                 decision.score if alert_id is not None else None,
+                 decision.headline.salience if alert_id is not None else None, alert_id, now))
+        return alert_id
+
+    def list_decisions(self, *, since: int, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT e.event_key,a.*,j.importance AS ai_importance,j.interrupt AS ai_interrupt,j.headline_zh,j.reason_zh "
+            "FROM event_attention a JOIN events e ON e.id=a.event_id LEFT JOIN event_judgements j ON j.event_id=a.event_id "
+            "WHERE a.decided_at>=? ORDER BY (a.last_push_at IS NOT NULL) DESC,a.score DESC,a.event_id DESC LIMIT ?", (since, limit))
+        result = []
+        for row in rows:
+            item = dict(row)
+            item.pop("event_id")
+            item["reasons"] = json.loads(item.pop("reasons_json"))
+            result.append(item)
+        return result
+
+    def decision_totals(self, *, since: int) -> dict[str, int]:
+        return {str(row[0]): int(row[1]) for row in self.connection.execute(
+            "SELECT outcome,COUNT(*) FROM event_attention WHERE decided_at>=? GROUP BY outcome", (since,))}
+
+    def event_insights(self, event_keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Decision, review and feedback shown beside events in the browser."""
+        rows = self.connection.execute(
+            "SELECT e.event_key,a.outcome,a.score,a.reasons_json,a.last_push_at,j.importance,j.headline_zh,j.reason_zh,f.verdict "
+            "FROM events e LEFT JOIN event_attention a ON a.event_id=e.id LEFT JOIN event_judgements j ON j.event_id=e.id "
+            "LEFT JOIN event_feedback f ON f.event_id=e.id AND f.created_at=(SELECT MAX(created_at) FROM event_feedback WHERE event_id=e.id) "
+            "WHERE e.event_key IN (SELECT value FROM json_each(?)) GROUP BY e.id", (json.dumps(list(event_keys)),))
+        return {str(row["event_key"]): {
+            "outcome": row["outcome"], "score": row["score"], "reasons": json.loads(row["reasons_json"]) if row["reasons_json"] else [],
+            "pushed_at": row["last_push_at"], "ai_importance": row["importance"], "headline_zh": row["headline_zh"],
+            "reason_zh": row["reason_zh"], "feedback": row["verdict"],
+        } for row in rows}
+
+    def unassessed_count(self) -> int:
+        return int(self.connection.execute(
+            "SELECT COUNT(*) FROM observations INDEXED BY observations_unassessed_idx WHERE salience IS NULL").fetchone()[0])
+
+    # --- model review ----------------------------------------------------------------
+    def reserve_judge_call(self, purpose: str, events: int, *, daily_limit: int, now: int) -> int | None:
+        day = datetime.fromtimestamp(now, UTC).date().isoformat()
+        with self.database.unit_of_work():
+            used = int(self.connection.execute(
+                "SELECT COUNT(*) FROM event_judge_calls WHERE budget_day=?", (day,)).fetchone()[0])
+            if used >= daily_limit:
+                return None
+            return int(self.connection.execute(
+                "INSERT INTO event_judge_calls(purpose,budget_day,status,events,created_at) VALUES(?,?,'running',?,?)",
+                (purpose, day, events, now)).lastrowid or 0)
+
+    def finish_judge_call(self, call_id: int, *, model: str | None, input_tokens: int | None, output_tokens: int | None,
+                          duration_ms: int, error: str | None = None) -> None:
+        with self.database.unit_of_work():
+            self.connection.execute(
+                "UPDATE event_judge_calls SET status=?,model=?,input_tokens=?,output_tokens=?,duration_ms=?,error=? WHERE id=?",
+                ("failed" if error else "succeeded", model, input_tokens, output_tokens, max(0, duration_ms), error, call_id))
+
+    def save_judgements(self, judgements: Mapping[str, EventJudgement], *, counts: Mapping[str, tuple[int, int, float]],
+                        model: str, prompt_version: int, now: int) -> None:
+        with self.database.unit_of_work():
+            for key, item in judgements.items():
+                reports, publishers, strongest = counts.get(key, (1, 1, 0.0))
+                self.connection.execute(
+                    "INSERT INTO event_judgements(event_id,importance,interrupt,headline_zh,reason_zh,model,prompt_version,report_count,"
+                    "publishers,strongest,judged_at) SELECT id,?,?,?,?,?,?,?,?,?,? FROM events WHERE event_key=? ON CONFLICT(event_id) DO UPDATE SET "
+                    "importance=excluded.importance,interrupt=excluded.interrupt,headline_zh=excluded.headline_zh,reason_zh=excluded.reason_zh,"
+                    "model=excluded.model,prompt_version=excluded.prompt_version,report_count=excluded.report_count,"
+                    "publishers=excluded.publishers,strongest=excluded.strongest,judged_at=excluded.judged_at",
+                    (item.importance, int(item.interrupt), item.headline_zh, item.reason_zh, model, prompt_version, reports,
+                     publishers, strongest, now, key))
+
+    def get_judgements(self, event_keys: Sequence[str]) -> dict[str, StoredJudgement]:
+        rows = self.connection.execute(
+            "SELECT e.event_key,j.* FROM event_judgements j JOIN events e ON e.id=j.event_id "
+            "WHERE e.event_key IN (SELECT value FROM json_each(?))", (json.dumps(list(event_keys)),))
+        return {str(row["event_key"]): StoredJudgement(
+            EventJudgement(int(row["importance"]), bool(row["interrupt"]), str(row["headline_zh"]), str(row["reason_zh"])),
+            int(row["report_count"]), int(row["publishers"]), int(row["judged_at"]), float(row["strongest"])) for row in rows}
+
+    def judge_usage(self, *, since: int) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT budget_day,purpose,COALESCE(model,'') AS model,COUNT(*) AS calls,SUM(events) AS events,SUM(status='failed') AS failed,"
+            "COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens "
+            "FROM event_judge_calls WHERE created_at>=? GROUP BY budget_day,purpose,COALESCE(model,'') ORDER BY budget_day DESC,purpose", (since,))]
+
+    # --- reader feedback ---------------------------------------------------------------
+    def save_feedback(self, event_key: str, actor: str, verdict: str, now: int) -> None:
+        if verdict not in FEEDBACK_VERDICTS or not actor.strip() or len(actor) > 128:
+            raise ValueError("event feedback is invalid")
+        with self.database.unit_of_work():
+            changed = self.connection.execute(
+                "INSERT INTO event_feedback(event_id,actor,verdict,created_at) SELECT id,?,?,? FROM events WHERE event_key=? "
+                "ON CONFLICT(event_id,actor) DO UPDATE SET verdict=excluded.verdict,created_at=excluded.created_at",
+                (actor, verdict, now, event_key)).rowcount
+            if changed != 1:
+                raise ValueError("event no longer exists")
+
+    def feedback_summary(self, *, since: int) -> dict[str, int]:
+        return {str(row[0]): int(row[1]) for row in self.connection.execute(
+            "SELECT verdict,COUNT(*) FROM event_feedback WHERE created_at>=? GROUP BY verdict", (since,))}
+
+    # --- learned prior ----------------------------------------------------------
+    def list_coverage_examples(self, since: int, until: int, *, limit: int = 60000) -> list[tuple[str, int]]:
+        """Newspaper headlines with the number of publishers that ran the event."""
+        if until <= since:
+            return []
+        rows = self.connection.execute(
+            "WITH coverage AS (SELECT er.event_id,COUNT(DISTINCT LOWER(TRIM(o.publisher))) AS publishers "
+            "FROM event_reports er JOIN observations o ON o.id=er.observation_id "
+            "WHERE er.published_at>=? AND er.published_at<? GROUP BY er.event_id) "
+            "SELECT er.title,c.publishers FROM event_reports er JOIN coverage c ON c.event_id=er.event_id "
+            "WHERE er.published_at>=? AND er.published_at<? AND er.source_tier='secondary' ORDER BY er.id DESC LIMIT ?",
+            (since, until, since, until, limit))
+        return [(str(row[0]), int(row[1])) for row in rows]
+
+    def save_news_model(self, kind: str, payload: str, examples: int, now: int) -> None:
+        with self.database.unit_of_work():
+            self.connection.execute(
+                "INSERT INTO news_models(kind,payload_json,examples,trained_at) VALUES(?,?,?,?) ON CONFLICT(kind) DO UPDATE "
+                "SET payload_json=excluded.payload_json,examples=excluded.examples,trained_at=excluded.trained_at",
+                (kind, payload, examples, now))
+
+    def get_news_model(self, kind: str) -> tuple[str, int] | None:
+        row = self.connection.execute("SELECT payload_json,trained_at FROM news_models WHERE kind=?", (kind,)).fetchone()
+        return (str(row[0]), int(row[1])) if row is not None else None
+
+    # --- retention ----------------------------------------------------------------
+    def cleanup(self, cutoff: int) -> int:
+        """Remove event shells whose evidence already left the retention window."""
+        removed = self.connection.execute(
+            "DELETE FROM events WHERE last_seen_at<? AND NOT EXISTS (SELECT 1 FROM event_reports r WHERE r.event_id=events.id) "
+            "AND NOT EXISTS (SELECT 1 FROM digest_items d WHERE d.event_id=events.id) "
+            "AND NOT EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=events.id OR a.target_id=events.id) "
+            "AND NOT EXISTS (SELECT 1 FROM event_review_audit_events x WHERE x.event_id=events.id) "
+            "AND NOT EXISTS (SELECT 1 FROM event_editorial c WHERE c.event_id=events.id) "
+            "AND NOT EXISTS (SELECT 1 FROM event_preferences p WHERE p.event_id=events.id) "
+            "AND NOT EXISTS (SELECT 1 FROM event_feedback f WHERE f.event_id=events.id)", (cutoff,)).rowcount
+        self.connection.execute("DELETE FROM event_judge_calls WHERE created_at<?", (cutoff,))
+        return int(removed)
+
+
+def assessment_json(analysis: InformationAnalysis) -> str | None:
+    if analysis.salience is None:
+        return None
+    return json.dumps({
+        "kind": analysis.kind, "realized": analysis.realized, "casualties": analysis.casualties,
+        "reasons": list(analysis.reasons)[:8],
+    }, ensure_ascii=False, separators=(",", ":"))

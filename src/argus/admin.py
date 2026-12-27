@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import __version__
+from .attention import AttentionSettings
 from .auth import AdminAuth, AuthContext, AuthError, LoginBlockedError
 from .config import AdminConfig, ConfigError, _parse_analysis, _parse_digest, _parse_rule, _parse_source
+from .coverage_model import MODEL_KIND, CoverageModel
 from .digest import DigestDocument
 from .events import EventListItem, EventWorkspaceConflict, event_lifecycle
 from .event_review import event_match_evidence, event_quality
@@ -31,6 +33,7 @@ from .places import PlaceLookupError, PlaceLookupLimited, PlaceProvider, PlaceRe
 from .providers import DEFAULT_PROVIDER_REGISTRY, ProviderRegistry
 from .qweather import QWeatherError, QWeatherProvider
 from .reminders import ReminderError, parse_reminder
+from .sqlite_attention import AttentionConflict
 from .util import sanitize_error
 
 
@@ -733,6 +736,30 @@ def _news_event_payload(item: EventListItem) -> dict[str, Any]:
     }
 
 
+def _attention_payload(database: ControlPlaneRepository, *, hours: int, now: int) -> dict[str, Any]:
+    """Settings, recent decisions and model use for the attention page."""
+    store = database.attention
+    settings, revision = store.load_settings()
+    model = store.get_news_model(MODEL_KIND)
+    learned: dict[str, Any] | None = None
+    if model is not None:
+        try:
+            parsed = CoverageModel.from_json(model[0])
+            ranked = sorted(parsed.weights.items(), key=lambda item: -item[1])
+            learned = {"trained_at": model[1], "examples": parsed.examples, "vocabulary": len(parsed.weights),
+                       "rising": [token for token, _ in ranked if token.isalpha()][:16]}
+        except (ValueError, KeyError, TypeError):
+            learned = None
+    return {
+        "settings": settings.to_payload(), "revision": revision, "window_hours": hours,
+        "decisions": store.list_decisions(since=now - hours * 3600, limit=80),
+        "totals": store.decision_totals(since=now - hours * 3600),
+        "usage": store.judge_usage(since=now - 30 * 86400),
+        "feedback": store.feedback_summary(since=now - 90 * 86400),
+        "learned": learned, "unassessed": store.unassessed_count(),
+    }
+
+
 def make_handler(
     store: ManagedConfigStore,
     database: ControlPlaneRepository,
@@ -821,7 +848,7 @@ def make_handler(
                 return "operations:write"
             if path.startswith("/api/event-facts"):
                 return "events:write"
-            if path.startswith("/api/weather/providers"):
+            if path.startswith(("/api/weather/providers", "/api/attention")):
                 return "settings:write"
             if path.startswith(("/api/sources", "/api/source-bundles", "/api/rules", "/api/test-source")):
                 return "sources:write"
@@ -1034,6 +1061,15 @@ def make_handler(
                     return
                 self._json(HTTPStatus.OK, {"source_id": source_id, "audit": audit})
                 return
+            if path == "/api/attention":
+                try:
+                    hours = int(query.get("hours", ["48"])[0])
+                    if not 1 <= hours <= 720:
+                        raise ValueError("attention window must be between 1 and 720 hours")
+                    self._json(HTTPStatus.OK, _attention_payload(database, hours=hours, now=int(time.time())))
+                except ValueError as exc:
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": "invalid_query"})
+                return
             if path == "/api/news-events/quality":
                 try:
                     hours = int(query.get("hours", ["28"])[0])
@@ -1087,11 +1123,14 @@ def make_handler(
                         {"error": str(exc), "code": "invalid_query"},
                     )
                     return
+                keys = [item.event.event_key for item in page.items]
+                states = database.event_workspace_state(keys, self._actor())
+                insights = database.attention.event_insights(keys)
                 self._json(
                     HTTPStatus.OK,
                     {
-                        "events": [{**_news_event_payload(item), "workspace": state.get(item.event.event_key, {})}
-                                   for state in [database.event_workspace_state([item.event.event_key for item in page.items], self._actor())]
+                        "events": [{**_news_event_payload(item), "workspace": states.get(item.event.event_key, {}),
+                                    "insight": insights.get(item.event.event_key)}
                                    for item in page.items],
                         "window": {
                             "hours": hours,
@@ -1407,6 +1446,23 @@ def make_handler(
                     validate_notification_topics(policy, notification_routing.allowed_topics)
                     revision = store.set_notifications(data, actor, expected_revision=expected_revision)
                     self._json(HTTPStatus.OK, {"revision": revision, "restart_required": False})
+                    return
+                if path == "/api/attention":
+                    if expected_revision is None:
+                        raise AdminError("If-Match is required for attention settings changes")
+                    attention_settings = AttentionSettings.from_payload(data)
+                    revision = database.attention.save_settings(
+                        attention_settings, expected_revision=expected_revision, actor=actor, now=int(time.time()))
+                    self._json(HTTPStatus.OK, {"revision": revision, "restart_required": False})
+                    return
+                if path.startswith("/api/news-events/") and path.endswith("/feedback"):
+                    event_key = urllib.parse.unquote(path[len("/api/news-events/"):-len("/feedback")])
+                    verdict = data.get("verdict")
+                    if not isinstance(verdict, str):
+                        raise AdminError("feedback verdict is required")
+                    database.attention.save_feedback(
+                        database.canonical_event_key(event_key), actor, verdict, int(time.time()))
+                    self._json(HTTPStatus.OK, {"saved": True})
                     return
                 if path == "/api/notifications/test":
                     if notification_routing is None:
@@ -1793,6 +1849,8 @@ def make_handler(
                     self._json(HTTPStatus.OK, {"changed": changed})
                     return
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not found", "code": "not_found"})
+            except AttentionConflict as exc:
+                self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "revision_conflict"})
             except EventWorkspaceConflict as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc), "code": "event_revision_conflict"})
             except RevisionConflictError as exc:

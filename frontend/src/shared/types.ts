@@ -748,6 +748,62 @@ export interface NewsEvent extends JsonRecord {
   created_at?: number
   updated_at?: number
   workspace?: EventWorkspaceState
+  insight?: EventInsight | null
+}
+
+export type EventVerdict = 'important' | 'unimportant' | 'should_push' | 'should_not_push'
+
+export interface EventInsight {
+  outcome: 'push' | 'hold' | 'suppress' | null
+  score: number | null
+  reasons: string[]
+  pushed_at: number | null
+  ai_importance: number | null
+  headline_zh: string | null
+  reason_zh: string | null
+  feedback: EventVerdict | null
+}
+
+export interface AttentionSettings {
+  enabled: boolean
+  push_score: number
+  corroborated_score: number
+  corroborated_publishers: number
+  urgent_score: number
+  max_age_minutes: number
+  daily_limit: number
+  story_cooldown_hours: number
+  gated_rules: string[]
+  ai_push_enabled: boolean
+  ai_digest_enabled: boolean
+  ai_daily_calls: number
+}
+
+export interface AttentionDecision {
+  event_key: string
+  outcome: 'push' | 'hold' | 'suppress'
+  score: number
+  push_score: number | null
+  priority: number | null
+  publishers: number
+  reasons: string[]
+  headline: string
+  headline_zh: string | null
+  reason_zh: string | null
+  last_push_at: number | null
+  decided_at: number
+}
+
+export interface AttentionSnapshot {
+  settings: AttentionSettings
+  revision: number
+  window_hours: number
+  decisions: AttentionDecision[]
+  totals: Partial<Record<'push' | 'hold' | 'suppress', number>>
+  usage: Array<{ budget_day: string; purpose: 'push' | 'digest' | 'trial'; model: string; calls: number; events: number; failed: number; input_tokens: number; output_tokens: number }>
+  feedback: Partial<Record<EventVerdict, number>>
+  learned: { trained_at: number; examples: number; vocabulary: number; rising: string[] } | null
+  unassessed: number
 }
 
 export interface EventWorkspaceState {

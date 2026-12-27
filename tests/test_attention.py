@@ -1,0 +1,443 @@
+"""Push policy, engine persistence, model review and digest selection."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from argus.attention import (
+    AttentionReport, AttentionSettings, EventJudgement, RecentPush, attention_message, decide_attention,
+)
+from argus.attention_engine import AttentionEngine, judgement_is_current
+from argus.database import SCHEMA_VERSION, Database
+from argus.digest import DigestCluster
+from argus.digest_selection import present_judged_cluster, select_digest_clusters
+from argus.event_judge import JudgeCandidate, JudgeUsage, build_judge_payload, parse_judgements
+from argus.event_pool import EventPoolProjector
+from argus.model_analyzers import AnalyzerError
+from argus.models import FeedFetchResult, Observation
+from argus.rules import RuleSet
+from argus.sqlite_attention import AttentionConflict, StoredJudgement
+
+from helpers import production_config
+
+NOW = 1_800_000_000
+
+
+def report(identifier: int = 1, salience: float = 60.0, publisher: str = "Bloomberg", **changes: object) -> AttentionReport:
+    values: dict[str, object] = dict(
+        observation_id=identifier, title=f"Report {identifier}", summary="Summary", url="https://example.test/1", publisher=publisher,
+        source_id=publisher.lower(), source_tier="secondary", published_at=NOW - 600, fetched_at=NOW - 60, salience=salience,
+        kind="event", realized=True, reasons=("停火进展",))
+    values.update(changes)
+    return AttentionReport(**values)  # type: ignore[arg-type]
+
+
+class AttentionPolicyTests(unittest.TestCase):
+    settings = AttentionSettings()
+
+    def decide(self, *reports: AttentionReport, **kwargs: object):  # type: ignore[no-untyped-def]
+        return decide_attention(reports, now=NOW, settings=kwargs.pop("settings", self.settings), **kwargs)  # type: ignore[arg-type]
+
+    def test_strong_single_report_pushes_and_weak_one_waits(self) -> None:
+        self.assertEqual("push", self.decide(report(salience=72)).outcome)
+        self.assertEqual("hold", self.decide(report(salience=50)).outcome)
+
+    def test_independent_confirmation_lets_a_moderate_event_through(self) -> None:
+        decision = self.decide(report(1, 50), report(2, 48, "FT"), report(3, 47, "CNA"))
+        self.assertEqual(("push", 3), (decision.outcome, decision.publishers))
+
+    def test_nothing_interrupts_without_a_fresh_accomplished_fact(self) -> None:
+        for changes in ({"realized": False}, {"kind": "opinion"}, {"kind": "media"}, {"published_at": NOW - 86000}, {"notifiable": False}):
+            self.assertEqual("hold", self.decide(report(salience=95, **changes)).outcome, changes)
+
+    def test_reader_is_told_once_unless_the_event_becomes_much_bigger(self) -> None:
+        earlier = RecentPush("e", NOW - 7200, 70, 1.0)
+        self.assertEqual("suppress", self.decide(report(salience=75), previous_push=earlier).outcome)
+        self.assertEqual("push", self.decide(report(salience=96), previous_push=earlier).outcome)
+        self.assertEqual("suppress", self.decide(report(salience=96), previous_push=replace(earlier, pushed_at=NOW - 600)).outcome)
+        repeated = [report(index, 70, publisher) for index, publisher in enumerate(("A", "B", "C", "D", "E"), 1)]
+        self.assertEqual("suppress", self.decide(*repeated, previous_push=replace(earlier, salience=70)).outcome)
+
+    def test_same_story_stays_quiet_during_the_cooldown(self) -> None:
+        related = RecentPush("other", NOW - 3600, 72, 0.5)
+        self.assertEqual("suppress", self.decide(report(salience=72), recent_pushes=[related]).outcome)
+        self.assertEqual("push", self.decide(report(salience=72), recent_pushes=[replace(related, similarity=0.05)]).outcome)
+        self.assertEqual("push", self.decide(report(salience=72), recent_pushes=[replace(related, pushed_at=NOW - 80000)]).outcome)
+
+    def test_daily_limit_raises_the_bar_then_closes(self) -> None:
+        day = [RecentPush(str(index), NOW - 4000 - index, 70, 0.0) for index in range(8)]
+        self.assertEqual("push", self.decide(report(salience=70), recent_pushes=day[:4]).outcome)
+        self.assertEqual("hold", self.decide(report(salience=70), recent_pushes=day[:7]).outcome)
+        self.assertEqual("hold", self.decide(report(salience=80), recent_pushes=day).outcome)
+        self.assertEqual("push", self.decide(report(salience=97), recent_pushes=day).outcome)
+
+    def test_model_opinion_moves_the_decision_both_ways_but_not_alone(self) -> None:
+        yes = EventJudgement(5, True, "标题", "理由")
+        self.assertEqual("push", self.decide(report(salience=50), judgement=yes).outcome)
+        self.assertEqual("hold", self.decide(report(salience=72), judgement=EventJudgement(3, False, "", "")).outcome)
+        self.assertEqual("push", self.decide(report(salience=38), judgement=yes).outcome)
+        self.assertEqual("hold", self.decide(report(salience=20), judgement=yes).outcome)
+        self.assertEqual("hold", self.decide(report(salience=60, realized=False), judgement=yes).outcome)
+
+    def test_important_but_can_wait_raises_the_bar_without_closing_it(self) -> None:
+        waits = EventJudgement(4, False, "", "")
+        self.assertEqual("hold", self.decide(report(salience=72), judgement=waits).outcome)
+        self.assertEqual("push", self.decide(report(1, 76), report(2, 60, "FT"), report(3, 60, "CNA"), judgement=waits).outcome)
+
+    def test_priority_five_is_reserved(self) -> None:
+        self.assertEqual(4, self.decide(report(salience=72)).priority)
+        self.assertEqual(5, self.decide(report(salience=90)).priority)
+
+    def test_disabled_policy_never_pushes(self) -> None:
+        self.assertEqual("hold", self.decide(report(salience=99), settings=replace(self.settings, enabled=False)).outcome)
+
+    def test_message_leads_with_reviewed_chinese_and_keeps_the_original(self) -> None:
+        judgement = EventJudgement(5, True, "中美延长休战", "影响关税谈判")
+        decision = self.decide(report(salience=80), report(2, 40, "FT"), judgement=judgement)
+        title, body = attention_message(decision, [report(salience=80), report(2, 40, "FT")], judgement)
+        self.assertEqual("中美延长休战", title)
+        self.assertIn("原题：Report 1", body)
+        self.assertIn("来源：Bloomberg、FT", body)
+
+    def test_settings_reject_unknown_inconsistent_and_out_of_range_values(self) -> None:
+        for payload in ({"nope": 1}, {"push_score": 20}, {"push_score": True}, {"corroborated_score": 90}, {"daily_limit": 2.5},
+                        {"enabled": 1}, {"gated_rules": "x"}, {"push_score": float("nan")}):
+            with self.assertRaises(ValueError, msg=str(payload)):
+                AttentionSettings.from_payload(payload)
+        self.assertEqual(self.settings, AttentionSettings.from_payload(self.settings.to_payload()))
+
+
+class JudgeParsingTests(unittest.TestCase):
+    candidates = [JudgeCandidate("a", ("Title A",), "", ("FT",), 5, 1), JudgeCandidate("b", ("Title B",), "", ("FT",), 5, 1)]
+
+    def test_keeps_valid_rows_and_drops_malformed_ones(self) -> None:
+        content = "```json\n" + json.dumps({"events": [
+            {"id": 1, "importance": 5, "interrupt": True, "headline_zh": "标题", "reason_zh": "理由"},
+            {"id": 2, "importance": 9, "interrupt": True, "headline_zh": "x", "reason_zh": "y"},
+            {"id": 7, "importance": 3, "interrupt": False, "headline_zh": "x", "reason_zh": "y"}]}) + "\n```"
+        self.assertEqual({"a": EventJudgement(5, True, "标题", "理由")}, parse_judgements(content, self.candidates))
+
+    def test_interruption_requires_importance(self) -> None:
+        row = {"id": 1, "importance": 3, "interrupt": True, "headline_zh": "标题", "reason_zh": ""}
+        self.assertFalse(parse_judgements(json.dumps({"events": [row]}), self.candidates)["a"].interrupt)
+
+    def test_unusable_answers_are_errors(self) -> None:
+        for content in ("not json", "[]", '{"events":[]}', '{"events":[{"id":"1"}]}'):
+            with self.assertRaises(AnalyzerError):
+                parse_judgements(content, self.candidates)
+
+    def test_payload_uses_local_numbers_only(self) -> None:
+        payload = json.loads(build_judge_payload(self.candidates))
+        self.assertEqual([1, 2], [item["id"] for item in payload["events"]])
+        self.assertNotIn("event_key", json.dumps(payload))
+
+    def test_opinion_is_refreshed_only_when_evidence_grows(self) -> None:
+        stored = StoredJudgement(EventJudgement(4, False, "", ""), 2, 1, 100, 50.0)
+        self.assertTrue(judgement_is_current(stored, 3, 2, 55.0))
+        self.assertFalse(judgement_is_current(stored, 3, 3, 55.0))
+        self.assertFalse(judgement_is_current(stored, 6, 1, 55.0))
+        self.assertFalse(judgement_is_current(stored, 3, 2, 63.0))
+        self.assertFalse(judgement_is_current(None, 1, 1, 0.0))
+
+
+class _Judge:
+    def __init__(self, answer: EventJudgement | None) -> None:
+        self.answer, self.calls = answer, 0
+
+    def judge(self, candidates):  # type: ignore[no-untyped-def]
+        self.calls += 1
+        if self.answer is None:
+            raise AnalyzerError("offline")
+        return {item.event_key: self.answer for item in candidates}, JudgeUsage("test-model", 100, 20)
+
+
+class AttentionEngineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.config = production_config(Path(self.temp.name))
+        self.database = Database(self.config.service.database_path)
+        self.rules = RuleSet.from_config(self.config.rules, "eos-news")
+        self.projector = EventPoolProjector(self.database)
+        self.engine = AttentionEngine(self.database.attention, self.projector, topic="eos-news")
+        self.database.attention.set_state("report_watermark", "0", NOW)
+        self.count = 0
+
+    def tearDown(self) -> None:
+        self.database.close()
+        self.temp.cleanup()
+
+    def arrive(self, title: str, publisher: str = "Bloomberg", *, source_id: str = "", at: int = NOW, summary: str = "") -> None:
+        self.count += 1
+        source = source_id or publisher.lower().replace(" ", "_")
+        item = Observation(
+            source_id=source, publisher=publisher, dedupe_scope=source, external_id=str(self.count),
+            published_at=datetime.fromtimestamp(at - 120, UTC), title=title, summary=summary, url=f"https://example.test/{self.count}",
+            attributes={"source_kind": "rss", "source_tier": "secondary", "importance": 3})
+        if not self.database.get_source_state(source).initialized:
+            self.database.record_source_success(source, FeedFetchResult((), None, None), self.rules, at - 1, "eos-news")
+        self.database.record_source_success(source, FeedFetchResult((item,), None, None), self.rules, at, "eos-news")
+
+    def run_once(self, at: int = NOW) -> int:
+        self.projector.project_pending(now=at)
+        return asyncio.run(self.engine.process_once(at))
+
+    def alerts(self) -> list[sqlite3.Row]:
+        return self.database.connection.execute("SELECT * FROM alerts WHERE rule_id='attention.event' ORDER BY id").fetchall()
+
+    def test_important_event_is_pushed_once_and_reaches_the_outbox(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.assertEqual(1, self.run_once())
+        self.arrive("BOJ raises interest rates to 31-year high", "CNA", at=NOW + 300)
+        self.assertEqual(0, self.run_once(NOW + 300))
+        alerts = self.alerts()
+        self.assertEqual(1, len(alerts))
+        self.assertEqual(("pending", "eos-news", "news"), (alerts[0]["status"], alerts[0]["topic"], alerts[0]["notification_category"]))
+        self.assertIn("为什么推送", alerts[0]["message"])
+        page = self.database.list_event_page(since=NOW - 86400, until=NOW + 600)
+        self.assertEqual("immediate", page.items[0].handling)
+        self.assertEqual(2, page.items[0].event.independent_source_count)
+
+    def test_first_start_does_not_flood_with_known_events(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.projector.project_pending(now=NOW)
+        self.database.connection.execute("DELETE FROM attention_state")
+        self.database.connection.commit()
+        self.assertEqual(0, asyncio.run(self.engine.process_once(NOW)))
+        self.assertEqual(0, self.run_once(NOW + 60))
+        self.assertEqual([], self.alerts())
+
+    def test_minor_news_is_recorded_with_a_reason_but_not_pushed(self) -> None:
+        self.arrive("UK retail sales rise 0.4% in November")
+        self.assertEqual(0, self.run_once())
+        decisions = self.database.attention.list_decisions(since=0)
+        self.assertEqual("hold", decisions[0]["outcome"])
+        self.assertTrue(decisions[0]["reasons"])
+
+    def test_gated_rule_only_leaves_a_hint(self) -> None:
+        self.database.gated_rules = frozenset({"bloomberg_breaking"})
+        self.arrive("ETFs Just Had Their Biggest Year Ever", source_id="bloomberg_markets", summary="From record-breaking launches to Corgis.")
+        self.assertEqual(0, self.database.connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])
+        self.assertEqual(0, self.run_once())
+        stored = json.loads(self.database.connection.execute("SELECT assessment_json FROM observations").fetchone()[0])
+        self.assertEqual("bloomberg_breaking", stored["rule_hint"])
+
+    def test_fed_release_and_coverage_give_one_informative_push(self) -> None:
+        self.database.gated_rules = frozenset(AttentionSettings().gated_rules)
+        self.arrive("Federal Reserve issues FOMC statement", "Federal Reserve Board", source_id="fed_monetary")
+        self.arrive("Fed Raises Rates, Projects Two Additional Hikes in 2027", source_id="bloomberg_markets", at=NOW + 1)
+        self.assertEqual(1, self.run_once(NOW + 2))
+        self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])
+        self.assertIn("Raises Rates", self.alerts()[0]["title"])
+
+    def test_subscription_alert_counts_as_already_told(self) -> None:
+        self.arrive("Breaking: Prime Minister Resigns", source_id="bloomberg_markets")
+        self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])
+        self.assertEqual(0, self.run_once())
+        self.assertEqual("suppress", self.database.attention.list_decisions(since=0)[0]["outcome"])
+
+    def enable_review(self, **changes: object) -> None:
+        self.database.attention.save_settings(
+            replace(AttentionSettings(), ai_push_enabled=True, **changes), expected_revision=0, actor="test", now=NOW)  # type: ignore[arg-type]
+
+    def test_model_review_supplies_headline_and_is_budgeted(self) -> None:
+        self.enable_review(ai_daily_calls=1)
+        judge = _Judge(EventJudgement(5, True, "日本央行加息", "利率升至31年高位"))
+        self.engine.judge = judge
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.assertEqual(1, self.run_once())
+        self.assertEqual("日本央行加息", self.alerts()[0]["title"])
+        usage = self.database.attention.judge_usage(since=0)
+        self.assertEqual((1, 100, 20, "test-model"), tuple(usage[0][name] for name in ("calls", "input_tokens", "output_tokens", "model")))
+        self.arrive("Belgian Prime Minister Resigns as Budget Woes Topple Government", "FT", at=NOW + 60)
+        self.run_once(NOW + 60)
+        self.assertEqual(1, judge.calls)
+
+    def test_model_can_veto_and_its_failure_falls_back_to_rules(self) -> None:
+        self.enable_review()
+        self.engine.judge = _Judge(EventJudgement(2, False, "次要", "影响有限"))
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.assertEqual(0, self.run_once())
+        self.engine.judge = _Judge(None)
+        self.arrive("Turkey declares war on Greece", "FT", at=NOW + 60)
+        self.assertEqual(1, self.run_once(NOW + 60))
+        self.assertEqual(1, self.database.attention.judge_usage(since=0)[0]["failed"] + self.database.attention.judge_usage(since=0)[-1]["failed"])
+
+    def test_settings_use_optimistic_revisions_and_are_audited(self) -> None:
+        store = self.database.attention
+        self.assertEqual(1, store.save_settings(replace(AttentionSettings(), daily_limit=3), expected_revision=0, actor="a", now=NOW))
+        with self.assertRaises(AttentionConflict):
+            store.save_settings(AttentionSettings(), expected_revision=0, actor="b", now=NOW)
+        self.assertEqual((3, 1), (store.load_settings()[0].daily_limit, store.load_settings()[1]))
+        self.assertEqual(1, self.database.connection.execute(
+            "SELECT COUNT(*) FROM config_audit WHERE action='attention.settings'").fetchone()[0])
+
+    def test_feedback_replaces_and_requires_an_event(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.run_once()
+        key = self.database.attention.list_decisions(since=0)[0]["event_key"]
+        self.database.attention.save_feedback(key, "joker", "should_push", NOW)
+        self.database.attention.save_feedback(key, "joker", "should_not_push", NOW + 1)
+        self.assertEqual({"should_not_push": 1}, self.database.attention.feedback_summary(since=0))
+        for arguments in (("missing", "joker", "should_push"), (key, "joker", "meh")):
+            with self.assertRaises(ValueError):
+                self.database.attention.save_feedback(*arguments, NOW)
+
+    def test_unrelated_official_notices_never_share_an_event(self) -> None:
+        for index, title in enumerate((
+                "US Supreme Court throws out ruling against Alabama Republicans in voting map fight",
+                "MPs slam UK regulator over botched car finance compensation scheme",
+                "Japan’s 20-Year Bond Sale Demand Weaker Than 12-Month Average",
+                "What to Expect From Today's Knife-Edge BOE Decision")):
+            self.arrive(title, f"P{index}", at=NOW + index)
+        self.run_once(NOW + 10)
+        counts = [row[0] for row in self.database.connection.execute("SELECT COUNT(*) FROM event_reports GROUP BY event_id")]
+        self.assertTrue(counts)
+        self.assertEqual({1}, set(counts))
+
+    def test_official_release_and_its_coverage_are_one_push(self) -> None:
+        self.arrive("ECB raises interest rates a quarter point to 2.75%", "Financial Times")
+        self.count += 1
+        release = Observation(source_id="ecb", publisher="European Central Bank", dedupe_scope="ecb", external_id="release",
+                              published_at=datetime.fromtimestamp(NOW - 60, UTC), title="Monetary policy decisions", summary="",
+                              url="https://example.test/ecb", attributes={"source_kind": "rss", "source_tier": "primary", "importance": 4})
+        self.database.record_source_success("ecb", FeedFetchResult((), None, None), self.rules, NOW - 1, "eos-news")
+        self.database.record_source_success("ecb", FeedFetchResult((release,), None, None), self.rules, NOW, "eos-news")
+        self.assertEqual(1, self.run_once())
+        self.assertEqual(1, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
+
+    def test_same_institution_doing_the_same_thing_is_one_story(self) -> None:
+        self.arrive("Samsung sues rival foundry over patents in Texas", "FT")
+        self.arrive("Houthis attack Kingdom Tower in Riyadh", "FT", at=NOW + 1)
+        self.arrive("Houthis launch retaliatory strikes at distant refineries and desalination plants", "CNA", at=NOW + 2)
+        self.projector.project_pending(now=NOW + 2)
+        keys = {row["title"].split()[0] + row["title"].split()[1]: row["event_key"] for row in self.database.connection.execute(
+            "SELECT r.title,e.event_key FROM event_reports r JOIN events e ON e.id=r.event_id")}
+        related = self.projector.event_similarity(keys["Houthislaunch"], [keys["Houthisattack"], keys["Samsungsues"]])
+        self.assertGreaterEqual(related[keys["Houthisattack"]], 0.24)
+        self.assertLess(related[keys["Samsungsues"]], 0.24)
+
+    def test_months_old_backfill_does_not_join_live_events(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.run_once()
+        self.count += 1
+        old = Observation(source_id="cna", publisher="CNA", dedupe_scope="cna", external_id="old",
+                          published_at=datetime.fromtimestamp(NOW - 80 * 86400, UTC), title="Bank of Japan raises rates to 31-year high",
+                          summary="", url="https://example.test/old", attributes={"source_kind": "rss"})
+        self.database.record_source_success("cna", FeedFetchResult((old,), None, None), self.rules, NOW + 1, "eos-news")
+        self.assertEqual(0, self.run_once(NOW + 2))
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
+
+    def test_a_page_dated_next_month_does_not_stop_grouping(self) -> None:
+        self.arrive("Commemorative Ceremony of the Anniversary", "Cabinet", at=NOW)
+        self.database.connection.execute("UPDATE observations SET published_at=?,handling='digest'", (NOW + 26 * 86400,))
+        self.database.connection.commit()
+        self.projector.project_pending(now=NOW)
+        self.arrive("Belgian Prime Minister Resigns as Budget Woes Topple Government", "FT", at=NOW + 5)
+        self.arrive("Belgium's prime minister resigns after budget failure topples government", "CNA", at=NOW + 10)
+        self.projector.project_pending(now=NOW + 10)
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
+
+    def test_second_writer_is_noticed_by_the_live_projector(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high")
+        self.projector.project_pending(now=NOW)
+        self.arrive("Belgian Prime Minister Resigns as Budget Woes Topple Government", "FT", at=NOW + 5)
+        EventPoolProjector(self.database).project_pending(now=NOW + 5)
+        self.arrive("Belgium's prime minister resigns after budget failure topples government", "CNA", at=NOW + 10)
+        self.projector.project_pending(now=NOW + 10)
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(DISTINCT event_id) FROM event_reports").fetchone()[0])
+
+
+class SchemaTests(unittest.TestCase):
+    def test_upgrade_from_29_is_additive_and_backlog_can_be_assessed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.db"
+            database = Database(path)
+            database.connection.execute(
+                "INSERT INTO observations(source_id,publisher,dedupe_scope,external_id,published_at,fetched_at,title,summary,url,attributes_json) "
+                "VALUES('ft','FT','ft','1',100,100,'Fed raises rates','','','{}')")
+            for table in ("event_attention", "event_judgements", "event_judge_calls", "event_feedback", "news_models",
+                          "attention_settings", "attention_state"):
+                database.connection.execute(f"DROP TABLE {table}")
+            database.connection.execute("DROP INDEX observations_unassessed_idx")
+            database.connection.execute("ALTER TABLE observations DROP COLUMN salience")
+            database.connection.execute("ALTER TABLE observations DROP COLUMN assessment_json")
+            database.connection.execute("PRAGMA user_version=29")
+            database.connection.commit()
+            database.close()
+            upgraded = Database(path)
+            self.assertEqual(SCHEMA_VERSION, upgraded.connection.execute("PRAGMA user_version").fetchone()[0])
+            row = upgraded.connection.execute("SELECT title,salience FROM observations").fetchone()
+            self.assertEqual(("Fed raises rates", None), tuple(row))
+            self.assertEqual(1, upgraded.attention.unassessed_count())
+            self.assertEqual("ok", upgraded.connection.execute("PRAGMA integrity_check").fetchone()[0])
+            upgraded.close()
+
+    def test_retention_removes_empty_events_but_keeps_referenced_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "state.db")
+            for key in ("orphan", "followed"):
+                database.connection.execute(
+                    "INSERT INTO events(event_key,fingerprint,title,score,importance,urgency,relevance,confidence,first_seen_at,last_seen_at,"
+                    "status,created_at,updated_at) VALUES(?,?,'t',1,1,1,1,0.5,1,1,'closed',1,1)", (key, key))
+            database.connection.execute(
+                "INSERT INTO event_preferences SELECT id,'joker',1,1,0,1 FROM events WHERE event_key='followed'")
+            database.connection.commit()
+            database.cleanup(1000)
+            self.assertEqual(["followed"], [row[0] for row in database.connection.execute("SELECT event_key FROM events")])
+            database.close()
+
+
+def cluster(key: str, title: str, score: float, *, publisher: str = "ft", handling: str = "digest", regions: tuple[str, ...] = ("GLOBAL",)) -> DigestCluster:
+    return DigestCluster(
+        cluster_key=key, title=title, summary="", score=score, importance=3, urgency=2, relevance=3, confidence=0.5, published_at=NOW,
+        regions=regions, topics=("general",), source_ids=(publisher,), observation_ids=(1,), links=(), handling=handling)
+
+
+class DigestSelectionTests(unittest.TestCase):
+    def select(self, *clusters: DigestCluster, **kwargs: object) -> list[str]:
+        options: dict[str, object] = dict(region_weights={}, quality_weights={}, judgements={}, included=set(), max_items=50)
+        options.update(kwargs)
+        return [item.cluster_key for item in select_digest_clusters(clusters, **options)]  # type: ignore[arg-type]
+
+    def test_one_entry_per_storyline(self) -> None:
+        chosen = self.select(
+            cluster("a", "Fed raises rates by a quarter point", 4.2), cluster("b", "Fed raises rates and signals more", 4.1),
+            cluster("c", "Fed raises rates by a quarter point in unanimous vote", 4.0), cluster("d", "Serbian factory blast kills eleven", 2.6))
+        self.assertEqual("a", chosen[0])
+        self.assertIn("d", chosen)
+        self.assertLess(chosen.index("d"), len(chosen))
+        self.assertNotIn("c", chosen)
+
+    def test_quiet_day_is_short_and_noise_never_fills_it(self) -> None:
+        titles = ("Harbour reopens", "Museum extends hours", "Orchard harvest begins", "Library digitises maps", "Tram line repaired")
+        self.assertEqual(["a"], self.select(cluster("a", "Parliament ousts minister", 3.0), *(
+            cluster(str(index), title, 0.8) for index, title in enumerate(titles))))
+
+    def test_editorial_and_notified_events_keep_their_place(self) -> None:
+        chosen = self.select(cluster("minor", "Orchard harvest begins", 0.5), cluster("told", "Codex automatic reset", 0.6, handling="immediate"),
+                             cluster("big", "Parliament ousts minister", 4.0), included={"minor"})
+        self.assertEqual(["minor", "big", "told"], chosen)
+
+    def test_limit_judgement_and_region_interest(self) -> None:
+        self.assertEqual(1, len(self.select(cluster("a", "Alpha event", 4.0), cluster("b", "Beta happening", 4.0), max_items=1)))
+        promoted = self.select(cluster("a", "Parliament ousts minister", 3.0), cluster("b", "Volcano erupts near harbour", 2.9),
+                               judgements={"b": EventJudgement(5, True, "", "")})
+        self.assertEqual("b", promoted[0])
+        self.assertEqual("b", self.select(cluster("a", "Parliament ousts minister", 3.0), cluster(
+            "b", "Volcano erupts near harbour", 3.0, regions=("EAST_ASIA",)), region_weights={"EAST_ASIA": 5})[0])
+
+    def test_reviewed_headline_keeps_the_original_title(self) -> None:
+        shown = present_judged_cluster(cluster("a", "Parliament ousts minister", 3.0), EventJudgement(4, False, "议会罢免部长", "政局变化"))
+        self.assertEqual("议会罢免部长", shown.title)
+        self.assertIn("原题：Parliament ousts minister", shown.summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

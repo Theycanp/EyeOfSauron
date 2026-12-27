@@ -8,7 +8,8 @@ import uuid
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
-from .event_clustering import event_aggregate_score, event_evidence_score, explain_event_match
+from .event_clustering import explain_event_match
+from .news_assessment import ReportSignal, event_salience, importance_from_salience
 from .events import EVENT_CLOSED_SECONDS, EVENT_QUIET_SECONDS, EventWorkspaceConflict, event_lifecycle
 from .event_fact_projection import SQLiteEventFacts
 from .event_facts import FACT_PRODUCER
@@ -216,15 +217,19 @@ class SQLiteEventWorkspace:
         event = self.database.get_event(event_key)
         assert event is not None and reports
         rows = self.connection.execute(
-            "SELECT o.* FROM observations o JOIN event_reports er ON er.observation_id=o.id WHERE er.event_id=?", (identifier,),
+            "SELECT o.*,json_extract(o.assessment_json,'$.kind') AS news_kind FROM observations o JOIN event_reports er ON er.observation_id=o.id WHERE er.event_id=?", (identifier,),
         ).fetchall()
         representative = min(reports, key=lambda report: (report.source_tier != "primary", -report.published_at, report.observation_id))
         independent = len({report.publisher.strip().casefold() or report.source_id for report in reports})
+        salience, _ = event_salience([
+            ReportSignal(float(row["salience"]) if row["salience"] is not None else int(row["importance"]) * 20.0 - 14.0,
+                         str(row["publisher"]), int(row["published_at"]),
+                         str(row["news_kind"] or "event"), str(row["source_tier"])) for row in rows
+        ])
         last = max(report.published_at for report in reports)
         self.database._save_event(replace(
             event, title=representative.title, summary=representative.summary or representative.title,
-            score=event_aggregate_score(max(event_evidence_score(row["importance"], row["urgency"], row["relevance"], row["confidence"]) for row in rows), independent),
-            importance=max(int(row["importance"]) for row in rows), urgency=max(int(row["urgency"]) for row in rows),
+            score=round(salience / 20.0, 4), importance=importance_from_salience(salience), urgency=max(int(row["urgency"]) for row in rows),
             relevance=max(int(row["relevance"]) for row in rows), confidence=max(float(row["confidence"]) for row in rows),
             first_seen_at=min(report.published_at for report in reports), last_seen_at=last,
             regions=tuple(sorted({str(row["region"]) for row in rows})), topics=tuple(sorted({str(row["topic"]) for row in rows})),

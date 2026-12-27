@@ -1,6 +1,6 @@
 [project]
 name = "eyeofsauron"
-version = "0.29.7"
+version = "0.30.0"
 description = "EyeOfSauron personal intelligence monitoring, powered by the Argus watcher engine"
 readme = "README.md"
 license = "Apache-2.0"
@@ -32,7 +32,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-argus = ["admin_web/**/*"]
+argus = ["admin_web/**/*", "news_background.json", "news_prior.json"]
 
 [project.scripts]
 argus = "argus.cli:main"
@@ -72,4 +72,4 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 follow_imports = "silent"
-files = ["src/argus/backup.py", "src/argus/persistence.py", "src/argus/events.py", "src/argus/event_review.py", "src/argus/notifications.py", "src/argus/places.py", "scripts/operations/check_status.py", "scripts/operations/daily_backup.py"]
+files = ["src/argus/backup.py", "src/argus/persistence.py", "src/argus/events.py", "src/argus/event_review.py", "src/argus/notifications.py", "src/argus/places.py", "src/argus/news_text.py", "src/argus/news_assessment.py", "src/argus/coverage_model.py", "src/argus/event_similarity.py", "src/argus/attention.py", "src/argus/attention_engine.py", "src/argus/event_judge.py", "src/argus/digest_selection.py", "src/argus/news_evaluation.py", "src/argus/sqlite_attention.py", "scripts/operations/check_status.py", "scripts/operations/daily_backup.py"]

@@ -201,6 +201,10 @@ _CENTRAL_BANKS = (
     ("bank-of-england", "Europe/London", re.compile(
         r"\b(?:bank of england|boe)\b", re.IGNORECASE,
     )),
+    ("bank-of-korea", "Asia/Seoul", re.compile(r"\b(?:bank of korea|bok|(?:s\. ?|south )korea(?:n|'s)? central bank)\b|韩国央行", re.IGNORECASE)),
+    ("bank-of-canada", "America/Toronto", re.compile(r"\bbank of canada\b", re.IGNORECASE)),
+    ("reserve-bank-of-australia", "Australia/Sydney", re.compile(r"\b(?:reserve bank of australia|rba)\b", re.IGNORECASE)),
+    ("swiss-national-bank", "Europe/Zurich", re.compile(r"\b(?:swiss national bank|snb)\b", re.IGNORECASE)),
 )
 
 _RATE_ACTION = re.compile(
@@ -215,7 +219,8 @@ _RATE_ACTION = re.compile(
 _POLICY_RELEASE = re.compile(
     r"\b(?:issues? (?:an? )?fomc statement|releases? (?:an? )?"
     r"(?:monetary policy statement|economic projections)|"
-    r"(?:announces?|publishes?) (?:its )?(?:rate decision|monetary policy decision))\b",
+    r"(?:announces?|publishes?) (?:its )?(?:rate decision|monetary policy decision))\b|"
+    r"\bmonetary policy decisions?$|\bguideline for money market operations\b|\bbank rate (?:maintained|increased|reduced)\b",
     re.IGNORECASE,
 )
 _SPECULATION_ONLY = re.compile(
@@ -278,6 +283,15 @@ def identify_weather_event(title: str, summary: str = "", source_id: str = "") -
     if not system and area == "unspecified":
         return None
     return WeatherEventIdentity(hazard=hazard, severity=severity, area=area, system=system)
+
+
+def identify_report_event(row: Mapping[str, Any]) -> SemanticEventIdentity | None:
+    """Identify a stored report; an official release often omits its own issuer."""
+    title = str(row.get("title", ""))
+    found = identify_semantic_event(title)
+    if found is None and row.get("source_tier") == "primary" and row.get("publisher"):
+        found = identify_semantic_event(f"{row['publisher']}: {title}")
+    return found
 
 
 def identify_semantic_event(

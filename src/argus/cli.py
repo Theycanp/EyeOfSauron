@@ -27,6 +27,7 @@ from .notifier import DEFAULT_NOTIFIER_REGISTRY, NotifyError
 from .open_meteo import OpenMeteoProvider
 from .qweather import QWeatherProvider
 from .prompts import PromptTemplate
+from .event_judge import EVENT_JUDGE_MODEL, JUDGE_PROMPT, ApiEventJudge
 from .rules import RuleSet
 from .service import AlreadyRunningError, ProcessLock, ArgusService
 from .util import now_epoch
@@ -133,6 +134,7 @@ def _build_service(
         analysis_orchestrator = AnalysisOrchestrator(
             config.analysis,
             database,
+            coverage=lambda: database.coverage_model,
             local_analyzer=local_analyzer,
             api_analyzer=api_analyzer,
         )
@@ -175,6 +177,17 @@ def _build_service(
         )
         if config.digest.enabled else None
     )
+    event_judge = None
+    if config.analysis.enabled and config.analysis.api_enabled and config.analysis.api_model:
+        # Building the client costs nothing; the console decides whether it runs.
+        event_judge = ApiEventJudge(OpenAICompatibleAnalyzer(
+            AnalyzerSettings(
+                config.analysis.api_base_url, EVENT_JUDGE_MODEL, timeout_seconds=max(60, config.analysis.timeout_seconds),
+                max_input_chars=config.analysis.max_input_chars, max_response_bytes=config.analysis.max_response_bytes,
+                max_tokens=4096, prompt_id=JUDGE_PROMPT.prompt_id, prompt_version=JUDGE_PROMPT.version,
+            ),
+            api_key_env=config.analysis.api_key_env or None, prompt=JUDGE_PROMPT,
+        ))
     return ArgusService(
         config,
         database,
@@ -187,6 +200,7 @@ def _build_service(
         content_fetcher=PublicDocumentFetcher(),
         weather_provider=OpenMeteoProvider(),
         local_weather_provider=QWeatherProvider.from_environment(),
+        event_judge=event_judge,
     )
 
 

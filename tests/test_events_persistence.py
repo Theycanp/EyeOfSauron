@@ -477,7 +477,7 @@ class EventPersistenceTests(unittest.TestCase):
         self.database.record_source_success(
             "source-a",
             FeedFetchResult((observation(
-                "window-first", "Official policy decision", source_id="source-a",
+                "window-first", "Harbour bridge reopens after repairs", source_id="source-a",
                 timestamp=first_time,
             ),), None, None),
             self.rules, first_time, self.config.ntfy.default_topic,
@@ -489,7 +489,7 @@ class EventPersistenceTests(unittest.TestCase):
         self.database.record_source_success(
             "source-a",
             FeedFetchResult((observation(
-                "window-future", "Official policy decision update", source_id="source-a",
+                "window-future", "Harbour bridge reopens after repairs, traffic resumes", source_id="source-a",
                 timestamp=future,
             ),), None, None),
             self.rules, future, self.config.ntfy.default_topic,

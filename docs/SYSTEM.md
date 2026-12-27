@@ -37,6 +37,11 @@ selection do not create competing event identities. The digest reader can explai
 why reports were grouped without replacing the original observations. See
 `EVENTS.md` for matching, conflict, lifecycle, and migration rules.
 
+News judgement has one path: each report is assessed from its own words, grouped
+into an event, and the event, not the headline, decides ranking, digest selection
+and whether the reader is interrupted. `NEWS_QUALITY.md` is authoritative for the
+scores, grouping, push policy, optional model review and evaluation.
+
 Collectors own network access and source cursors. They return immutable,
 normalized observations; they do not send notifications. Deterministic triage
 assigns importance, urgency, relevance, confidence, region, topic, source tier,
@@ -59,6 +64,12 @@ produce a duplicate, but cannot silently lose the alert.
 - `persistence.py`: business-facing persistence protocols and unit-of-work boundary.
 - `service.py`: schedules collectors, analysis, reminders, digest, content jobs,
   and delivery workers.
+- `news_text.py`, `news_assessment.py`, `coverage_model.py`: multilingual features,
+  explainable per-report salience and the locally trained vocabulary prior.
+- `event_similarity.py`: rarity-weighted report similarity and incremental grouping.
+- `attention.py`, `attention_engine.py`, `event_judge.py`, `sqlite_attention.py`: push
+  policy, its worker, the optional model review and their persistence.
+- `digest_selection.py`: one entry per storyline, ranked by reader value.
 - `event_pool.py`, `events.py`: bounded continuous event projection and storage ports.
 - `digest.py`, `digest_analysis.py`: deterministic daily selection and optional
   model synthesis.
