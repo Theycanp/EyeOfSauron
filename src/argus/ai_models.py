@@ -21,7 +21,7 @@ TASK_DIGEST = "digest"
 TASKS = (TASK_REVIEW, TASK_LINK, TASK_SOCIAL, TASK_DIGEST)
 # Chosen on ten labelled days; see docs/evidence/2026-12-28-ai-and-sources.md.
 DEFAULT_CHAINS: Mapping[str, tuple[str, ...]] = {
-    TASK_REVIEW: ("gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"),
+    TASK_REVIEW: ("gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"),
     TASK_LINK: ("gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-terra"),
     TASK_SOCIAL: ("gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"),
     TASK_DIGEST: ("gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-luna"),
