@@ -152,9 +152,11 @@ class EventLinker:
         left, right = database.canonical_event_key(left), database.canonical_event_key(right)
         if left == right or not self.projector.can_merge(left, right, MAX_REPORTS) or self.repository.separated_by_person([left, right]):
             return False
-        # What was judged different stays apart, also through a third event.
+        # What was judged different stays apart, also through a third event,
+        # unless most answers about these two groups say otherwise.
         members = [self.repository.merged_event_keys(key) for key in (left, right)]
-        if any(not same for same, _ in database.ai.link_verdicts([(one, other) for one in members[0] for other in members[1]]).values()):
+        verdicts = [same for same, _ in database.ai.link_verdicts([(one, other) for one in members[0] for other in members[1]]).values()]
+        if not all(verdicts) and 2 * sum(verdicts) <= len(verdicts):
             return False
         marker = self.repository.event_adjustment_marker()
         try:

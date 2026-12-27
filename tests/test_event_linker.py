@@ -154,8 +154,18 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         keys = dict(self.database.connection.execute("SELECT o.publisher,e.event_key FROM event_reports r JOIN events e ON e.id=r.event_id JOIN observations o ON o.id=r.observation_id").fetchall())
         self.database.ai.save_link_verdicts([(keys["FT"], keys["NYT"], False, 2)], model="m", now=NOW)
         self.assertTrue(self.linker._join(keys["FT"], keys["CNA"], NOW + 20))
+        self.database.ai.save_link_verdicts([(keys["CNA"], keys["NYT"], True, 2)], model="m", now=NOW)
         self.assertFalse(self.linker._join(keys["CNA"], keys["NYT"], NOW + 20))
         self.assertEqual([1, 2], self.groups())
+        # A second answer in favour outweighs the one against.
+        self.arrive("Jensen Huang seals his largest purchase yet", "WSJ", at=NOW + 15)
+        self.projector.project_pending(now=NOW + 15)
+        third = self.database.connection.execute("SELECT e.event_key FROM event_reports r JOIN events e ON e.id=r.event_id JOIN observations o "
+                                                 "ON o.id=r.observation_id WHERE o.publisher='WSJ'").fetchone()[0]
+        self.assertTrue(self.linker._join(keys["FT"], third, NOW + 21))
+        self.database.ai.save_link_verdicts([(third, keys["NYT"], True, 2)], model="m", now=NOW)
+        self.assertTrue(self.linker._join(keys["FT"], keys["NYT"], NOW + 22))
+        self.assertEqual([4], self.groups())
 
     def test_a_report_with_the_headline_of_a_merged_event_does_not_block_the_queue(self) -> None:
         self.two_accounts_of_one_event()
