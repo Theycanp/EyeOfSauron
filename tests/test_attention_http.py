@@ -92,8 +92,12 @@ class AttentionHttpTests(unittest.TestCase):
                 self.assertEqual(1, call("/api/attention", changed, admin, 0)["revision"])
                 self.assertEqual(409, status("/api/attention", changed, admin, 0))
                 self.assertEqual(5, call("/api/attention", credentials=reader)["settings"]["daily_limit"])
-                self.assertTrue(call("/api/news-events/decision/feedback", {"verdict": "should_push"}, reader)["saved"])
-                self.assertEqual(400, status("/api/news-events/decision/feedback", {"verdict": "whatever"}, reader))
+                self.assertEqual(403, status("/api/news-events/decision/feedback", {"verdict": "push"}, reader))
+                for verdict in ("no_push", None, "push"):
+                    self.assertTrue(call("/api/news-events/decision/feedback", {"verdict": verdict}, admin)["saved"])
+                    self.assertEqual(verdict, call("/api/news-events/decision", credentials=reader)["verdict"])
+                for wrong in ({"verdict": "whatever"}, {}, {"verdict": 1}):
+                    self.assertEqual(400, status("/api/news-events/decision/feedback", wrong, admin))
                 self.assertEqual(400, status("/api/attention?hours=0", credentials=reader))
                 self.assertEqual(401, status("/api/ai"))
                 ai = call("/api/ai", credentials=reader)

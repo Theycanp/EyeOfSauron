@@ -14,10 +14,11 @@ from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from argus.admin import AdminError, ManagedConfigStore, _public, make_handler
+from argus.admin import AdminError, ManagedConfigStore, make_handler
 from argus.database import Database, read_active_config
 from argus.digest import DigestCluster, DigestDocument, SourceCoverage
 from argus.event_pool import EventPoolProjector
+from argus.managed_config import public_view
 from argus.manual_events import ManualEventSpec
 from argus.persistence import ControlPlaneRepository, RevisionConflictError, RuntimeRepository
 from argus.service import ArgusService
@@ -141,7 +142,7 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(300, self.store.read()["analysis"]["max_tokens"])
         self.assertEqual(
             {"max_tokens": 300, "api_key_env": "API_KEY"},
-            _public({"max_tokens": 300, "api_key": "secret", "api_key_env": "API_KEY"}),
+            public_view({"max_tokens": 300, "api_key": "secret", "api_key_env": "API_KEY"}),
         )
 
     def test_invalid_stored_config_fails_closed_instead_of_erasing_sources(self) -> None:
@@ -267,6 +268,11 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         with response:
             return response.status, json.loads(response.read())
 
+    def engine(self) -> dict:
+        status, payload = self.request("/api/health")
+        self.assertEqual(200, status)
+        return payload["engine"]
+
     def _save_digest(self, *, title: str = "每日情报摘要") -> DigestDocument:
         return self.database.save_digest(
             DigestDocument(
@@ -306,15 +312,15 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         )
 
     def test_readiness_requires_daemon_and_current_revision(self) -> None:
-        self.assertEqual(503, self.request("/ready")[0])
+        self.assertFalse(self.engine()["ok"])
         self.database.register_engine("test", started_at=int(time.time()), applied_revision=0,
                                       code_version="test", configured_sources=0, active_sources=0)
-        self.assertEqual(200, self.request("/ready")[0])
+        self.assertTrue(self.engine()["ok"])
         _, body = self.request("/api/config")
         self.assertEqual(75, body["status"]["engine"]["heartbeat_timeout_seconds"])
         status, _ = self.request("/api/sources", source(), headers={"If-Match": '"0"'})
         self.assertEqual(200, status)
-        self.assertEqual(503, self.request("/ready")[0])
+        self.assertEqual((False, True), (self.engine()["ok"], self.engine()["config_pending"]))
         status, _ = self.request("/api/sources", source("stale"), headers={"If-Match": '"0"'})
         self.assertEqual(409, status)
 
@@ -326,23 +332,6 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         status, _ = self.request("/api/jobs/" + payload["job"]["id"], headers={"Authorization": "invalid"})
         self.assertEqual(401, status)
         self.assertEqual(400, self.request("/api/outbox?limit=invalid")[0])
-
-    def test_prompt_catalog_is_authenticated_and_versioned(self) -> None:
-        status, payload = self.request("/api/prompts")
-        self.assertEqual(200, status)
-        self.assertEqual(
-            {("digest", 4), ("digest", 3), ("digest", 2), ("digest", 1), ("triage", 1)},
-            {(item["prompt_id"], item["version"]) for item in payload["prompts"]},
-        )
-        status, payload = self.request(
-            "/api/prompts",
-            {"prompt_id": "triage", "version": 2, "system_text": "Return JSON only."},
-            method="POST",
-        )
-        self.assertEqual(200, status)
-        self.assertEqual(2, payload["saved"]["version"])
-        status, _ = self.request("/api/prompts", headers={"Authorization": "invalid"})
-        self.assertEqual(401, status)
 
     def test_analysis_policy_has_dedicated_revisioned_endpoint(self) -> None:
         policy = {
@@ -389,7 +378,7 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         draft = self._save_digest()
         status, payload = self.request("/api/digests")
         self.assertEqual(200, status)
-        self.assertEqual([], payload["digests"])
+        self.assertEqual({"items": [], "total": 0, "next_before": None}, payload)
         self.assertEqual(
             404,
             self.request("/api/digests/daily%3A2026-09-06")[0],
@@ -398,12 +387,10 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         self.database.publish_digest(draft.digest_key, draft.version, 1_788_393_700)
         status, payload = self.request("/api/digests")
         self.assertEqual(200, status)
-        self.assertEqual(1, len(payload["digests"]))
-        row = payload["digests"][0]
-        self.assertEqual("daily:2026-09-06", row["digest_key"])
-        self.assertEqual("/digests/daily%3A2026-09-06", row["web_path"])
-        self.assertEqual(1, row["item_count"])
-        self.assertNotIn("items", row)
+        self.assertEqual([{
+            "digest_key": "daily:2026-09-06", "date": "2026-09-06", "title": "每日情报摘要",
+            "headlines": ["重要政策公告"], "generated_at": 1_788_393_700,
+        }], payload["items"])
 
         status, payload = self.request("/api/digests/daily%3A2026-09-06")
         self.assertEqual(200, status)
@@ -442,10 +429,8 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         self.database.publish_digest(first.digest_key, first.version, 1_788_393_700)
         second = self._save_digest(title="第二版草稿")
 
-        status, payload = self.request("/api/digests?status=all&limit=1")
-        self.assertEqual(200, status)
-        self.assertTrue(payload["pagination"]["truncated"])
-        self.assertEqual("第二版草稿", payload["digests"][0]["title"])
+        _, payload = self.request("/api/digests")
+        self.assertEqual(["第一版"], [item["title"] for item in payload["items"]])
         status, payload = self.request(
             "/api/digests/daily%3A2026-09-06?version=2"
         )
@@ -453,7 +438,7 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         self.assertEqual(second.version, payload["digest"]["version"])
         self.assertEqual("draft", payload["digest"]["status"])
 
-        self.assertEqual(400, self.request("/api/digests?status=unknown")[0])
+        self.assertEqual(400, self.request("/api/digests?before=yesterday")[0])
         self.assertEqual(400, self.request("/api/digests?limit=101")[0])
         self.assertEqual(
             400,
@@ -481,11 +466,10 @@ class ControlPlaneHTTPTests(unittest.TestCase):
                                       code_version="test", configured_sources=1, active_sources=1)
         self.database.sync_source_runtime([("feed", "rss", True, 120)], {"feed"}, config_revision=0, now=now - 400)
         self.database.heartbeat_engine("test", now)
-        status, payload = self.request("/ready")
-        self.assertEqual(503, status)
-        self.assertEqual(["feed"], payload["stale_sources"])
+        self.assertFalse(self.engine()["ok"])
+        self.assertEqual(["feed"], self.engine()["stale_sources"])
         self.database.sync_source_runtime([("feed", "rss", True, 120)], {"feed"}, config_revision=0, now=now)
-        self.assertEqual(200, self.request("/ready")[0])
+        self.assertTrue(self.engine()["ok"])
 
     def test_discard_rejects_active_notification_and_only_removes_terminal_row(self) -> None:
         now = int(time.time())

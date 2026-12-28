@@ -113,12 +113,15 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual("eos-system", topics["weather.outage"])
         self.assertEqual("eos-system", topics["digest.ai_failure"])
 
-    def test_file_config_round_trip_includes_routing_and_analysis(self) -> None:
-        store = ManagedConfigStore(self.root / "file-managed.json", notification_topics=TOPICS)
+    def test_config_round_trip_includes_routing_and_analysis(self) -> None:
+        database = Database(self.root / "round-trip.db")
+        self.addCleanup(database.close)
+        path = self.root / "round-trip.json"
+        store = ManagedConfigStore(path, database=database, notification_topics=TOPICS)
         store.set_notifications(self.policy, "owner", expected_revision=0)
         store.set_analysis({"enabled": False}, "owner", expected_revision=1)
         store.set_digest({"enabled": False}, "owner", expected_revision=2)
-        loaded = ManagedConfigStore(self.root / "file-managed.json", notification_topics=TOPICS)
+        loaded = ManagedConfigStore(path, database=database, notification_topics=TOPICS)
         self.assertEqual(self.policy, loaded.read()["notifications"])
         loaded.rollback(2, "owner", expected_revision=3)
         self.assertEqual({"enabled": False}, loaded.read()["analysis"])
