@@ -55,7 +55,7 @@ def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], 
     lines.append("，".join(now_text) + _compared(day, past.get((today - timedelta(1)).isoformat())) if now_text
                  else _compared(day, past.get((today - timedelta(1)).isoformat())).lstrip("，"))
     life = []
-    if air is not None:
+    if air is not None and not any(hazard.kind == "air" and "AQI" in hazard.detail for hazard in mine):
         life.append(f"空气{air.category}（AQI {air.aqi}{'' if air.scale == 'cn' else '，模型估计'}）")
     provided = next((item for item in provider_days if item.date == day.date), None)
     if provided is not None and provided.uv_index is not None:

@@ -1,12 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AlertDetailResponse, ContentDocument } from '../../shared/types'
+import type { AlertDetailResponse, ContentDocument, Message } from '../../shared/types'
 import { messagePage, newsAlert, sourceAlert, weatherAlert, weatherStatus } from '../../testing/fixtures'
 import { renderPage } from '../../testing/renderPage'
 import { MessagePage } from './MessagePage'
 import { MessagesPage } from './MessagesPage'
-import { saysTheSame } from './messageModel'
+import { gist, saysTheSame } from './messageModel'
 
 const now = Math.floor(Date.now() / 1000)
 beforeEach(() => window.history.replaceState(null, '', '/events'))
@@ -102,6 +102,13 @@ describe('the page behind a notification', () => {
   it('recognises a reason that has been worded anew', () => {
     expect(saysTheSame('为关税谈判争取时间，直接影响两国贸易和供应链安排。', '为关税谈判争取时间，直接影响两国贸易与供应链预期。')).toBe(true)
     expect(saysTheSame('来源：Bloomberg Markets', '为关税谈判争取时间，直接影响两国贸易。')).toBe(false)
+  })
+
+  it('lists what a message says without its sources', () => {
+    const of = (message: string) => gist({ title: '标题', message } as Message)
+    expect(of('导弹曾闯入领空。\n来源：联合早报、BBC')).toBe('导弹曾闯入领空。')
+    expect(of('• 阵风可达 8–9 级\n数据：Open-Meteo (CC BY 4.0) https://open-meteo.com/')).toBe('• 阵风可达 8–9 级')
+    expect(of('标题\n来源：BBC')).toBe('')
   })
 })
 

@@ -21,6 +21,12 @@ export function saysTheSame(one: string, other: string): boolean {
   return small.size > 0 && [...small].filter((pair) => large.has(pair)).length / small.size >= 0.5
 }
 
+/** What a list shows of a message: what it says, not who reported it or where the data is from. */
+export function gist(message: Message): string {
+  const text = message.message.split('\n').filter((line) => line.trim() && !/^(来源|数据|原题|为什么推送)：|^(Open-Meteo|和风天气)/.test(line.trim())).join(' ')
+  return text === message.title ? '' : text
+}
+
 export function messageHref(message: Message): string {
   return localHref(message.href, hrefTo('messages', message.id))
 }

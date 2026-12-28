@@ -315,9 +315,12 @@ def today_weather(status: Mapping[str, Any], now: int) -> dict[str, Any] | None:
         return None
     parts = [part.strip() for part in str(status["subscription"]["label"]).split("·") if part.strip()]
     place = parts[-1] if parts else ""
+    # The card is about today; the days ahead are on the weather page.
+    lines = [line for line in str(preview["message"]).split("\n") if line.strip()]
+    lines = lines[:lines.index("未来三天：")] if "未来三天：" in lines else lines
     return {
         "place": place, "title": str(preview["title"]).removesuffix(f" · {place}"),
-        "lines": [line for line in str(preview["message"]).split("\n") if line.strip()], "as_of": status["last_success_at"],
+        "lines": lines[:4], "as_of": status["last_success_at"],
         "warnings": [{"title": item["title"], "level": item["level"], "ends_at": item["expires_at"]} for item in status["warnings"]],
     }
 
