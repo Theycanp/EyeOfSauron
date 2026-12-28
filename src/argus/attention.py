@@ -186,7 +186,7 @@ def blended_score(score: float, judgement: EventJudgement | None) -> float:
 def decide_attention(
     reports: Sequence[AttentionReport], *, now: int, settings: AttentionSettings,
     recent_pushes: Sequence[RecentPush] = (), previous_push: RecentPush | None = None,
-    judgement: EventJudgement | None = None,
+    judgement: EventJudgement | None = None, printed_at: int | None = None,
 ) -> AttentionDecision:
     """Pure policy: the same evidence always yields the same decision."""
     if not reports:
@@ -261,6 +261,10 @@ def decide_attention(
         if previous_push.times > FOLLOW_UPS_A_DAY:
             return result("suppress", "今天已多次续报")
         return result("push", "有重大变化", priority=5 if score >= settings.urgent_score else 4, useful=unread, follow_up=True)
+    if printed_at is not None and not (judgement is not None and judgement.change >= 2):
+        # A digest has told it already. Without a model only news from after it counts.
+        if judgement is not None or not any(report.published_at > printed_at for report in fresh):
+            return result("suppress", "日报里已经写过，没有重大进展")
     related = max((push for push in recent_pushes
                    if push.similarity >= 0.24 and now - push.pushed_at < settings.story_cooldown_hours * 3600),
                   key=lambda push: push.similarity, default=None)

@@ -79,6 +79,18 @@ class AttentionPolicyTests(unittest.TestCase):
         self.assertEqual("hold", self.decide(report(salience=70), previous_push=replace(told, pushed_at=NOW - 300), judgement=turn).outcome)
         self.assertEqual("suppress", self.decide(report(salience=70), previous_push=replace(told, times=4), judgement=turn).outcome)
 
+    def test_what_a_digest_told_is_pushed_only_when_it_turns(self) -> None:
+        reports = [report(1, 80.0), report(2, 78.0, "FT"), report(3, 76.0, "CNA")]
+        def decide(printed: int | None, **judged: object):  # type: ignore[no-untyped-def]
+            judgement = replace(EventJudgement(4, True, "标题", "原因"), **judged) if judged else None  # type: ignore[arg-type]
+            return decide_attention(reports, now=NOW, settings=AttentionSettings(), judgement=judgement, printed_at=printed).outcome
+        self.assertEqual("push", decide(None, change=0))
+        self.assertEqual("suppress", decide(NOW - 36000, change=1))
+        self.assertEqual("push", decide(NOW - 36000, change=2))
+        # Without a model, only reports from after the digest are news.
+        self.assertEqual("suppress", decide(NOW))
+        self.assertEqual("push", decide(NOW - 36000))
+
     def test_a_toll_many_times_higher_is_told_again(self) -> None:
         """Replayed on 2026-12-28: 20 to 200 and 30 to 1,200 dead used to stay silent."""
         told = RecentPush("e", NOW - 7200, 80, 1.0, salience=76)

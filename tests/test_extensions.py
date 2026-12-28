@@ -210,7 +210,7 @@ class ExtensionTests(unittest.TestCase):
                     self.assertTrue(json.loads(response.read())["removed"])
                 with urllib.request.urlopen(f"http://127.0.0.1:{server_port}/") as response:
                     self.assertIn("text/html", response.headers["Content-Type"])
-                    self.assertIn("EyeOfSauron", response.read().decode("utf-8"))
+                    self.assertIn("<title>EOS</title>", response.read().decode("utf-8"))
             finally:
                 server.shutdown()
                 thread.join(timeout=5)

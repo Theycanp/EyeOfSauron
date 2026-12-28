@@ -48,6 +48,7 @@ class _Pending:
     reports: tuple[AttentionReport, ...]
     recent: tuple[RecentPush, ...]
     previous: RecentPush | None
+    printed_at: int | None = None
 
 
 def judge_candidate(event_key: str, reports: Sequence[AttentionReport], now: int, *, zone: ZoneInfo = ZoneInfo("Asia/Shanghai"),
@@ -111,7 +112,8 @@ class AttentionEngine:
         previous = self.repository.last_push(event_key) or self.repository.direct_alert(event_key, now - EVENT_LIFE_SECONDS)
         others = [push for push in pushes if push.event_key != event_key]
         similar = self.similarity.event_similarity(event_key, [push.event_key for push in others])
-        return _Pending(event_key, reports, with_similarity(others, similar), previous)
+        printed = self.repository.database.briefs.printed([event_key], since=now - TOLD_SECONDS).get(event_key)
+        return _Pending(event_key, reports, with_similarity(others, similar), previous, printed)
 
     def _decide(self, pending: _Pending, now: int, settings: AttentionSettings,
                 judgement: EventJudgement | None, *, unreviewed: bool = False) -> AttentionDecision:
@@ -125,7 +127,7 @@ class AttentionEngine:
             # Another event, but the same story: the reader has been told.
             previous = self.repository.last_push(judgement.same_as)
         return decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
-                                previous_push=previous, judgement=judgement)
+                                previous_push=previous, judgement=judgement, printed_at=pending.printed_at)
 
     async def review(self, events: Mapping[str, Sequence[AttentionReport]], *, purpose: str, now: int) -> Mapping[str, EventJudgement]:
         """One bounded question; any failure leaves the rules in charge."""
@@ -214,7 +216,7 @@ class AttentionEngine:
             if judgement is not None and stored is not None and pending.previous is None and any(
                     push.pushed_at > stored.judged_at and push.similarity >= RELATED for push in pending.recent):
                 judgement = None  # the reader has since been told something close to it
-            if judgement is not None and stored is not None and told_at is not None and stored.judged_at <= told_at:
+            if judgement is not None and stored is not None and stored.judged_at <= max(told_at or -1, pending.printed_at or -1):
                 judgement = replace(judgement, change=0)  # what it calls new is what the reader was told
             decision = self._decide(pending, now, settings, judgement)
             useful = (wanted and judgement is None and self._refused[key] < MAX_REFUSALS
