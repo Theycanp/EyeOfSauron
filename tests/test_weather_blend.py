@@ -64,6 +64,12 @@ class BlendTests(unittest.TestCase):
         seen = {**readings(), **{at(0, hour): (-11.0 if hour == 4 else 0.0) for hour in range(9)}}
         self.assertEqual(-11.0, blend([member("a")], seen, zone=ZONE, now=now).days[0].low)
 
+    def test_hours_already_measured_show_the_reading(self) -> None:
+        now = at(0, 9.8)
+        result = blend([member("a")], {**readings(), at(0, 9): 7.5}, zone=ZONE, now=now, current=8.0)
+        self.assertEqual(7.5, result.hours[9].temperature)
+        self.assertAlmostEqual(8.0, result.hours[10].temperature or 0, delta=0.5)
+
     def test_gusts_are_scaled_to_station_gusts_per_model(self) -> None:
         result = blend([member("gfs_seamless", gust=50), member("other", gust=50)], readings(), zone=ZONE, now=at(0, 0))
         self.assertAlmostEqual(50 * (1.13 + 1.35) / 2, result.days[1].wind_gust or 0, delta=0.1)
