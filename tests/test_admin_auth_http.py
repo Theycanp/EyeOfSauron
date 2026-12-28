@@ -381,7 +381,6 @@ class AdminAuthHttpTests(unittest.TestCase):
                     ("/api/weather/settings", {"evening_time": "21:00"}),
                     ("/api/digest-runs/daily%3A2026-09-06/retry", {"request_id": "a"}),
                     ("/api/news-events/unknown/feedback", {"verdict": "push"}),
-                    ("/api/news-events/repair/apply", {}),
                 ):
                     with self.subTest(path=path):
                         denied_write = urllib.request.Request(

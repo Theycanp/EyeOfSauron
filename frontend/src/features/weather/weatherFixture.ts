@@ -10,7 +10,7 @@ export function weatherStatus(mode: 'dry' | 'rain' | 'snow' = 'dry', now = NOW):
   const base = mode === 'rain' ? 12 : -4
   return {
     subscription: {
-      id: 'home', label: '北京市 · 昌平', latitude: 40.1561163, longitude: 116.2835626, timezone: 'Asia/Shanghai',
+      id: 'home', label: '北京市 · 东城', latitude: 39.9042, longitude: 116.4074, timezone: 'Asia/Shanghai',
       daily_time: '07:00', daily_enabled: true, alerts_enabled: true, revision: 1,
     },
     settings: { evening_enabled: true, evening_time: '20:30', nowcast_enabled: true, quiet_start: '23:00', quiet_end: '07:00', cold_drop: 6, revision: 1 },
@@ -47,8 +47,8 @@ export function weatherStatus(mode: 'dry' | 'rain' | 'snow' = 'dry', now = NOW):
       { provider: 'eos', lead_days: 3, days: 28, low: 1.9, high: 1.5, rain_hit: 3, rain_missed: 1, rain_false: 2 },
     ] },
     notices: [
-      { id: 2, kind: 'evening', level: 1, title: '明天有雨 · 昌平', created_at: now - 86400, outcome: 'true' },
-      { id: 1, kind: 'nowcast', level: 1, title: '约 20 分钟后下雨 · 昌平', created_at: now - 90000, outcome: 'false' },
+      { id: 2, kind: 'evening', level: 1, title: '明天有雨 · 东城', created_at: now - 86400, outcome: 'true' },
+      { id: 1, kind: 'nowcast', level: 1, title: '约 20 分钟后下雨 · 东城', created_at: now - 90000, outcome: 'false' },
     ],
     warnings: [],
   }

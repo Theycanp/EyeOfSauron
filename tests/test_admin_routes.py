@@ -55,7 +55,7 @@ class RouteTableTests(unittest.TestCase):
         router = Router(route.routes)
         for method, path, pattern in (
             ("GET", "/api/weather/providers", "/api/weather/providers"),
-            ("POST", "/api/news-events/repair/preview", "/api/news-events/repair/preview"),
+            ("POST", "/api/news-events/a/feedback", "/api/news-events/{event_key}/feedback"),
             ("POST", "/api/reminders/ack/enable", "/api/reminders/ack/{token}"),
             ("HEAD", "/api/digests/daily%3A2026-09-06", "/api/digests/{digest_key}"),
         ):
@@ -146,11 +146,11 @@ class ErrorTests(ConsoleTestCase):
 
     def test_an_unexpected_failure_names_its_request_for_every_method(self) -> None:
         failure = RuntimeError("token=abcdef broke")
-        with patch.object(self.database, "list_incidents", side_effect=failure), \
+        with patch.object(self.database, "list_reminders", side_effect=failure), \
                 patch.object(self.database, "delete_reminder", side_effect=failure), \
                 patch.object(self.database, "cancel_admin_job", side_effect=failure), \
                 self.assertLogs("argus.admin", "ERROR") as logged:
-            for path, data, method in (("/api/incidents", None, "GET"), ("/api/reminders/a", None, "DELETE"), ("/api/jobs/a/cancel", {}, "POST")):
+            for path, data, method in (("/api/reminders", None, "GET"), ("/api/reminders/a", None, "DELETE"), ("/api/jobs/a/cancel", {}, "POST")):
                 with self.subTest(method=method):
                     status, payload, headers = self.call(path, data, method=method)
                     self.assertEqual((500, headers["X-Request-ID"]), (status, payload["request_id"]))
@@ -160,8 +160,8 @@ class ErrorTests(ConsoleTestCase):
         self.assertNotIn("abcdef", "".join(logged.output))
 
     def test_a_fault_while_reading_is_not_blamed_on_the_reader(self) -> None:
-        with patch.object(self.database, "list_incidents", side_effect=ValueError("corrupt row")), self.assertLogs("argus.admin", "ERROR"):
-            self.assertEqual(500, self.call("/api/incidents")[0])
+        with patch.object(self.database, "list_reminders", side_effect=ValueError("corrupt row")), self.assertLogs("argus.admin", "ERROR"):
+            self.assertEqual(500, self.call("/api/reminders")[0])
 
     def test_a_transaction_left_open_does_not_reach_the_next_request(self) -> None:
         def half_done(*_: Any) -> None:

@@ -212,22 +212,9 @@ class EventRepository(Protocol):
     def list_event_reports(self, event_key: str, *, limit: int = 500) -> list[PersistedEventReport]: ...
 
 
-class EventWorkspaceConflict(ValueError):
-    """The evidence changed after the operator's preview."""
-
-
 class EventWorkspaceRepository(Protocol):
-    """Review commands are separate from collection and immutable digest storage."""
+    """What keeps events tidy, separate from collection and immutable digests."""
 
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int: ...
-
-    def preview_event_repair(self, action: str, event_keys: Sequence[str], *,
-                             observation_ids: Sequence[int] = ()) -> dict[str, Any]: ...
-
-    def apply_event_repair(self, action: str, event_keys: Sequence[str], *,
-                           observation_ids: Sequence[int], expected_revision: str,
-                           actor: str, reason: str, now: int) -> str: ...
-
-    def list_event_audit(self, event_key: str, *, limit: int = 50) -> list[dict[str, Any]]: ...
 
     def canonical_event_key(self, event_key: str) -> str: ...

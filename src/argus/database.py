@@ -2787,23 +2787,9 @@ class Database(ReminderStore, OutboxStore, IngestStore, ContentStore, Operations
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int:
         return SQLiteEventWorkspace(self).maintain_event_lifecycle(now=now, limit=limit)
 
-    def preview_event_repair(self, action: str, event_keys: Sequence[str], *,
-                             observation_ids: Sequence[int] = ()) -> dict[str, Any]:
-        with self.unit_of_work(immediate=False):
-            return SQLiteEventWorkspace(self).preview_event_repair(action, event_keys, observation_ids=observation_ids)
-
-    def apply_event_repair(self, action: str, event_keys: Sequence[str], *,
-                           observation_ids: Sequence[int], expected_revision: str,
-                           actor: str, reason: str, now: int) -> str:
-        return SQLiteEventWorkspace(self).apply_event_repair(action, event_keys, observation_ids=observation_ids,
-                                                            expected_revision=expected_revision, actor=actor, reason=reason, now=now)
-
     def merge_same_events(self, event_keys: Sequence[str], *, actor: str, reason: str, now: int) -> str:
-        """Join events a reviewer called the same; reversible through a split."""
+        """Join events a reviewer called the same."""
         return SQLiteEventWorkspace(self).merge_same_events(event_keys, actor=actor, reason=reason, now=now)
-
-    def list_event_audit(self, event_key: str, *, limit: int = 50) -> list[dict[str, Any]]:
-        return SQLiteEventWorkspace(self).list_event_audit(event_key, limit=limit)
 
     def canonical_event_key(self, event_key: str) -> str:
         row = self.connection.execute(

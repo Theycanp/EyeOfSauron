@@ -177,7 +177,7 @@ def attention_payload(database: ControlPlaneRepository, *, hours: int, now: int)
             learned = None
     return {
         "settings": settings.to_payload(), "revision": revision, "window_hours": hours,
-        "decisions": store.list_decisions(since=now - hours * 3600, limit=80),
+        "decisions": [{**item, "verdict": _spoken_verdict(item["verdict"])} for item in store.list_decisions(since=now - hours * 3600, limit=80)],
         "totals": store.decision_totals(since=now - hours * 3600),
         "feedback": store.feedback_summary(since=now - 90 * 86400),
         "learned": learned, "unassessed": store.unassessed_count(),
@@ -371,6 +371,10 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
 VERDICTS = {"push": "should_push", "no_push": "should_not_push"}
 
 
+def _spoken_verdict(stored: str | None) -> str | None:
+    return next((name for name, value in VERDICTS.items() if value == stored), None)
+
+
 def event_detail(database: Any, queries: ConsoleQueries, event_key: str) -> dict[str, Any] | None:
     """What is known about one event, also under the key of an event merged into it."""
     key = database.canonical_event_key(event_key)
@@ -390,7 +394,7 @@ def event_detail(database: Any, queries: ConsoleQueries, event_key: str) -> dict
         "reports": reports,
         "pushed": queries.event_pushes(event["id"], database.attention.merged_event_keys(key)),
         "section": event_section([row["title"] for row in reports] or [event["title"]]),
-        "verdict": next((name for name, value in VERDICTS.items() if value == stored), None),
+        "verdict": _spoken_verdict(stored),
     }
 
 

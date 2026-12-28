@@ -112,8 +112,8 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         self.assertEqual([2], self.groups())
         event = self.database.list_event_page(since=NOW - 86400, until=NOW + 600).items[0].event
         self.assertEqual(2, event.independent_source_count)
-        audit = self.database.list_event_audit(event.event_key)[0]
-        self.assertEqual(("merge", "ai", 2), (audit["action"], audit["actor"], len(audit["details"]["previous_assignments"])))
+        audit = self.database.connection.execute("SELECT * FROM event_review_audit").fetchone()
+        self.assertEqual(("merge", "ai", 2), (audit["action"], audit["actor"], len(json.loads(audit["details_json"])["reports"])))
         # Unchanged pairs are not asked about again, and the live working set
         # keeps grouping without being rebuilt.
         asked = judge.pairs
@@ -159,21 +159,6 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
             self.arrive("UN chief urges world leaders to tackle fossil fuels at climate summit", "FT", at=day + 5)
             self.link(day + 6)
             self.assertEqual(expected, self.groups())
-
-    def test_a_person_who_split_an_event_has_the_last_word(self) -> None:
-        self.two_accounts_of_one_event()
-        self.enable(_LinkJudge("AMD"))
-        self.link(NOW + 5)
-        key = self.database.list_event_page(since=NOW - 86400, until=NOW + 600).items[0].event.event_key
-        report = self.database.list_event_reports(key, limit=10)[0]
-        preview = self.database.preview_event_repair("split", [key], observation_ids=[report.observation_id])
-        self.database.apply_event_repair("split", [key], observation_ids=[report.observation_id], expected_revision=preview["revision"],
-                                         actor="joker", reason="两件事", now=NOW + 60)
-        self.database.connection.execute("DELETE FROM event_link_checks")
-        self.database.connection.commit()
-        self.database.attention.set_state("link_watermark", "0", NOW)
-        self.assertEqual(0, self.link(NOW + 90))
-        self.assertEqual([1, 1], self.groups())
 
     def test_contradicting_verdicts_do_not_chain(self) -> None:
         self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")

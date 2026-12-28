@@ -160,10 +160,10 @@ class EventLinker:
         return questions, confirmed
 
     def _join(self, left: str, right: str, now: int) -> bool:
-        """Merge two events unless a limit, a person or another verdict objects."""
+        """Merge two events unless a limit or another verdict objects."""
         database = self.repository.database
         left, right = database.canonical_event_key(left), database.canonical_event_key(right)
-        if left == right or not self.projector.can_merge(left, right, MAX_REPORTS) or self.repository.separated_by_person([left, right]):
+        if left == right or not self.projector.can_merge(left, right, MAX_REPORTS):
             return False
         # What was judged different stays apart, also through a third event,
         # unless most answers about these two groups say otherwise.

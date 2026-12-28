@@ -197,7 +197,7 @@ class SQLiteAttention:
             "SELECT title FROM observations WHERE published_at>=? AND handling!='archive' ORDER BY id DESC LIMIT ?", (since, limit))]
 
     def event_adjustment_marker(self) -> int:
-        """Changes whenever a person or a repair moved reports between events."""
+        """Changes whenever reports moved between events."""
         return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_review_audit").fetchone()[0])
 
     def merged_event_keys(self, event_key: str, *, limit: int = 40) -> list[str]:
@@ -205,13 +205,6 @@ class SQLiteAttention:
         return [event_key, *(str(row[0]) for row in self.connection.execute(
             "SELECT old.event_key FROM event_aliases a JOIN events old ON old.id=a.event_id JOIN events target ON target.id=a.target_id "
             "WHERE target.event_key=? ORDER BY a.event_id DESC LIMIT ?", (event_key, limit)))]
-
-    def separated_by_person(self, event_keys: Sequence[str]) -> bool:
-        """A person took one of these apart; software must not undo that."""
-        return self.connection.execute(
-            "SELECT 1 FROM event_review_audit a JOIN event_review_audit_events x ON x.audit_id=a.id JOIN events e ON e.id=x.event_id "
-            "WHERE a.action='split' AND e.event_key IN (SELECT value FROM json_each(?)) LIMIT 1",
-            (json.dumps(list(event_keys)),)).fetchone() is not None
 
     def event_report_high_water(self) -> int:
         return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_reports").fetchone()[0])
@@ -426,7 +419,8 @@ class SQLiteAttention:
 
     def list_decisions(self, *, since: int, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.connection.execute(
-            "SELECT e.event_key,a.*,j.importance AS ai_importance,j.interrupt AS ai_interrupt,j.headline_zh,j.reason_zh "
+            "SELECT e.event_key,a.*,j.importance AS ai_importance,j.interrupt AS ai_interrupt,j.headline_zh,j.reason_zh,"
+            "(SELECT f.verdict FROM event_feedback f WHERE f.event_id=a.event_id ORDER BY f.created_at DESC LIMIT 1) AS verdict "
             "FROM event_attention a JOIN events e ON e.id=a.event_id LEFT JOIN event_judgements j ON j.event_id=a.event_id "
             "WHERE a.decided_at>=? ORDER BY (a.last_push_at IS NOT NULL) DESC,a.score DESC,a.event_id DESC LIMIT ?", (since, limit))
         result = []

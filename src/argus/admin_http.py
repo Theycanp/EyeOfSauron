@@ -27,7 +27,6 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
 from . import __version__
 from .auth import ROLE_PERMISSIONS, AdminAuth, AuthContext, AuthError, LoginBlockedError, LoginBusyError, client_network
-from .events import EventWorkspaceConflict
 from .managed_config import AdminError
 from .persistence import RevisionConflictError
 from .sqlite_ai import AiSettingsConflict
@@ -327,8 +326,6 @@ def failure_reply(exc: Exception, *, writing: bool, request_id: str) -> Reply:
         return Reply({"error": str(exc), "code": "busy"}, 503, (("Retry-After", "5"),))
     if isinstance(exc, LoginBlockedError):
         return Reply({"error": str(exc), "code": "login_blocked"}, 429, (("Retry-After", str(exc.retry_after)),))
-    if isinstance(exc, EventWorkspaceConflict):
-        return Reply({"error": _spoken(exc, "这个事件刚刚有变化，请刷新后再试。"), "code": "event_revision_conflict"}, 409)
     if isinstance(exc, (RevisionConflictError, AttentionConflict, AiSettingsConflict)):
         return Reply({"error": "设置已经在别处改过，请刷新后再试。", "code": "revision_conflict"}, 409)
     if isinstance(exc, TimeoutError):

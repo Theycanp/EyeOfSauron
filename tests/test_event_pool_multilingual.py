@@ -82,12 +82,6 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
             self.database.list_event_occurrences(key)[0].key
         ).event_key)
         self.assertEqual(1, len(self.database.list_events()))
-        second = next(report for report in self.database.list_event_reports(key)
-                      if report.source_id == "official-two")
-        with self.assertRaisesRegex(ValueError, "verified occurrence"):
-            self.database.preview_event_repair(
-                "split", [key], observation_ids=[second.observation_id]
-            )
 
     def test_a_corrected_report_stays_with_its_event(self) -> None:
         """A publisher that rewrites "5 dead" into "120 dead" reports the same event, whatever words it uses."""
@@ -120,38 +114,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         self.assertEqual(2, len(self.database.list_events()))
         self.assertEqual({1}, {len(self.database.list_event_reports(e.event_key)) for e in self.database.list_events()})
         with self.assertRaisesRegex(ValueError, "distinct verified occurrences"):
-            self.database.preview_event_repair(
-                "merge", [event.event_key for event in self.database.list_events()]
-            )
-
-    def test_split_moves_verified_occurrence_binding_with_its_report(self) -> None:
-        now = 1_800_000_000
-        self.add("unverified", "intro", "Major earthquake reported in Tohoku",
-                 publisher="News", tier="secondary", topic="disaster", region="JP", timestamp=now)
-        self.assertEqual(1, self.projector.project_pending(now=now + 1))
-        original = self.database.list_events()[0].event_key
-        self.add("official", "quake", "Major earthquake reported in Tohoku",
-                 publisher="Agency", tier="primary", topic="disaster", region="JP", timestamp=now + 30,
-                 attributes={"event_identity": {
-                     "kind": "earthquake", "entity_ids": ["fault:one"],
-                     "location_id": "jp:tohoku", "occurred_at": now,
-                     "time_precision": "second",
-                 }})
-        self.assertEqual(1, self.projector.project_pending(now=now + 31))
-        official = next(report for report in self.database.list_event_reports(original)
-                        if report.source_id == "official")
-        occurrence = self.database.list_event_occurrences(original)[0]
-        preview = self.database.preview_event_repair(
-            "split", [original], observation_ids=[official.observation_id]
-        )
-        target = self.database.apply_event_repair(
-            "split", [original], observation_ids=[official.observation_id],
-            expected_revision=preview["revision"], actor="operator",
-            reason="Distinct occurrence verified", now=now + 40,
-        )
-        self.assertEqual((), self.database.list_event_occurrences(original))
-        self.assertEqual(target, self.database.find_event_by_occurrence(occurrence.key).event_key)
-        self.assertEqual(occurrence.key, self.database.list_event_occurrences(target)[0].key)
+            self.database.merge_same_events([event.event_key for event in self.database.list_events()], actor="ai", reason="same", now=first_time + 80)
 
     def test_projection_reuses_event_for_cross_language_and_keeps_tiers(self) -> None:
         now = 1_800_000_000

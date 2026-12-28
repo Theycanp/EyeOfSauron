@@ -89,12 +89,6 @@ def alert(console: Console, request: Request) -> Reply:
     return Reply({**detail, "event_key": key, "event": event})
 
 
-@route("GET", "/api/incidents", "read")
-def incidents(console: Console, request: Request) -> Reply:
-    rows = console.database.list_incidents()
-    return Reply({"incidents": rows, "pagination": {"total": len(rows)}})
-
-
 @route("GET", "/api/outbox", "read")
 def outbox(console: Console, request: Request) -> Reply:
     state = request.text("status") or None

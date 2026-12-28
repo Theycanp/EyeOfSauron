@@ -318,31 +318,6 @@ def event_feedback(console: Console, request: Request) -> Reply:
     return Reply({"saved": True})
 
 
-def _repair_selection(data: Mapping[str, Any]) -> tuple[str, list[str], list[int]]:
-    action, keys, observations = data.get("action"), data.get("event_keys"), data.get("observation_ids", [])
-    if (not isinstance(action, str) or not isinstance(keys, list) or not all(isinstance(key, str) for key in keys)
-            or not isinstance(observations, list) or not all(type(item) is int for item in observations)):
-        raise AdminError("没有选好要合并或拆分的事件。")
-    return action, keys, observations
-
-
-@route("POST", "/api/news-events/repair/preview", "events:write")
-def preview_repair(console: Console, request: Request) -> Reply:
-    action, keys, observations = _repair_selection(request.body())
-    return Reply(console.database.preview_event_repair(action, keys, observation_ids=observations))
-
-
-@route("POST", "/api/news-events/repair/apply", "events:write")
-def apply_repair(console: Console, request: Request) -> Reply:
-    data = request.body()
-    action, keys, observations = _repair_selection(data)
-    expected, reason = _strings(data, "expected_revision", "reason")
-    key = console.database.apply_event_repair(
-        action, keys, observation_ids=observations, expected_revision=expected, actor=request.actor,
-        reason=reason, now=request.now)
-    return Reply({"event_key": key, "changed": True})
-
-
 # --- weather ------------------------------------------------------------------------------------------
 
 @route("POST", "/api/weather", "settings:write")

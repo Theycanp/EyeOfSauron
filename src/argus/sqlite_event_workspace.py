@@ -1,16 +1,14 @@
-"""SQLite adapter for event review, preferences and evidence-preserving repairs."""
+"""SQLite adapter for joining events without losing evidence, and for their ageing."""
 
 from __future__ import annotations
 
-import hashlib
 import json
-import uuid
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
 from .news_assessment import ReportSignal, event_salience, importance_from_salience
 from .event_identity import SAME_QUAKE_SECONDS
-from .events import EVENT_CLOSED_SECONDS, EVENT_QUIET_SECONDS, EventWorkspaceConflict, event_lifecycle
+from .events import EVENT_CLOSED_SECONDS, EVENT_QUIET_SECONDS, PersistedEventReport, event_lifecycle
 
 if TYPE_CHECKING:
     from .database import Database
@@ -83,49 +81,25 @@ class SQLiteEventWorkspace:
             )
             return len(rows)
 
-    def preview_event_repair(self, action: str, event_keys: Sequence[str], *,
-                             observation_ids: Sequence[int] = ()) -> dict[str, Any]:
-        keys = sorted(set(event_keys))
-        selected = sorted(set(observation_ids))
-        if (action not in {"merge", "split"} or not 1 <= len(keys) <= 20
-                or (action == "merge" and (len(keys) < 2 or selected))
-                or (action == "split" and (len(keys) != 1 or not selected))
-                or any(type(value) is not int or value < 1 for value in selected)):
-            raise ValueError("invalid event repair selection")
-        identifiers = [self._id(key) for key in keys]
-        if self.connection.execute("SELECT 1 FROM event_aliases WHERE event_id IN (SELECT value FROM json_each(?))", (json.dumps(identifiers),)).fetchone():
-            raise ValueError("select canonical events instead of previously merged aliases")
+    def _evidence(self, keys: Sequence[str], identifiers: Sequence[int]) -> list[PersistedEventReport]:
+        """Every report of the events to join, or a reason why they cannot be one."""
+        if not 2 <= len(keys) <= 20:
+            raise ValueError("2 to 20 events can be joined at once")
+        listed = json.dumps(list(identifiers))
+        if self.connection.execute("SELECT 1 FROM event_aliases WHERE event_id IN (SELECT value FROM json_each(?))", (listed,)).fetchone():
+            raise ValueError("an event was joined to another one already")
         reports = [report for key in keys for report in self.database.list_event_reports(key, limit=201)]
-        if not reports or len(reports) > 200 or {report.event_key for report in reports} != set(keys):
-            raise ValueError("repair requires 1 to 200 reports in nonempty events")
-        if action == "split" and not set(selected) < {report.observation_id for report in reports}:
-            raise ValueError("split must select some, but not all, existing observations")
+        if len(reports) > 200 or {report.event_key for report in reports} != set(keys):
+            raise ValueError("joining needs 1 to 200 reports in every event")
         occurrences = self.connection.execute(
-            "SELECT er.observation_id,er.published_at,ro.occurrence_key,(SELECT json_extract(o.identity_json,'$.kind') FROM event_occurrences o "
+            "SELECT er.published_at,ro.occurrence_key,(SELECT json_extract(o.identity_json,'$.kind') FROM event_occurrences o "
             "WHERE o.occurrence_key=ro.occurrence_key) AS kind FROM event_report_occurrences ro "
-            "JOIN event_reports er ON er.id=ro.report_id WHERE er.event_id IN "
-            "(SELECT value FROM json_each(?)) ORDER BY er.observation_id",
-            (json.dumps(identifiers),),
-        ).fetchall()
+            "JOIN event_reports er ON er.id=ro.report_id WHERE er.event_id IN (SELECT value FROM json_each(?))", (listed,)).fetchall()
         moments = [int(row["published_at"]) for row in occurrences]
-        if (action == "merge" and len({str(row["occurrence_key"]) for row in occurrences}) > 1
-                and (any(row["kind"] != "earthquake" for row in occurrences) or max(moments) - min(moments) > SAME_QUAKE_SECONDS)):
-            raise ValueError("distinct verified occurrences cannot be merged")
-        if action == "split":
-            moving_keys = {str(row["occurrence_key"]) for row in occurrences
-                           if int(row["observation_id"]) in selected}
-            retained_keys = {str(row["occurrence_key"]) for row in occurrences
-                             if int(row["observation_id"]) not in selected}
-            if moving_keys & retained_keys:
-                raise ValueError("one verified occurrence cannot be split across events")
-        serialized = [asdict(report) for report in sorted(reports, key=lambda item: item.observation_id)]
-        evidence = {"action": action, "event_keys": keys, "observation_ids": selected,
-                    "reports": serialized,
-                    "occurrences": [(int(row["observation_id"]), str(row["occurrence_key"]))
-                                    for row in occurrences]}
-        revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        return {**evidence, "revision": revision,
-                "warning": "只改变报道归到哪个事件，不会重发通知。"}
+        if len({row["occurrence_key"] for row in occurrences}) > 1 and (
+                any(row["kind"] != "earthquake" for row in occurrences) or max(moments) - min(moments) > SAME_QUAKE_SECONDS):
+            raise ValueError("distinct verified occurrences cannot be joined")
+        return reports
 
     def _freeze_digest_reports(self, identifiers: Sequence[int]) -> None:
         rows = self.connection.execute(
@@ -173,95 +147,43 @@ class SQLiteEventWorkspace:
             regions=tuple(sorted({str(row["region"]) for row in rows})), topics=tuple(sorted({str(row["topic"]) for row in rows})),
             independent_source_count=independent, status=event_lifecycle(last, now), updated_at=now,
         ))
-        # Normal projector upserts expand time ranges; a split must shrink its
-        # remaining aggregate to exactly the evidence it still owns.
         self.connection.execute("UPDATE events SET first_seen_at=?,last_seen_at=? WHERE id=?",
                                 (min(report.published_at for report in reports), last, identifier))
         self.connection.execute(
             "UPDATE event_reports SET is_representative=(id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY source_id ORDER BY published_at DESC,id DESC) n FROM event_reports WHERE event_id=?) WHERE n=1)) WHERE event_id=?", (identifier, identifier),
         )
 
-    @staticmethod
-    def _merge_target(preview: dict[str, Any]) -> str:
-        """Prefer an official container, then the earliest evidence."""
-        first = min(preview["reports"], key=lambda report: (
-            report["source_tier"] != "primary", report["published_at"], report["observation_id"]))
-        return str(first["event_key"])
-
-    def _merge(self, preview: dict[str, Any], identifiers: Sequence[int], actor: str, reason: str, now: int) -> str:
-        """Move every report to one event; the caller owns the transaction."""
-        target = self._merge_target(preview)
-        target_id = self._id(target)
-        for identifier in identifiers:
-            if identifier == target_id:
-                continue
-            self.connection.execute("UPDATE event_reports SET event_id=? WHERE event_id=?", (target_id, identifier))
-            self.connection.execute("UPDATE events SET status='closed',updated_at=? WHERE id=?", (now, identifier))
-            self.connection.execute("UPDATE event_aliases SET target_id=? WHERE target_id=?", (target_id, identifier))
-            self.connection.execute("INSERT INTO event_aliases(event_id,target_id) VALUES(?,?)", (identifier, target_id))
-        self.connection.execute(
-            "UPDATE event_occurrences SET event_id=? WHERE event_id IN "
-            "(SELECT value FROM json_each(?))", (target_id, json.dumps(identifiers)),
-        )
-        self.database.attention.transfer_decisions(preview["event_keys"], target)
-        return target
-
     def merge_same_events(self, event_keys: Sequence[str], *, actor: str, reason: str, now: int) -> str:
-        """Join events without a person confirming each one.
+        """Join events and return the one that stays.
 
-        The same guards, aliases and frozen digests as a manual merge apply. The
-        audit keeps the previous assignment of every report, which is all a
-        later split needs, instead of a copy of the articles.
+        Published digests keep the reports they showed, links to the joined
+        events keep working, and the audit names the former event of every report.
         """
         self._metadata(actor, reason, now)
         with self.database.unit_of_work():
-            preview = self.preview_event_repair("merge", event_keys)
-            keys = preview["event_keys"]
+            keys = sorted(set(event_keys))
             identifiers = [self._id(key) for key in keys]
+            reports = self._evidence(keys, identifiers)
             self._freeze_digest_reports(identifiers)
-            target = self._merge_target(preview)
-            self._merge(preview, identifiers, actor, reason, now)
+            # An official account names the event best, then the earliest one.
+            target = min(reports, key=lambda item: (item.source_tier != "primary", item.published_at, item.observation_id)).event_key
+            target_id = self._id(target)
+            for identifier in identifiers:
+                if identifier == target_id:
+                    continue
+                self.connection.execute("UPDATE event_reports SET event_id=? WHERE event_id=?", (target_id, identifier))
+                self.connection.execute("UPDATE events SET status='closed',updated_at=? WHERE id=?", (now, identifier))
+                self.connection.execute("UPDATE event_aliases SET target_id=? WHERE target_id=?", (target_id, identifier))
+                self.connection.execute("INSERT INTO event_aliases(event_id,target_id) VALUES(?,?)", (identifier, target_id))
+            self.connection.execute(
+                "UPDATE event_occurrences SET event_id=? WHERE event_id IN (SELECT value FROM json_each(?))", (target_id, json.dumps(identifiers)))
+            self.database.attention.transfer_decisions(keys, target)
             self._rebuild(target, now)
             self._audit("merge", actor, reason, now, {
-                "action": "merge", "event_keys": keys, "target_event_key": target,
-                "reports": [{"observation_id": item["observation_id"], "event_key": item["event_key"]} for item in preview["reports"]],
+                "event_keys": keys, "target_event_key": target,
+                "reports": [{"observation_id": item.observation_id, "event_key": item.event_key} for item in sorted(reports, key=lambda item: item.observation_id)],
             }, identifiers)
             return target
-
-    def apply_event_repair(self, action: str, event_keys: Sequence[str], *,
-                           observation_ids: Sequence[int], expected_revision: str,
-                           actor: str, reason: str, now: int) -> str:
-        self._metadata(actor, reason, now)
-        with self.database.unit_of_work():
-            preview = self.preview_event_repair(action, event_keys, observation_ids=observation_ids)
-            if not expected_revision or preview["revision"] != expected_revision:
-                raise EventWorkspaceConflict("事件证据已变化，请重新预览后确认")
-            keys = preview["event_keys"]
-            identifiers = [self._id(key) for key in keys]
-            self._freeze_digest_reports(identifiers)
-            if action == "merge":
-                target = self._merge(preview, identifiers, actor, reason, now)
-            else:
-                original = self.database.get_event(keys[0])
-                assert original is not None
-                target = uuid.uuid4().hex[:24]
-                self.database._save_event(replace(original, event_key=target, created_at=now, updated_at=now))
-                target_id = self._id(target)
-                identifiers.append(target_id)
-                self.connection.execute(
-                    "UPDATE event_reports SET event_id=? WHERE event_id=? AND observation_id IN (SELECT value FROM json_each(?))",
-                    (target_id, identifiers[0], json.dumps(preview["observation_ids"])),
-                )
-                self.connection.execute(
-                    "UPDATE event_occurrences SET event_id=? WHERE occurrence_key IN "
-                    "(SELECT ro.occurrence_key FROM event_report_occurrences ro "
-                    "JOIN event_reports er ON er.id=ro.report_id WHERE er.event_id=? "
-                    "GROUP BY ro.occurrence_key)", (target_id, target_id),
-                )
-                self._rebuild(keys[0], now)
-            self._rebuild(target, now)
-            self._audit(action, actor, reason, now, {**preview, "target_event_key": target}, identifiers)
-            return str(target)
 
     def cleanup_automatic_merges(self, cutoff: int) -> None:
         """Forget machine merges with the evidence they joined; people's stay."""
@@ -270,20 +192,3 @@ class SQLiteEventWorkspace:
             "DELETE FROM event_aliases WHERE event_id IN (SELECT e.id FROM events e WHERE e.last_seen_at<? AND e.status='closed' "
             "AND NOT EXISTS (SELECT 1 FROM event_review_audit_events x WHERE x.event_id=e.id) "
             "AND NOT EXISTS (SELECT 1 FROM digest_items d WHERE d.event_id=e.id))", (cutoff,))
-
-    def list_event_audit(self, event_key: str, *, limit: int = 50) -> list[dict[str, Any]]:
-        if not 1 <= limit <= 100:
-            raise ValueError("event audit limit is invalid")
-        identifier = self._id(event_key)
-        return [{"id": row["id"], "action": row["action"], "actor": row["actor"], "reason": row["reason"],
-                 "created_at": row["created_at"], "details": self._audit_summary(json.loads(row["details_json"]))} for row in self.connection.execute(
-                     "SELECT a.* FROM event_review_audit a JOIN event_review_audit_events ae ON ae.audit_id=a.id WHERE ae.event_id=? ORDER BY a.id DESC LIMIT ?", (identifier, limit),
-                 )]
-
-    @staticmethod
-    def _audit_summary(details: dict[str, Any]) -> dict[str, Any]:
-        # Full pre-operation evidence stays in durable audit storage; browsing
-        # the history need not retransmit hundreds of article bodies per action.
-        return {**{key: value for key, value in details.items() if key != "reports"},
-                "previous_assignments": [{"observation_id": item["observation_id"], "event_key": item["event_key"]}
-                                         for item in details.get("reports", [])]}

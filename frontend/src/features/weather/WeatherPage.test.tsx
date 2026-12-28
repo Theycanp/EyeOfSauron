@@ -257,13 +257,13 @@ describe('WeatherPage', () => {
   it('fills a coordinate name without changing the selected coordinates', async () => {
     const api = {
       weather: vi.fn().mockResolvedValue(status),
-      weatherPlaceResolution: vi.fn().mockResolvedValue({ label: '北京市 · 昌平', timezone: 'Asia/Shanghai' }),
+      weatherPlaceResolution: vi.fn().mockResolvedValue({ label: '北京市 · 东城', timezone: 'Asia/Shanghai' }),
     }
     const user = userEvent.setup()
     renderPage(<WeatherPage />, api)
     await openSettings()
     await user.click(screen.getByRole('button', { name: '识别地名' }))
-    await waitFor(() => expect(screen.getByLabelText('地点名称')).toHaveValue('北京市 · 昌平'))
+    await waitFor(() => expect(screen.getByLabelText('地点名称')).toHaveValue('北京市 · 东城'))
     expect(screen.getByLabelText('纬度')).toHaveValue(status.subscription.latitude)
     expect(screen.getByLabelText('经度')).toHaveValue(status.subscription.longitude)
   })
@@ -281,12 +281,12 @@ describe('WeatherPage', () => {
     await user.click(screen.getByRole('button', { name: '识别地名' }))
     await waitFor(() => expect(resolvePlace).toHaveBeenCalledTimes(1))
     await user.clear(screen.getByLabelText('地点名称'))
-    await user.type(screen.getByLabelText('地点名称'), '沙河校区')
+    await user.type(screen.getByLabelText('地点名称'), '某校区')
     await user.clear(screen.getByLabelText('时区'))
     await user.type(screen.getByLabelText('时区'), 'UTC')
-    resolve({ label: '北京市 · 昌平', timezone: 'Asia/Shanghai' })
+    resolve({ label: '北京市 · 东城', timezone: 'Asia/Shanghai' })
     await screen.findByText(/已识别附近行政区域/)
-    expect(screen.getByLabelText('地点名称')).toHaveValue('沙河校区')
+    expect(screen.getByLabelText('地点名称')).toHaveValue('某校区')
     expect(screen.getByLabelText('时区')).toHaveValue('UTC')
   })
 
@@ -306,7 +306,7 @@ describe('WeatherPage', () => {
 
   it('keeps legacy coordinate labels out of the title', async () => {
     const api = { weather: vi.fn().mockResolvedValue({ ...status, subscription: {
-      ...status.subscription, label: '地图坐标 纬度 40.1563，经度 116.2836',
+      ...status.subscription, label: '地图坐标 纬度 39.9042，经度 116.4074',
     } }) }
     renderPage(<WeatherPage />, api)
     expect(await screen.findByRole('heading', { name: '已选地点' })).toBeVisible()
