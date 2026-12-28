@@ -94,6 +94,11 @@ def judgement_is_current(stored: StoredJudgement | None, reports: Sequence[Atten
             and max(item.salience for item in reports) < stored.strongest + 12.0)
 
 
+def _close_push(pending: _Pending, since: int) -> bool:
+    """Whether something pushed since then shares enough wording to be the same matter."""
+    return any(push.pushed_at >= since and push.similarity >= RELATED for push in pending.recent)
+
+
 class AttentionEngine:
     def __init__(self, repository: SQLiteAttention, similarity: EventSimilarityIndex, *, topic: str,
                  judge: EventJudge | None = None) -> None:
@@ -127,8 +132,12 @@ class AttentionEngine:
         previous = self.repository.story_push([pending.event_key, *([same] if same is not None else [])], now - TOLD_SECONDS) or pending.previous
         if previous is None and same is not None:
             previous = self.repository.last_push(same) or self.repository.direct_alert(same, now - TOLD_SECONDS)
-        return decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
-                                previous_push=previous, judgement=judgement, printed_at=pending.printed_at)
+        decision = decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
+                                    previous_push=previous, judgement=judgement, printed_at=pending.printed_at)
+        if unreviewed and decision.outcome == "push" and previous is None and _close_push(pending, now - TOLD_SECONDS):
+            # Perhaps what was just told, in other words or another language. It waits for one who can read both.
+            return replace(decision, outcome="hold", priority=None, reasons=(*decision.reasons, "可能和已推送的是同一件事"))
+        return decision
 
     async def review(self, events: Mapping[str, Sequence[AttentionReport]], *, purpose: str, now: int) -> Mapping[str, EventJudgement]:
         """One bounded question; any failure leaves the rules in charge."""
@@ -240,6 +249,7 @@ class AttentionEngine:
         for offset in range(0, len(waiting), PUSH_BATCH):
             batch = waiting[offset:offset + PUSH_BATCH]
             judgements = await self.review({item.event_key: item.reports for item, _ in batch}, purpose="push", now=now)
+            twins: list[_Pending] = []
             for item, _ in batch:
                 judgement = judgements.get(item.event_key)
                 # Earlier members of this batch may just have been pushed, and an
@@ -250,7 +260,18 @@ class AttentionEngine:
                 if judgement is None:
                     pushed += self._record(refreshed, self._decide(refreshed, now, settings, None, unreviewed=True), None, now, unreviewed=True)
                     continue
+                if judgement.same_as is None and _close_push(refreshed, now):
+                    # Told a moment ago, after the question was put: the model could not know.
+                    twins.append(refreshed)
+                    continue
                 pushed += self._record(refreshed, self._decide(refreshed, now, settings, judgement), judgement, now)
+            if twins:
+                judgements = await self.review({item.event_key: item.reports for item in twins}, purpose="push", now=now)
+            for item in twins:
+                judgement = judgements.get(item.event_key)
+                if (refreshed := self._pending(item.event_key, now, settings)) is not None:
+                    pushed += self._record(refreshed, self._decide(refreshed, now, settings, judgement, unreviewed=judgement is None), judgement, now,
+                                           unreviewed=judgement is None)
         if changed or self.repository.get_state("report_watermark") is None:
             self.repository.set_state("report_watermark", str(reached), now)
         return pushed

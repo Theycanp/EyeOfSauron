@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -403,6 +404,41 @@ class AttentionEngineTests(EngineFixture):
             self.assertEqual(pushed, self.run_once(at + 60), title)
         self.assertEqual(1, self.engine.judge.calls, "the last was held back by the count, not by its words")
         self.assertEqual(["美国袭击古巴", "续报：第 2 条", "续报：第 3 条"], [row["title"] for row in self.alerts()])
+
+    def test_two_events_of_one_matter_in_one_round_are_told_once(self) -> None:
+        """The rise of the ECB went out twice in one minute of a replayed day."""
+        self.enable_review()
+
+        class Reader(_Judge):
+            async def judge(self, candidates, *, purpose, told=()):  # type: ignore[no-untyped-def]
+                self.calls += 1
+                return {item.event_key: EventJudgement(
+                    5, True, "土耳其向希腊开战", "北约内部开战", same_as=told[0].event_key if told else None) for item in candidates}, "test-model"
+
+        self.engine.judge = Reader(None)
+        self.arrive("Turkey declares war on Greece", "FT")
+        self.arrive("Missile attack on Athens kills 400 as offensive begins", "CNA", at=NOW + 1)
+        self.projector.project_pending(now=NOW + 1)
+        self.assertEqual(2, self.database.connection.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+        with unittest.mock.patch("argus.attention_engine.with_similarity", side_effect=lambda pushes, _: tuple(replace(push, similarity=0.3) for push in pushes)):
+            self.assertEqual(1, asyncio.run(self.engine.process_once(NOW + 1)))
+        self.assertEqual(2, self.engine.judge.calls, "the second is asked about once more, knowing the first")
+
+    def test_while_no_model_answers_a_close_second_waits_for_one(self) -> None:
+        self.enable_review()
+        self.engine.judge = _Judge(None, resting=True)
+        self.arrive("Turkey declares war on Greece", "FT")
+        for publisher in ("Bloomberg", "CNA", "BBC"):
+            self.arrive("Turkey declares war on Greece, troops cross border", publisher, at=NOW + 1)
+        self.assertEqual(1, self.run_once(NOW + 1))
+        close = replace(self.database.attention.list_recent_pushes(0)[0], similarity=0.18)
+        for step, publisher in enumerate(("NYT", "WSJ", "AFP", "DW")):
+            self.arrive("Missile attack on Athens kills 400 as Turkish offensive begins", publisher, at=NOW + 598 + step)
+        with unittest.mock.patch("argus.attention_engine.with_similarity", return_value=(close,)):
+            self.assertEqual(0, self.run_once(NOW + 601))
+        held = self.database.connection.execute("SELECT outcome,needs_review,reasons_json FROM event_attention WHERE outcome='hold'").fetchone()
+        self.assertEqual(("hold", 1), (held[0], held[1]))
+        self.assertIn("可能和已推送的是同一件事", held[2])
 
     def test_a_review_for_the_digest_knows_what_was_pushed(self) -> None:
         self.enable_review()
