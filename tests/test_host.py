@@ -100,7 +100,9 @@ class SlowedTests(HostCase):
         self.assertEqual([("问题已解除：服务器一直很忙", f"host:load:{START - 9}")], [(item.title, item.attributes["incident_key"]) for item in told])
 
     def test_limits_of_older_configurations_do_not_block_a_save(self) -> None:
-        raw = {"id": "server", "kind": "host", "publisher": "x", "settings": {"paths": ["/"], "load1": 6.0, "load_sustain_seconds": 1800}}
+        raw = {"id": "server", "kind": "host", "publisher": "x", "section": "x", "dedupe_scope": "server", "enabled": True, "poll_interval_seconds": 60,
+               "request_timeout_seconds": 5, "request_attempts": 1, "retry_base_seconds": 1, "max_response_bytes": 65536,
+               "settings": {"paths": ["/"], "load1": 6.0, "load_sustain_seconds": 1800}}
         self.assertEqual(["/"], parse_source_config(raw).settings["paths"])
         with self.assertRaises(ConfigError):
             parse_source_config({**raw, "settings": {"load5": 3}})
