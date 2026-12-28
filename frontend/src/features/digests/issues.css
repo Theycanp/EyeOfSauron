@@ -1,0 +1,40 @@
+.issues { display: grid; grid-template-columns: minmax(0, 760px) 284px; grid-template-areas: "bar picker" "content picker"; grid-template-rows: auto 1fr; justify-content: center; gap: 14px 26px; }
+.issue-bar { grid-area: bar; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.issue-bar:not(:has(.segmented, a, span)) { display: none; }
+.issue-bar .button[aria-disabled] { opacity: .45; }
+.issue-bar .segmented a { min-height: 36px; display: inline-flex; align-items: center; padding: 6px 14px; border-radius: 9px; color: var(--text-soft); font-size: 14px; font-weight: 600; text-decoration: none; }
+.issue-bar .segmented a[aria-current] { color: var(--accent); background: var(--accent-soft); }
+.issue-bar .button { white-space: nowrap; }
+.issue-bar .issue-open { display: none; }
+.issue-picker { grid-area: picker; align-self: start; position: sticky; top: 92px; padding: 12px; }
+.issue-content { grid-area: content; min-width: 0; }
+.picker-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.picker-head .icon-button { border-color: transparent; background: transparent; }
+.picker-head select { flex: 1; min-width: 0; min-height: 40px; border: 0; color: var(--text); background: transparent; font-weight: 650; text-align: center; text-align-last: center; cursor: pointer; }
+.picker-head option { background: var(--surface); }
+.picker-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-radius: 9px; text-align: center; font-variant-numeric: tabular-nums; }
+.picker-week > * { min-height: 37px; display: grid; place-items: center; border-radius: 9px; color: var(--text-faint); font-size: 14px; }
+.picker-names > * { min-height: 26px; font-size: 12px; }
+.picker-week > a, a.picker-week > span, .picker-list a { color: var(--text); font-weight: 600; text-decoration: none; }
+a.picker-week { text-decoration: none; }
+a.picker-week > .other { color: var(--text-soft); font-weight: 400; }
+:is(.picker-week > a, a.picker-week, .picker-list a):hover { background: var(--accent-soft); }
+:is(.picker-week > a, a.picker-week, .picker-list a)[aria-current] { background: var(--accent); }
+.picker-week > a[aria-current], a.picker-week[aria-current] > span, .picker-list a[aria-current] { color: var(--accent-text); }
+.picker-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.picker-list a { min-height: 44px; display: grid; place-items: center; border-radius: 9px; }
+/* Too narrow for two columns: the date opens the calendar. */
+@media (max-width: 1240px) {
+  .issues { grid-template-columns: minmax(0, 760px); grid-template-areas: "bar" "picker" "content"; grid-template-rows: none; }
+  .issue-bar:not(:has(.segmented, a, span)) { display: flex; }
+  .issue-bar .issue-open { display: inline-flex; }
+  .issue-picker { position: static; display: none; justify-self: center; width: min(100%, 380px); }
+  .issue-picker.open { display: block; }
+  .picker-week > * { min-height: 44px; }
+  .picker-names > * { min-height: 26px; }
+}
+@media (max-width: 620px) {
+  .issue-bar .segmented { width: auto; flex: 1; }
+  .issue-bar .segmented a { min-height: 44px; flex: 1; justify-content: center; padding-inline: 6px; }
+  .issue-bar .button { padding-inline: 12px; }
+}

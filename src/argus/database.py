@@ -3871,6 +3871,7 @@ class Database(ReminderStore, OutboxStore, IngestStore, ContentStore, Operations
         with self.connection:
             SQLiteWeatherPolicy(self).cleanup(cutoff)
             SQLiteWeather(self).cleanup(int(time.time()))
+            SQLiteMarkets(self).thin(int(time.time()))
             deleted_alerts = self.connection.execute(
                 "DELETE FROM alerts WHERE status = 'delivered' AND delivered_at < ?", (cutoff,)
             ).rowcount

@@ -216,9 +216,12 @@ class PageTests(ConsoleTestCase):
         self.assertEqual((5, "第 1 条"), (len(payload["digest"]["headlines"]), payload["digest"]["headlines"][0]))
         self.assertEqual({"digest_key", "date", "title", "headlines"}, set(payload["digest"]))
         self.assertEqual(["选课", "开会"], [item["title"] for item in payload["reminders"]])
-        self.assertEqual([
-            {"id": "indices", "name": "股指", "items": [{"name": "上证", "price": "3,300", "change": "-5.7%", "unusual": True}]},
-            {"id": "yields", "name": "国债收益率", "items": [{"name": "10年期美债", "price": "5.02%", "change": "+2 基点", "unusual": False}]}], payload["markets"])
+        self.assertEqual([("indices", "股指", 1), ("yields", "国债收益率", 1)], [(group["id"], group["name"], len(group["items"])) for group in payload["markets"]])
+        shares, bond = (group["items"][0] for group in payload["markets"])
+        self.assertEqual({"code", "name", "title", "price", "at", "live", "unusual", "day", "month", "mood"}, set(shares))
+        self.assertEqual(("上证", "上证指数", "3,300", True, True, None), tuple(shares[name] for name in ("name", "title", "price", "live", "unusual", "month")))
+        self.assertEqual({"change": "-5.7%", "direction": -1, "heat": 1.0, "points": [], "base": 0}, shares["day"])
+        self.assertEqual(("5.02%", "+2 基点", 1, False), (bond["price"], bond["day"]["change"], bond["day"]["direction"], bond["unusual"]))
         self.assertEqual([f"会议 {hours}" for hours in range(1, 24, 3)], [item["text"] for item in payload["agenda"]])  # eight at most
         self.assertRegex(payload["agenda"][0]["when"], r"\d\d:\d\d$")
         self.assertIsNone(payload["weather"])
@@ -305,6 +308,16 @@ class PageTests(ConsoleTestCase):
         self.assertEqual({"digest_key", "date", "title", "headlines", "generated_at"}, set(page["items"][0]))
         rest = self.get("/api/digests?limit=2&before=2026-01-02")
         self.assertEqual((None, ["2026-01-01"]), (rest["next_before"], [item["date"] for item in rest["items"]]))
+
+    def test_every_kind_of_report_has_its_own_dates(self) -> None:
+        self.publish_digest("2026-01-04")
+        self.change("UPDATE digests SET digest_key='weekly:2026-01-04' WHERE digest_key='daily:2026-01-04'")
+        self.publish_digest("2026-01-04")
+        dates = self.get("/api/digest-dates")["dates"]
+        self.assertEqual((["2026-01-04"], "2026-01-04", 2), (dates["weekly"], dates["daily"][-1], len(dates["daily"])))
+        self.assertEqual([(1, ["weekly:2026-01-04"])], [(page["total"], [item["digest_key"] for item in page["items"]]) for page in [self.get("/api/digests?kind=weekly")]])
+        self.assertEqual({"daily"}, {item["digest_key"].partition(":")[0] for item in self.get("/api/digests")["items"]})
+        self.assertEqual(0, self.get("/api/digests?kind=yearly")["total"])
 
     def test_the_source_report_says_what_each_source_contributed(self) -> None:
         self.change("UPDATE observations SET salience=90,importance=5 WHERE id=?", self.first.observation_id)

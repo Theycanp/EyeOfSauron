@@ -45,9 +45,13 @@ def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
 
 
 def upgrade_34(database: Database) -> None:
+    from .sqlite_markets import create_market_tables
+
     connection = database.connection
     with database.unit_of_work():
         if int(connection.execute("PRAGMA user_version").fetchone()[0]) >= 34:
+            # Tables added since without a new number: v0.33 and v0.34.0 never look at them, so going back needs no step.
+            create_market_tables(connection)
             return
         for step in _steps():
             step(connection)

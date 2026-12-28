@@ -4,7 +4,7 @@ import type { AnalysisConfig, ConfigResponse, ConfigRevision, DigestConfig } fro
 import { useAction, useConsole, useDraft, type Draft } from '../../shared/console'
 import { useResource } from '../../shared/resource'
 import { hrefTo } from '../../shared/routes'
-import { chooseTheme, useTheme, type ThemeChoice } from '../../shared/theme'
+import { chooseRise, chooseTheme, useRise, useTheme, type RiseColour, type ThemeChoice } from '../../shared/theme'
 import { shortTime } from '../../shared/time'
 import { ActionNote } from '../../shared/ui/ActionNote'
 import { DraftActions } from '../../shared/ui/DraftActions'
@@ -27,9 +27,13 @@ function Card({ title, icon: Icon, hint, children }: { title: string; icon: type
 }
 
 function Appearance() {
-  const theme = useTheme()
-  const choices: Array<[ThemeChoice, string]> = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']]
-  return <Card title="外观" icon={Palette}><div className="segmented" role="group" aria-label="外观">{choices.map(([value, label]) => <button key={value} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{label}</button>)}</div></Card>
+  const [theme, rise] = [useTheme(), useRise()]
+  const themes: Array<[ThemeChoice, string]> = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']]
+  const colours: Array<[RiseColour, string]> = [['red', '红涨绿跌'], ['green', '绿涨红跌']]
+  return <Card title="外观" icon={Palette}>
+    <div className="segmented" role="group" aria-label="外观">{themes.map(([value, label]) => <button key={value} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{label}</button>)}</div>
+    <div className="segmented" role="group" aria-label="行情颜色">{colours.map(([value, label]) => <button key={value} aria-pressed={rise === value} onClick={() => chooseRise(value)}>{label}</button>)}</div>
+  </Card>
 }
 
 function Installation() {

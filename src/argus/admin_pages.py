@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from .admin_context import Console, route
 from .admin_http import HttpError, Reply, Request, bad_query, not_found
+from .admin_queries import DIGEST_KINDS
 from .admin_views import (
     ai_payload, attention_payload, digest_payload, event_detail, message_payload, news_event_payload, source_report,
     social_payload, status_payload, today_payload,
@@ -167,9 +168,17 @@ def digests(console: Console, request: Request) -> Reply:
             before = date.fromisoformat(before).isoformat()
         except ValueError as exc:
             raise bad_query("日期要写成 2026-01-31 这样。") from exc
-    rows, total = console.queries.digests(limit=limit + 1, before=before)
+    kind = request.text("kind") or DIGEST_KINDS[0]
+    if kind not in DIGEST_KINDS:
+        raise bad_query("没有这种报告。")
+    rows, total = console.queries.digests(limit=limit + 1, before=before, kind=kind)
     page = rows[:limit]
     return Reply({"items": page, "total": total, "next_before": page[-1]["date"] if len(rows) > limit else None})
+
+
+@route("GET", "/api/digest-dates", "read")
+def digest_dates(console: Console, request: Request) -> Reply:
+    return Reply({"dates": console.queries.digest_dates()})
 
 
 @route("GET", "/api/digests/{digest_key}", "read")

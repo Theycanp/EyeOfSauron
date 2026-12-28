@@ -24,11 +24,12 @@ from .coverage_model import MODEL_KIND, CoverageModel
 from .digest import DigestDocument
 from .digest_selection import section_of
 from .events import EventListItem, PersistedEventReport, event_lifecycle
-from .market_watch import GROUP_NAMES, price_text, quote_group, signed_change
+from .market_course import MONTH_DAYS, price_tile
+from .market_watch import GROUP_NAMES, quote_group
 from .news_assessment import importance_from_salience
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .persistence import ControlPlaneRepository
-from .social_topics import DIGEST_MIN_VALUE, present_topic
+from .social_topics import DIGEST_MIN_VALUE, mix_regions, present_topic
 
 
 def report_payload(report: PersistedEventReport) -> dict[str, Any]:
@@ -126,7 +127,7 @@ def news_event_payload(item: EventListItem) -> dict[str, Any]:
 def social_payload(database: ControlPlaneRepository, *, hours: int, now: int) -> dict[str, Any]:
     """Accepted hot topics with where and how long they were seen."""
     store = database.social
-    topics = [item for item in store.list_topics(since=now - hours * 3600, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE]
+    topics = mix_regions([item for item in store.list_topics(since=now - hours * 3600, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE])
     return {
         "window_hours": hours, "server_time": now, "totals": store.totals(since=now - hours * 3600),
         "topics": [{
@@ -348,20 +349,19 @@ def today_events(rows: Sequence[Mapping[str, Any]], sections: Mapping[str, str],
 AGENDA_HOURS, AGENDA_LINES = 36, 8
 
 
-def today_markets(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The prices in their groups, written as they are read: yields move in basis points."""
+def today_markets(rows: Sequence[Mapping[str, Any]], history: Mapping[str, Sequence[tuple[int, float]]], now: int) -> list[dict[str, Any]]:
+    """The prices in their groups, each with the line that led to it."""
     groups: dict[str, list[dict[str, Any]]] = {name: [] for name in GROUP_NAMES}
     for row in rows:
         code = str(row["symbol"])
-        groups[quote_group(code)].append({
-            "name": row["name"], "price": price_text(code, row["price"]), "change": signed_change(code, row["change_percent"]), "unusual": row["unusual"]})
+        groups[quote_group(code)].append(price_tile(row, history.get(code, ()), now))
     return [{"id": group, "name": GROUP_NAMES[group], "items": items} for group, items in groups.items() if items]
 
 
 def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
                   revision: Mapping[str, Any], *, now: int, heartbeat_timeout: int) -> dict[str, Any]:
     day = now - 86400
-    topics = [present_topic(item) for item in database.social.list_topics(since=day, limit=60) if (item.value or 0) >= DIGEST_MIN_VALUE]
+    topics = mix_regions([item for item in database.social.list_topics(since=day, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE])[:3]
     digests, _ = queries.digests(limit=1)
     latest = digests[0] if digests and digests[0]["generated_at"] >= now - 2 * 86400 else None
     considered = queries.considered_events(day)
@@ -370,9 +370,10 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
         "weather": today_weather(database.weather.status(now), now),
         "pushes": [message_payload(row) for row in queries.recent_pushes(day)],
         "events": today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered])),
-        "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in topics[:3]],
+        "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in map(present_topic, topics)],
         # A price that stood still for days is a closed exchange, unless the reading itself is old.
-        "markets": today_markets([item for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600]),
+        "markets": today_markets([item for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600],
+                                 database.markets.history(now - (MONTH_DAYS + 8) * 86400), now),
         "agenda": [{"when": clock, "text": text} for clock, text in agenda_items(
             database, now, now + AGENDA_HOURS * 3600, database.zone, AGENDA_LINES)],
         "digest": None if latest is None else {name: latest[name] for name in ("digest_key", "date", "title", "headlines")},

@@ -369,10 +369,23 @@ def present_topic(topic: SocialTopic) -> DigestTopic:
         topic.heat, tuple((item.board, item.best_rank) for item in boards), link, topic.first_seen_at)
 
 
+def mix_regions(topics: Sequence[SocialTopic]) -> list[SocialTopic]:
+    """Home and abroad through each other, each side in its own order and spread over the whole list.
+
+    The heat of a topic counts Chinese boards against a handful of foreign ones, so in one order by
+    heat, or home before abroad, a reader meets the world after a hundred topics from home.
+    """
+    sides: dict[bool, list[SocialTopic]] = {True: [], False: []}
+    for item in topics:
+        sides[topic_region(item) == "CN"].append(item)
+    return [item for _, _, item in sorted(
+        ((place / len(side), not home, item) for home, side in sides.items() for place, item in enumerate(side)), key=lambda entry: entry[:2])]
+
+
 def select_for_digest(topics: Sequence[SocialTopic]) -> tuple[SocialTopic, ...]:
-    """The day's topics worth a line, domestic and international separately."""
+    """The day's topics worth a line; home and abroad have places of their own."""
     ranked = sorted((item for item in topics if (item.value or 0) >= DIGEST_MIN_VALUE),
                     key=lambda item: (-(14.0 * (item.value or 0) + 0.5 * item.heat), item.topic_id))
     domestic = [item for item in ranked if topic_region(item) == "CN"][:DIGEST_DOMESTIC]
     abroad = [item for item in ranked if topic_region(item) != "CN"][:DIGEST_INTERNATIONAL]
-    return (*domestic, *abroad)
+    return tuple(mix_regions([*domestic, *abroad]))

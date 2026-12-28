@@ -26,6 +26,9 @@ _MESSAGE = (
 )
 _SENT = "('pending','sending','delivered')"
 
+# A digest is named by its kind and the last day it covers, ``daily:2026-12-27``.
+DIGEST_KINDS = ("daily", "weekly", "monthly", "yearly")
+
 
 class ConsoleQueries:
     def __init__(self, database: Any) -> None:
@@ -109,17 +112,27 @@ class ConsoleQueries:
                 "DELETE FROM event_feedback WHERE event_id=(SELECT id FROM events WHERE event_key=?)", (event_key,))
 
     # --- digests ---------------------------------------------------------------
-    def digests(self, *, limit: int, before: str | None = None) -> tuple[list[dict[str, Any]], int]:
-        """Published digests by day, newest first, without their contents."""
-        total = int(self.connection.execute("SELECT COUNT(*) FROM digests WHERE status='published'").fetchone()[0])
+    def digests(self, *, limit: int, before: str | None = None, kind: str = "daily") -> tuple[list[dict[str, Any]], int]:
+        """Published digests of one kind, newest first, without their contents."""
+        total = int(self.connection.execute(
+            "SELECT COUNT(*) FROM digests WHERE status='published' AND digest_key LIKE ?||':%'", (kind,)).fetchone()[0])
         rows = self._rows(
             "SELECT id,digest_key,title,SUBSTR(digest_key,-10) AS date,COALESCE(published_at,created_at) AS generated_at "
-            "FROM digests WHERE status='published' AND (?1 IS NULL OR SUBSTR(digest_key,-10)<?1) ORDER BY date DESC LIMIT ?2",
-            (before, limit))
+            "FROM digests WHERE status='published' AND digest_key LIKE ?3||':%' AND (?1 IS NULL OR SUBSTR(digest_key,-10)<?1) ORDER BY date DESC LIMIT ?2",
+            (before, limit, kind))
         for row in rows:
             row["headlines"] = [str(item[0]) for item in self.connection.execute(
                 "SELECT title FROM digest_items WHERE digest_id=? ORDER BY position LIMIT 5", (row.pop("id"),))]
         return rows, total
+
+    def digest_dates(self) -> dict[str, list[str]]:
+        """The last day of every published digest, newest first, by its kind: all a calendar needs."""
+        dates: dict[str, list[str]] = {}
+        for (key,) in self.connection.execute("SELECT digest_key FROM digests WHERE status='published' ORDER BY SUBSTR(digest_key,-10) DESC"):
+            kind, _, day = str(key).partition(":")
+            if kind in DIGEST_KINDS:
+                dates.setdefault(kind, []).append(day)
+        return dates
 
     # --- sources ---------------------------------------------------------------
     def sources(self) -> list[dict[str, Any]]:

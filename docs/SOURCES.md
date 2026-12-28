@@ -201,6 +201,9 @@ itself answers 403, so it neither allows nor forbids anything.
   the table of five years of daily prices behind it: about four messages a year for an index
   or a yield, about three for a company. Yields move in basis points; VIX is told at 30, 40
   and 50.
+- `market_course.py` draws the line beside each price and says how rare a move is; pure, from
+  `market_history`. A line fills up from the readings, so an instrument added today has a
+  day's line at once and a month's after ten trading days.
 - `market_moves.py` gathers. The first unusual move goes out at once, the next ones together
   an hour later. Twice the threshold and the index of a market not named yet break through. A company falling with its index, or
   a second bond of one country, makes no message of its own.

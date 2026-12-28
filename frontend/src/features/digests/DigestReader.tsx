@@ -4,12 +4,14 @@ import { certainties } from '../../shared/certainty'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
 import { hrefTo } from '../../shared/routes'
-import { dateHeading, shortTime } from '../../shared/time'
+import { shortTime } from '../../shared/time'
 import { DigestText } from '../../shared/ui/DigestText'
 import { Link } from '../../shared/ui/Link'
 import { ResourceView } from '../../shared/ui/ResourceView'
 import { SocialTopicList } from '../social/SocialTopicList'
 import { representativeReports, type ReportView } from './digestModel'
+import { Issues } from './IssuePicker'
+import { issueName, parseIssue } from './issues'
 
 const tierLabels: Record<ReportView['tier'], string> = { primary: '官方', secondary: '媒体', social: '社交平台' }
 const relationLabels: Record<string, string> = { corroborates: '同样报道', contradicts: '说法不同', updates: '后续', context: '背景' }
@@ -17,7 +19,10 @@ const relationLabels: Record<string, string> = { corroborates: '同样报道', c
 export function DigestPage({ digestKey }: { digestKey: string }) {
   const { api } = useConsole()
   const digest = useResource(`digest:${digestKey}`, async () => (await api.digest(digestKey)).digest, { fresh: 300 })
-  return <ResourceView resource={digest} waiting="正在读取日报…">{(data) => <Reader digest={data} />}</ResourceView>
+  const issue = parseIssue(digestKey)
+  return <Issues kind={issue?.kind || 'daily'} issue={issue}>
+    <ResourceView resource={digest} waiting="正在读取…">{(data) => <Reader digest={data} />}</ResourceView>
+  </Issues>
 }
 
 function Reader({ digest }: { digest: DigestDetail }) {
@@ -29,9 +34,9 @@ function Reader({ digest }: { digest: DigestDetail }) {
     .map(([id, label]) => ({ id, label, items: numbered.filter(({ item }) => (item.section || 'news') === id) }))
     .filter((section) => section.items.length > 0)
   const working = coverage.filter((item) => ['covered', 'quiet', 'ok', 'healthy'].includes(item.status)).length
-  const date = /\d{4}-\d{2}-\d{2}/.exec(digest.digest_key)?.[0]
+  const issue = parseIssue(digest.digest_key)
   return <article className="reader digest-reader" aria-label="日报内容">
-    <h2 className="reader-title">{date ? dateHeading(date) : digest.title}</h2>
+    <h2 className="reader-title">{issue ? issueName(issue) : digest.title}</h2>
     <p className="reader-when">{shortTime(digest.period_end)} 截止，{digest.item_count} 条重点，{digest.source_count} 个来源</p>
     {digest.summary && <DigestText text={digest.summary} entries={items.length} />}
     {sections.map((section) => <section className="digest-section" key={section.id} aria-label={section.label}><h2>{section.label}<small>{section.items.length} 条</small></h2>

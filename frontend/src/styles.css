@@ -21,6 +21,9 @@
   --warning-soft: light-dark(#fff2d8, #352814);
   --negative: light-dark(#b93a3a, #ff8585);
   --negative-soft: light-dark(#fff0ef, #3b2023);
+  /* Prices: red rises here, as on every board in China; the other custom is a choice in the settings. */
+  --rise: light-dark(#c23030, #ff8078);
+  --fall: light-dark(#12784f, #4fcf9c);
   --shadow-sm: 0 1px 2px light-dark(rgba(49, 31, 24, .05), rgba(0, 0, 0, .18)), 0 9px 26px light-dark(rgba(49, 31, 24, .045), rgba(0, 0, 0, .12));
   --shadow-lg: 0 30px 90px light-dark(rgba(20, 11, 8, .28), rgba(0, 0, 0, .52));
   --radius: 8px;
@@ -31,6 +34,7 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
+:root[data-rise="green"] { --rise: light-dark(#12784f, #4fcf9c); --fall: light-dark(#c23030, #ff8078); }
 
 * { box-sizing: border-box; }
 html { min-width: 320px; background: var(--bg); -webkit-text-size-adjust: 100%; }
@@ -232,16 +236,7 @@ section:first-child > .day-heading, .page-stack .day-heading { margin-top: 0; }
 .today-section h2 svg { color: var(--accent); }
 .today-section > :is(.read-list, .today-digest-row, .quiet-note) { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
 .today-section > .quiet-note { padding: 13px 16px; }
-.market-groups, .agenda-list { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
-.market-groups h3 { padding: 7px 10px 0; color: var(--text-faint); font-size: 12px; font-weight: 600; }
-.market-groups > div + div { border-top: 1px solid var(--border); }
-.market-groups ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); padding: 2px 0 5px; list-style: none; }
-.market-groups li { min-width: 0; padding: 3px 10px; line-height: 1.35; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.market-groups span { display: block; overflow: hidden; color: var(--text-soft); font-size: 12px; text-overflow: ellipsis; }
-.market-groups strong { font-size: 14px; font-weight: 600; }
-.market-groups small { color: var(--text-soft); font-size: 12px; }
-.market-groups .unusual { border-radius: 5px; background: var(--accent-soft); }
-.market-groups .unusual small { color: var(--accent); font-weight: 700; }
+.agenda-list { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
 .agenda-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); padding: 6px 0; list-style: none; font-size: 14px; line-height: 1.5; }
 .agenda-list li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; padding: 5px 14px; }
 .agenda-list time { color: var(--text-soft); font-variant-numeric: tabular-nums; }
@@ -490,7 +485,7 @@ section:first-child > .day-heading, .page-stack .day-heading { margin-top: 0; }
   input:not([type="checkbox"]), select, textarea { font-size: 16px; }
   .today { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
   .today-main, .today-side { display: contents; }
-  .today-weather { order: -1; }
+  .today-weather, .today-markets { order: -1; }
   .kind-buttons, .catalog-grid, .digest-run-list { grid-template-columns: minmax(0, 1fr); }
   .reader-title { font-size: 22px; }
   .digest-item { scroll-margin-top: 66px; }

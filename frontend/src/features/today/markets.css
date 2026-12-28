@@ -1,0 +1,45 @@
+.market-groups { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
+.market-groups > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 7px 7px 7px; }
+.market-groups > div + div { border-top: 1px solid var(--border); }
+.market-groups h3 { padding-left: 4px; color: var(--text-faint); font-size: 12px; font-weight: 600; }
+.market-groups ul { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 3px; margin-top: 4px; }
+.market-count { display: flex; gap: 7px; margin-left: auto; padding-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.market-groups .up { --move: var(--rise); }
+.market-groups .down { --move: var(--fall); }
+.market-count span { color: var(--move); }
+.market-tile { --move: var(--text-faint); position: relative; min-width: 0; padding: 3px 7px 4px; border-radius: 6px; line-height: 1.35; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden;
+  background: color-mix(in srgb, var(--move) calc(4% + var(--heat) * 15%), transparent); transition: background-color .3s ease; }
+.market-tile > :is(span, strong, small) { position: relative; }
+.market-tile > span { display: block; overflow: hidden; color: var(--text-soft); font-size: 12px; text-overflow: ellipsis; }
+.market-tile strong { font-size: 14px; font-weight: 620; }
+.market-tile small { color: var(--move); font-size: 12px; font-weight: 600; }
+.market-tile.flat small { color: var(--text-soft); }
+.market-tile.unusual { box-shadow: inset 0 0 0 1.5px var(--move); }
+.market-course { position: absolute; top: 5px; right: 7px; width: 32px; height: 15px; overflow: visible; }
+.market-course path { fill: none; stroke: var(--move); stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.market-course .area { fill: var(--move); stroke: none; opacity: .16; }
+.market-course .base { stroke: var(--text-faint); stroke-width: 1; stroke-dasharray: 2 3; opacity: .45; }
+.market-course .line { stroke-width: 1.3; }
+.market-course .end { stroke-width: 4; }
+.market-course .live { animation: market-live 2.2s ease-in-out infinite; }
+@keyframes market-live { 50% { stroke-width: 7; opacity: .55; } }
+.market-span { display: inline-flex; gap: 2px; }
+.market-span button { min-height: 32px; padding: 3px 9px; border: 0; border-radius: 8px; color: var(--text-soft); background: transparent; cursor: pointer; font-size: 13px; }
+.market-span button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.market-tile.wide { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; }
+.market-tile.wide > .market-course { display: none; }
+.market-mood { flex: 1; display: flex; align-items: center; gap: 9px; margin-left: 6px; }
+.market-mood b { font-size: 12px; font-weight: 600; }
+/* From 10, calm, to 50, panic; the marks stand at 20, 30 and 40. */
+.market-mood > div { position: relative; flex: 1; height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, transparent calc(25% - 1px), var(--surface) 0 calc(25% + 1px), transparent 0 calc(50% - 1px), var(--surface) 0 calc(50% + 1px), transparent 0 calc(75% - 1px), var(--surface) 0 calc(75% + 1px), transparent 0),
+    linear-gradient(90deg, light-dark(#d9dde1, #454c52), #e5a33b 55%, #d2403a); }
+.market-mood i { position: absolute; top: 50%; width: 10px; height: 10px; border: 2px solid var(--surface); border-radius: 50%; background: var(--text); box-shadow: 0 0 0 1px var(--text); transform: translate(-50%, -50%); }
+.market-tools { display: flex; align-items: center; gap: 2px; }
+.market-more { display: none; }
+@media (max-width: 900px) {
+  .market-tools button { min-height: 44px; padding-inline: 11px; }
+  .market-groups:not(.all) > div:nth-child(n + 2) { display: none; }
+  .market-more { display: flex; align-items: center; gap: 3px; border: 0; color: var(--accent); background: transparent; cursor: pointer; font-size: 13px; font-weight: 600; }
+  .market-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+}

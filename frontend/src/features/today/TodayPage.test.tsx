@@ -1,4 +1,5 @@
-import { screen, within } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { TodayResponse } from '../../shared/types'
 import { today } from '../../testing/fixtures'
@@ -32,8 +33,52 @@ describe('TodayPage', () => {
     const items = within(markets.getByRole('list', { name: '国债收益率' })).getAllByRole('listitem')
     expect(items).toHaveLength(8)
     expect(items[3]).toHaveTextContent('10年期日债2.81% +10 基点')
-    expect(items[3]).toHaveClass('unusual')
+    expect(items[3]).toHaveClass('unusual', 'up')
+    expect(items[0]).toHaveClass('down')
     expect(items[0]).not.toHaveClass('unusual')
+    expect(items[6]).toHaveClass('flat')
+    // The line belongs to the eye; the words say the same without it.
+    expect(items[0]!.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(markets.getByText('升 4')).toBeVisible()
+    expect(markets.getByText('涨 5')).toBeVisible()
+    expect(within(markets.getByRole('list', { name: '情绪' })).getByRole('listitem')).toHaveTextContent('恐慌指数14.8 0.0%平静')
+  })
+
+  it('stands right below the weather and can look back a month', async () => {
+    const data = today(now)
+    const nikkei = data.markets[0]!.items[4]!
+    nikkei.month = { ...nikkei.month!, change: '+4.2%', direction: 1 }
+    data.markets[0]!.items[5]!.month = null
+    show(data)
+    const place = await section('行情')
+    expect(place.previousElementSibling).toBe(await section('天气'))
+    const items = () => within(within(place).getByRole('list', { name: '股指' })).getAllByRole('listitem')
+    expect(items()[4]).toHaveTextContent('日经59,847 -0.7%')
+    await userEvent.click(within(place).getByRole('button', { name: '近一月' }))
+    expect(items()[4]).toHaveTextContent('日经59,847 +4.2%')
+    expect(items()[5]).toHaveTextContent('韩国KOSPI5,141 —')
+    expect(items()[5]!.querySelector('svg')).toBeNull()
+  })
+
+  it('remembers on a phone that all prices were unfolded', async () => {
+    const { unmount } = show(today(now))
+    const closed = await screen.findByText('全部')
+    expect(closed).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(closed)
+    unmount()
+    show(today(now))
+    expect(await screen.findByText('收起')).toHaveAttribute('aria-expanded', 'true')
+    localStorage.clear()
+  })
+
+  it('shows prices without their lines while there is no history', async () => {
+    const data = today(now)
+    for (const item of data.markets.flatMap((group) => group.items)) Object.assign(item, { day: { ...item.day, points: [] }, month: null })
+    show(data)
+    const place = await section('行情')
+    expect(place.querySelector('.market-course')).toBeNull()
+    expect(within(place).queryByRole('button', { name: '近一月' })).not.toBeInTheDocument()
+    expect(place).toHaveTextContent('上证3,553 -0.1%')
   })
 
   it('says what comes next, and nothing when there is nothing', async () => {
