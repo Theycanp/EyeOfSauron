@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { BellRing, CircleAlert, GraduationCap, RefreshCw, Save, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react'
-import { AdminApi, ApiError } from '../../shared/api'
-import type { AttentionDecision, AttentionSettings, AttentionSnapshot, EventVerdict } from '../../shared/types'
-import { formatDate } from '../../shared/utils'
+import { BellRing, ChevronRight, ShieldCheck } from 'lucide-react'
+import type { AttentionDecision, StatusResponse, Verdict } from '../../shared/types'
+import { useAction, useConsole, useDraft } from '../../shared/console'
+import { useResource } from '../../shared/resource'
+import { hrefTo } from '../../shared/routes'
+import { DraftActions } from '../../shared/ui/DraftActions'
+import { Link } from '../../shared/ui/Link'
+import { ResourceView } from '../../shared/ui/ResourceView'
+import { VerdictButtons } from '../../shared/ui/VerdictButtons'
+import { shortTime } from '../../shared/time'
 import './attention.css'
 
 const outcomeLabels: Record<AttentionDecision['outcome'], string> = { push: '已推送', hold: '未打断', suppress: '同话题已推送' }
@@ -19,104 +24,64 @@ const numberFields: Array<[NumberField, string, string, number, number]> = [
 
 function decisionTime(item: AttentionDecision): number { return item.last_push_at || item.decided_at }
 
-export function AttentionPage({ api, canWrite, onUnauthorized }: { api: AdminApi; canWrite: boolean; onUnauthorized: () => void }) {
-  const [snapshot, setSnapshot] = useState<AttentionSnapshot | null>(null)
-  const [draft, setDraft] = useState<AttentionSettings | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
-  const [verdicts, setVerdicts] = useState<Record<string, EventVerdict>>({})
-  // The draft keeps the revision it was made from; see AiPage.
-  const [base, setBase] = useState<{ settings: AttentionSettings; revision: number } | null>(null)
-  const dirty = Boolean(base && draft && JSON.stringify(base.settings) !== JSON.stringify(draft))
-  const dirtyRef = useRef(false)
-  useEffect(() => { dirtyRef.current = dirty }, [dirty])
+export function AttentionPage() {
+  const { api, can } = useConsole()
+  const snapshot = useResource('attention', () => api.attention(), { every: 60 })
+  const status = useResource<StatusResponse>('status', () => api.status())
+  const draft = useDraft(snapshot.data?.settings ?? null, snapshot.data?.revision ?? 0)
+  const action = useAction()
+  const save = () => action.run(async () => {
+    const { value, revision } = draft
+    if (!value) return
+    const saved = await api.saveAttention(value, revision)
+    snapshot.change((current) => ({ ...current, settings: value, revision: saved.revision }))
+    draft.reset()
+    return '推送策略已保存，几秒内生效'
+  })
+  const judged = (key: string, verdict: Verdict | null) => snapshot.change((current) => ({ ...current, decisions: current.decisions.map((item) => item.event_key === key ? { ...item, verdict } : item) }))
 
-  const failure = useCallback((cause: unknown) => {
-    if (cause instanceof ApiError && cause.status === 401) onUnauthorized()
-    else setError(cause instanceof Error ? cause.message : '无法读取推送决策')
-  }, [onUnauthorized])
+  return <div className="page-stack attention-page"><ResourceView resource={snapshot} waiting="正在读取推送决策…">{(data) => {
+    // An older push that was judged again belongs to neither list.
+    const since = (snapshot.at ?? 0) / 1000 - data.window_hours * 3600
+    const pushes = data.decisions.filter((item) => item.last_push_at && item.last_push_at >= since)
+    const nearMisses = data.decisions.filter((item) => !item.last_push_at)
+    const quiet = status.data?.quiet_hours
+    const settings = draft.value || data.settings
+    const disabled = !can('settings:write') || action.busy !== null
+    return <>
+      <p className="quiet-note">每件事都按影响、是否已经发生、几家媒体证实、有没有告诉过你来决定推不推。过去 {data.window_hours} 小时推送 {pushes.length} 件，另有 {(data.totals.hold || 0) + (data.totals.suppress || 0)} 件判断后没有打断你。</p>
+      {data.unassessed > 0 && <p className="quiet-note">还有 {data.unassessed} 篇旧报道在重新评估，期间旧事件的分数可能变化。</p>}
 
-  const load = useCallback(async (replace: boolean) => {
-    try {
-      const result = await api.attention()
-      setSnapshot(result)
-      setError('')
-      if (replace || !dirtyRef.current) { setDraft(result.settings); setBase({ settings: result.settings, revision: result.revision }) }
-    } catch (cause) { failure(cause) }
-  }, [api, failure])
+      <section className="panel" aria-label="已推送"><div className="panel-header"><div><h2><BellRing size={17} />已推送</h2><p>推得对不对，点一下告诉系统。</p></div></div>
+        {pushes.length ? <DecisionList items={pushes} onJudged={judged} /> : <div className="empty-compact">这段时间没有够得上推送的事。</div>}</section>
+      <section className="panel" aria-label="差一点就推送"><div className="panel-header"><div><h2><ShieldCheck size={17} />差一点就推送</h2><p>分数从高到低。其中有该推的，请点“该推”。</p></div></div>
+        {nearMisses.length ? <DecisionList items={nearMisses.slice(0, 20)} onJudged={judged} /> : <div className="empty-compact">还没有记录。</div>}</section>
 
-  useEffect(() => {
-    const first = window.setTimeout(() => { void load(true) }, 0)
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(false) }, 30_000)
-    return () => { window.clearTimeout(first); window.clearInterval(timer) }
-  }, [load])
-
-  const save = async () => {
-    if (!draft || !base) return
-    setBusy(true); setError(''); setMessage('')
-    try {
-      await api.saveAttention(draft, base.revision)
-      setMessage('推送策略已保存，几秒内生效')
-      await load(true)
-    } catch (cause) { failure(cause) } finally { setBusy(false) }
-  }
-  const judge = async (key: string, verdict: EventVerdict) => {
-    setError('')
-    try {
-      await api.eventFeedback(key, verdict)
-      setVerdicts((current) => ({ ...current, [key]: verdict }))
-    } catch (cause) { failure(cause) }
-  }
-
-  const disabled = !canWrite || busy
-  const pushes = snapshot?.decisions.filter((item) => item.last_push_at) || []
-  const nearMisses = snapshot?.decisions.filter((item) => !item.last_push_at) || []
-
-  return <div className="page-stack attention-page">
-    <div className="attention-intro"><p>每个事件都按影响、事实是否落地、几家媒体确认、是否已经告诉过你来决定推不推。AI 复核的模型和用量在<a href="#/ai">“AI 模型”</a>页。</p>
-      <button className="icon-button" aria-label="刷新推送决策" title="刷新" disabled={busy} onClick={() => { void load(false) }}><RefreshCw size={18} /></button></div>
-    {error && <div className="inline-error" role="alert"><CircleAlert size={17} /><span>{error}</span></div>}
-    {message && <p role="status" className="attention-message">{message}</p>}
-    {!snapshot || !draft ? !error && <div className="loading-state"><RefreshCw className="spin" size={24} />正在读取推送决策…</div> : <>
-      <section className="attention-facts" aria-label="概况">
-        <div><BellRing size={17} /><strong>{pushes.length}</strong><span>过去 {snapshot.window_hours} 小时推送</span></div>
-        <div><ShieldCheck size={17} /><strong>{(snapshot.totals.hold || 0) + (snapshot.totals.suppress || 0)}</strong><span>个事件判断后没有打断</span></div>
-        <div><GraduationCap size={17} /><strong>{snapshot.learned ? snapshot.learned.examples : '—'}</strong><span>{snapshot.learned ? `篇报道训练了词汇模型，${formatDate(snapshot.learned.trained_at)}` : '词汇模型尚未训练'}</span></div>
-      </section>
-      {snapshot.unassessed > 0 && <p className="attention-message">还有 {snapshot.unassessed} 篇旧报道在后台重新评估，期间旧事件的分数可能变化。</p>}
-
-      <section className="panel"><div className="panel-header"><div><h2><BellRing size={17} />已推送</h2><p>点按反馈可以告诉系统判断得对不对，用来校准后续版本。</p></div></div>
-        {pushes.length ? <DecisionList items={pushes} verdicts={verdicts} onJudge={judge} positive="should_push" negative="should_not_push" /> : <div className="empty-compact">这段时间没有达到推送线的事件。</div>}</section>
-      <section className="panel"><div className="panel-header"><div><h2><ShieldCheck size={17} />差一点就推送</h2><p>按分数从高到低排列。如果其中有该推的，请点“该推”。</p></div></div>
-        {nearMisses.length ? <DecisionList items={nearMisses.slice(0, 20)} verdicts={verdicts} onJudge={judge} positive="should_push" negative="should_not_push" /> : <div className="empty-compact">暂无记录。</div>}</section>
-
-      <section className="panel"><div className="panel-header"><div><h2>推送策略</h2><p>分数范围 0–100。保存后几秒内生效，不需要重启。</p></div></div>
+      <section className="panel"><div className="panel-header"><div><h2>推送策略</h2><p>分数范围 0–100。保存后几秒内生效。</p></div></div>
         <div className="attention-settings">
-          <label className="attention-switch"><input type="checkbox" checked={draft.enabled} disabled={disabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>启用事件推送</span></label>
-          {!draft.enabled && <p className="attention-note">停用后会退回旧的标题规则推送，误报会明显增多。</p>}
+          <label className="attention-switch"><input type="checkbox" checked={settings.enabled} disabled={disabled} onChange={(event) => draft.edit({ ...settings, enabled: event.target.checked })} /><span>由重要性判断决定推送</span></label>
+          {!settings.enabled && <p className="quiet-note">关掉后会退回只看标题的旧规则，误报会明显增多。</p>}
           <div className="attention-grid">{numberFields.map(([name, label, hint, min, max]) => <label key={name}><span>{label}</span>
-            <input type="number" min={min} max={max} step="1" aria-label={label} value={draft[name]} disabled={disabled} onChange={(event) => setDraft({ ...draft, [name]: Number(event.target.value) })} /><small>{hint}</small></label>)}</div>
-        </div></section>
-
-      {dirty && base && snapshot.revision !== base.revision && <p className="attention-message" role="alert">策略刚在别处改过，直接保存会被拒绝。请放弃修改后重新调整。</p>}
-      <div className="dialog-actions">{dirty && <button className="button secondary" disabled={busy} onClick={() => { void load(true) }}>放弃修改</button>}<button className="button primary" disabled={disabled || !dirty} onClick={() => { void save() }}><Save size={16} />保存推送策略</button></div>
-    </>}
-  </div>
+            <input type="number" min={min} max={max} step="1" aria-label={label} value={settings[name]} disabled={disabled} onChange={(event) => draft.edit({ ...settings, [name]: Number(event.target.value) })} /><small>{hint}</small></label>)}</div>
+          <Link className="setting-link" href={hrefTo('weather')}><span>安静时间{quiet ? `：${quiet[0]} 到 ${quiet[1]}` : ''}<small>新闻和天气共用，在“天气”页最下面的设置里改</small></span><ChevronRight size={17} /></Link>
+          <Link className="setting-link" href={hrefTo('ai')}><span>AI 复核用哪个模型<small>在“AI 模型”页里选</small></span><ChevronRight size={17} /></Link>
+        </div>
+        <DraftActions draft={draft} action={action} label="保存推送策略" locked={!can('settings:write')} onSave={() => { void save() }} />
+      </section>
+    </>
+  }}</ResourceView></div>
 }
 
-function DecisionList({ items, verdicts, onJudge, positive, negative }: {
-  items: AttentionDecision[]; verdicts: Record<string, EventVerdict>; positive: EventVerdict; negative: EventVerdict
-  onJudge: (key: string, verdict: EventVerdict) => Promise<void>
-}) {
+function verdictOf(item: AttentionDecision): Verdict | null {
+  return item.verdict === 'push' || item.verdict === 'should_push' ? 'push' : item.verdict === 'no_push' || item.verdict === 'should_not_push' ? 'no_push' : null
+}
+
+function DecisionList({ items, onJudged }: { items: AttentionDecision[]; onJudged: (key: string, verdict: Verdict | null) => void }) {
   return <ul className="attention-list">{items.map((item) => <li key={item.event_key}>
-    <span className={`attention-score ${item.last_push_at ? 'pushed' : ''}`}>{Math.round(item.last_push_at && item.push_score ? item.push_score : item.score)}</span>
-    <div className="attention-copy"><strong>{item.headline_zh || item.headline}</strong>
-      {item.headline_zh && <small>{item.headline}</small>}
+    <span className={`attention-score ${item.last_push_at ? 'pushed' : ''}`} title="重要性分数">{Math.round(item.last_push_at && item.push_score ? item.push_score : item.score)}</span>
+    <div className="attention-copy"><Link href={hrefTo('news', item.event_key)}>{item.headline_zh || item.headline}</Link>
       {item.reason_zh && <p>{item.reason_zh}</p>}
-      <small>{outcomeLabels[item.last_push_at ? 'push' : item.outcome]} · {formatDate(decisionTime(item))} · {item.publishers} 家媒体 · {item.reasons.join('、')}</small></div>
-    <div className="row-actions">
-      <button className="icon-button" title="该推" aria-label={`该推：${item.headline}`} aria-pressed={verdicts[item.event_key] === positive} onClick={() => { void onJudge(item.event_key, positive) }}><ThumbsUp size={16} /></button>
-      <button className="icon-button" title="不该推" aria-label={`不该推：${item.headline}`} aria-pressed={verdicts[item.event_key] === negative} onClick={() => { void onJudge(item.event_key, negative) }}><ThumbsDown size={16} /></button>
-    </div></li>)}</ul>
+      <small>{outcomeLabels[item.last_push_at ? 'push' : item.outcome]} · {shortTime(decisionTime(item))} · {item.publishers} 家媒体 · {item.reasons.join('、')}</small>
+      <VerdictButtons eventKey={item.event_key} headline={item.headline_zh || item.headline} verdict={verdictOf(item)} onChange={(verdict) => onJudged(item.event_key, verdict)} /></div>
+  </li>)}</ul>
 }

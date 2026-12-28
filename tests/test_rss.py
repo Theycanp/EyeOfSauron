@@ -28,7 +28,7 @@ class RssTests(unittest.TestCase):
         self.assertEqual(["routine-guid", "breaking-guid"], [item.external_id for item in observations])
         self.assertEqual("Routine market coverage with daily analysis.", observations[0].summary)
         self.assertEqual("Markets", observations[0].attributes["section"])
-        self.assertEqual(ContentLevel.EXCERPT, observations[0].content_documents[0].level)
+        self.assertEqual((), observations[0].content_documents)
         self.assertIsNone(observations[0].content_fetch)
 
     def test_commercial_feed_never_schedules_article_scraping(self) -> None:
@@ -37,7 +37,7 @@ class RssTests(unittest.TestCase):
         <description>Allowed excerpt</description><content:encoded><![CDATA[<p>Long body</p>]]></content:encoded>
         </item></channel></rss>"""
         item = parse_feed(payload, self.source)[0]
-        self.assertEqual([ContentLevel.EXCERPT], [doc.level for doc in item.content_documents])
+        self.assertEqual((), item.content_documents)
         self.assertIsNone(item.content_fetch)
 
     def test_authorized_feed_full_text_and_public_document_policy(self) -> None:
@@ -50,7 +50,7 @@ class RssTests(unittest.TestCase):
         )
         item = parse_feed(payload, authorized)[0]
         self.assertEqual(
-            [ContentLevel.EXCERPT, ContentLevel.FULL_TEXT],
+            [ContentLevel.FULL_TEXT],
             [doc.level for doc in item.content_documents],
         )
         self.assertIsNone(item.content_fetch)
@@ -78,7 +78,7 @@ class RssTests(unittest.TestCase):
         )
         item = parse_feed(payload, public)[0]
         self.assertEqual("https://www.bloomberg.com/reports/data.XLSX?download=1", item.url)
-        self.assertEqual([ContentLevel.EXCERPT], [doc.level for doc in item.content_documents])
+        self.assertEqual((), item.content_documents)
         self.assertIsNone(item.content_fetch)
 
     def test_atom_content_obeys_full_text_policy(self) -> None:
@@ -112,54 +112,6 @@ class RssTests(unittest.TestCase):
         self.assertTrue(item.attributes["feed_recovered_invalid_utf8"])
         with self.assertRaisesRegex(FeedError, "invalid XML"):
             parse_feed(payload.replace(b"</item>", b""), self.source)
-
-    def test_jma_profile_retains_only_globally_significant_hazards_and_blocks_notifications(self) -> None:
-        payload = b'''<feed xmlns="http://www.w3.org/2005/Atom">
-        <entry><id>routine</id><title>Weather bulletin</title>
-        <summary><![CDATA[\xe3\x80\x90\xe7\xa5\x9e\xe5\xa5\x88\xe5\xb7\x9d\xe7\x9c\x8c\xe6\xb0\x97\xe8\xb1\xa1\xe8\xad\xa6\xe5\xa0\xb1\xe3\x83\xbb\xe6\xb3\xa8\xe6\x84\x8f\xe5\xa0\xb1\xe3\x80\x91\xe9\xab\x98\xe6\xb3\xa2\xe3\x81\xab\xe6\xb3\xa8\xe6\x84\x8f\xe3\x81\x97\xe3\x81\xa6\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84\xe3\x80\x82]]></summary>
-        <updated>2026-09-05T14:30:00Z</updated></entry>
-        <entry><id>exceptional</id><title>Emergency bulletin</title>
-        <summary><![CDATA[\xe3\x80\x90\xe5\xa4\xa7\xe6\xb4\xa5\xe6\xb3\xa2\xe8\xad\xa6\xe5\xa0\xb1\xe3\x80\x91\xe7\x9b\xb4\xe3\x81\xa1\xe3\x81\xab\xe9\x81\xbf\xe9\x9b\xa3\xe3\x81\x97\xe3\x81\xa6\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84\xe3\x80\x82]]></summary>
-        <updated>2026-09-05T14:31:00Z</updated></entry></feed>'''
-        source = replace(self.source, settings={
-            **self.source.settings,
-            "headline_from_summary": True,
-            "entry_filter_profile": "jma_global_significance",
-            "notification_eligible": False,
-        })
-        observations = parse_feed(payload, source)
-        self.assertEqual(["exceptional"], [item.external_id for item in observations])
-        self.assertIn("大津波警報", observations[0].title)
-        self.assertFalse(observations[0].attributes["notification_eligible"])
-
-    def test_jma_global_profile_drops_local_emergencies_and_keeps_mega_events(self) -> None:
-        entries = (
-            ("weather", "大雨特別警報", False),
-            ("volcano", "噴火警報（居住地域）", False),
-            ("early", "緊急地震速報（警報）", False),
-            ("tsunami", "津波警報", False),
-            ("major-tsunami", "大津波警報", True),
-            ("intensity", "最大震度６強を観測", True),
-            ("magnitude", "地震の規模はＭ8.2と推定", True),
-            ("nankai", "南海トラフ地震臨時情報（巨大地震警戒）", True),
-        )
-        body = "".join(
-            f"<entry><id>{entry_id}</id><title>JMA</title><summary>{summary}</summary>"
-            "<updated>2026-09-05T14:31:00Z</updated></entry>"
-            for entry_id, summary, _ in entries
-        )
-        source = replace(self.source, settings={
-            **self.source.settings,
-            "entry_filter_profile": "jma_global_significance",
-            "notification_eligible": False,
-        })
-        observations = parse_feed(
-            f'<feed xmlns="http://www.w3.org/2005/Atom">{body}</feed>'.encode(), source
-        )
-        self.assertEqual(
-            {entry_id for entry_id, _, retained in entries if retained},
-            {item.external_id for item in observations},
-        )
 
     def test_rejects_doctype_and_entities_in_all_encodings(self) -> None:
         document = '<!DOCTYPE rss [<!ENTITY x "expanded">]><rss><channel><item><title>&x;</title></item></channel></rss>'
@@ -286,7 +238,7 @@ class RssTests(unittest.TestCase):
         self.assertEqual(2, len(result.observations))
         source = replace(self.source, max_response_bytes=1024)
         opener.open.return_value = Response(b"<rss>" + b" " * 2000 + b"</rss>")
-        with self.assertRaisesRegex(FeedError, "decoded feed response"):
+        with self.assertRaisesRegex(FeedError, "decoded content exceeded"):
             RssCollector(source, opener=opener, resolver=resolver).fetch(self._state())
 
     def test_fallback_id_is_stable_when_date_is_missing(self) -> None:
@@ -387,6 +339,23 @@ class RssTests(unittest.TestCase):
         opener.open.side_effect = urllib.error.HTTPError(self.source.url, 304, "Not Modified", Message(), None)
         with self.assertRaisesRegex(FeedError, "freshness cannot be verified from HTTP 304"):
             self._content_age_fetch(self.payload, 86400, opener)
+
+    def test_a_date_in_the_future_does_not_hide_a_stopped_feed(self) -> None:
+        planned = b"<item><title>Next month</title><pubDate>Mon, 05 Oct 2026 08:00:00 GMT</pubDate></item>"
+        with self.assertRaisesRegex(FeedError, "content is stale"):
+            self._content_age_fetch(self.payload.replace(b"</channel>", planned + b"</channel>"), 86400)
+
+    def test_summaries_carry_neither_code_nor_glued_words(self) -> None:
+        payload = b"""<rss><channel><item><title>Launch</title><description><![CDATA[<script>setTimeout("redirect()", 3);
+        function redirect(){}</script><p>First.</p><p>Second.<br>Third &amp; last.</p>]]></description></item></channel></rss>"""
+        self.assertEqual("First. Second. Third & last.", parse_feed(payload, self.source)[0].summary)
+
+    def test_feeds_in_older_east_asian_encodings_are_read(self) -> None:
+        for encoding in ("GB2312", "Shift_JIS", "EUC-JP"):
+            text = "地震速報" if encoding != "GB2312" else "地震快讯"
+            payload = f'<?xml version="1.0" encoding="{encoding}"?><rss><channel><item><title>{text}</title></item></channel></rss>'.encode(encoding)
+            with self.subTest(encoding=encoding):
+                self.assertEqual(text, parse_feed(payload, self.source)[0].title)
 
     def test_undated_entries_cannot_mask_archived_feed(self) -> None:
         undated = b"<item><title>Undated item</title></item>"

@@ -284,12 +284,18 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(0, count)
             database.close()
 
+    def test_nested_bounded_repetitions_are_rejected_when_they_multiply(self) -> None:
+        with self.assertRaises(UnsafeRegexError):
+            compile_safe_regex(r"(?:a{0,20}){0,20}b")
+        for harmless in (r"(?:[5-9](?:\.\d+)?|[1-9]\d+)%", r"\bFed\b.{0,70}\brates?\b", r"(?:\w{1,20} ){0,3}war"):
+            compile_safe_regex(harmless)
+
     def test_unsafe_regex_is_rejected(self) -> None:
         with self.assertRaises(UnsafeRegexError):
             compile_safe_regex(r"(a+)+$")
         self.assertIsNotNone(compile_safe_regex(r"(?:breaking|urgent)\b"))
 
-    def test_enabled_experimental_source_fails_closed(self) -> None:
+    def test_unknown_source_kind_fails_closed(self) -> None:
         config = source("mqtt", {})
         with self.assertRaises(AdapterError):
             build_collector(config)

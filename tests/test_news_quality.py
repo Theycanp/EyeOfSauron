@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import math
 import unittest
+from typing import Mapping, Sequence
 
-from argus.analysis import analyze_observation, merge_advisory_analysis
+from argus.analysis import analyze_observation
 from argus.coverage_model import CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
-from argus.event_similarity import CorpusWeights, EventGrouper, GroupingPolicy, group_reports, report_similarity, vectorize
+from argus.event_similarity import CorpusWeights, EventGrouper, GroupingPolicy, report_issuer, report_similarity, vectorize
 from argus.news_assessment import (
     ReportSignal, assess_news, event_salience, extract_casualties, importance_from_salience, largest_amount_usd_billions,
 )
@@ -16,6 +17,21 @@ from argus.news_evaluation import DayLabels, DayOutput, auc, average, bcubed, ev
 from argus.news_text import extract_features
 
 from helpers import observation
+
+
+def group_reports(rows: Sequence[Mapping[str, object]], weights: CorpusWeights,
+                  policy: GroupingPolicy | None = None) -> dict[int, str]:
+    """Group rows in publication order; the way the event pool does without a database."""
+    grouper = EventGrouper(weights, policy)
+    result: dict[int, str] = {}
+    for row in sorted(rows, key=lambda item: (int(item["published_at"]), int(item["id"]))):  # type: ignore[call-overload]
+        at, identifier = int(row["published_at"]), int(row["id"])  # type: ignore[call-overload]
+        vector = vectorize(str(row["title"]), str(row.get("summary", "")), weights, issuer=report_issuer(row))
+        group, _ = grouper.match(vector, at)
+        key = group.key if group is not None else f"g{identifier}"
+        grouper.insert(key, str(identifier), vector, at, str(row.get("publisher", "")))
+        result[identifier] = key
+    return result
 
 
 class TextFeatureTests(unittest.TestCase):
@@ -134,13 +150,24 @@ class AssessmentTests(unittest.TestCase):
         analysis = analyze_observation(item)
         self.assertIsNotNone(analysis.salience)
         self.assertEqual("digest", analysis.handling)
-        merged = merge_advisory_analysis(analysis, {"importance": 1, "urgency": 1, "relevance": 1, "confidence": 0.9})
-        self.assertEqual((analysis.salience, "digest"), (merged.salience, merged.handling))
 
     def test_routine_item_is_archived_even_with_a_high_source_default(self) -> None:
         item = observation("y", "Decision: Company Names Tribunal decision: Example Ltd", source_id="uk_government_government")
         item.attributes.update({"source_kind": "rss", "source_tier": "primary", "importance": 5, "relevance": 5})
         self.assertEqual("archive", analyze_observation(item).handling)
+
+
+class FigureTests(unittest.TestCase):
+    def test_a_war_on_seaweed_is_no_war(self) -> None:
+        self.assertLess(assess_news("Mexico Declares War on Seaweed").salience, 30)
+        self.assertGreater(assess_news("Russia declares war on Ukraine").salience, 70)
+
+    def test_a_stronger_earthquake_weighs_more(self) -> None:
+        self.assertGreater(assess_news("M 8.0 - off the coast of Chile").salience, assess_news("M 7.0 - off the coast of Chile").salience + 5)
+
+    def test_a_stated_number_beats_a_vague_one(self) -> None:
+        self.assertEqual(24, extract_casualties("24 killed as ferry sinks, dozens of passengers missing"))
+        self.assertGreater(extract_casualties("Dozens killed as ferry sinks"), 10)
 
 
 class GroupingTests(unittest.TestCase):
@@ -187,6 +214,17 @@ class GroupingTests(unittest.TestCase):
         bare = vectorize("Monetary policy decisions", "", weights)
         issued = vectorize("Monetary policy decisions", "", weights, issuer="European Central Bank")
         self.assertGreater(report_similarity(news, issued), report_similarity(news, bare))
+
+
+class OfficialNoticeTests(unittest.TestCase):
+    def test_the_wording_of_notices_says_nothing_about_their_subject(self) -> None:
+        def alike(one: str, other: str) -> float:
+            weights = CorpusWeights()
+            return report_similarity(vectorize(one, "", weights), vectorize(other, "", weights))
+        question = "商务部新闻发言人就对美两起贸易壁垒调查有关情况答记者问"
+        self.assertLess(alike("商务部新闻发言人就美拟签署《2026年出口管制现代化法案》答记者问", question), 0.1)
+        self.assertLess(alike("国务院办公厅关于印发体育强国建设纲要的通知", "国务院办公厅关于印发国家残疾预防行动计划的通知"), 0.1)
+        self.assertGreater(alike(question, "中国商务部：将适时公布对美两起贸易壁垒调查结论"), 0.5)
 
 
 class CoverageModelTests(unittest.TestCase):

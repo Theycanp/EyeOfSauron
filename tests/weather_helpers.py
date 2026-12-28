@@ -58,7 +58,7 @@ def current(now: int, temperature: float = 0.0, **values: object) -> CurrentWeat
 
 
 def warning(identifier: str, now: int, *, color: str = "yellow", kind: str = "大风", message: str = "alert",
-            supersedes: tuple[str, ...] = (), sender: str = "昌平区气象台", hours: float = 12) -> OfficialWeatherAlert:
+            supersedes: tuple[str, ...] = (), sender: str = "东城区气象台", hours: float = 12) -> OfficialWeatherAlert:
     return OfficialWeatherAlert(
         alert_id=identifier, issued_at=now, expires_at=now + int(hours * HOUR), message_type=message, supersedes=supersedes,
         severity="", color=color, kind=kind, headline=f"{sender}发布{kind}预警", description=f"{sender}预计有{kind}。",

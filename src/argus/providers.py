@@ -35,8 +35,6 @@ class SourceCapability(StrEnum):
     MARKET_QUOTES = "market_quotes"
     HOST_HEALTH = "host_health"
     STATEFUL_INCIDENTS = "stateful_incidents"
-    SENSOR_EVENTS = "sensor_events"
-    OUTBOUND_LIVENESS = "outbound_liveness"
 
 
 class TestMode(StrEnum):
@@ -44,7 +42,6 @@ class TestMode(StrEnum):
     READ_ONLY_API = "read_only_api"
     READ_ONLY_MAILBOX = "read_only_mailbox"
     LOCAL_PROBE = "local_probe"
-    CONFIG_ONLY = "config_only"
 
 
 class UrlMode(StrEnum):
@@ -269,13 +266,6 @@ _LOCAL_PROBE = ProviderTestStrategy(
     requires_credentials=False,
     description="Run local probes without changing units, sockets, filesystems, or host state.",
 )
-_CONFIG_ONLY = ProviderTestStrategy(
-    TestMode.CONFIG_ONLY,
-    side_effect_free=True,
-    requires_credentials=False,
-    description="Validate configuration only; no runtime collector is currently registered.",
-)
-
 
 def _field(
     name: str,
@@ -300,6 +290,22 @@ def _field(
     )
 
 
+# Feeds and official lists share one reader, so they share its settings.
+_READER_FIELDS = (
+    _field("max_content_age_seconds", "integer", default=0, minimum=0, maximum=31536000,
+           description="Maximum age of the newest dated entry; zero disables content freshness checks."),
+    # Texts are cut at 40,000 characters; larger values stay valid for older configurations.
+    _field("content_max_characters", "integer", default=40000, minimum=1000, maximum=200000),
+    _field("content_max_response_bytes", "integer", default=4194304, minimum=1024, maximum=10485760),
+    _field("content_timeout_seconds", "integer", default=20, minimum=1, maximum=120),
+    _field("headline_from_summary", "boolean", default=False,
+           description="Use actual bulletin text when feed titles only identify a category."),
+    _field("entry_filter_profile", "string", default="",
+           description="Reviewed server-side retention profile for unusually noisy feeds."),
+    _field("notification_eligible", "boolean", default=True,
+           description="Whether observations from this source may directly trigger notifications."),
+)
+
 DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
     ProviderSpec(
         "official_list",
@@ -311,8 +317,8 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
                    description="Exact HTTPS article directory prefixes; only dated links are collected."),
             _field("timezone", "string", default="UTC"),
             _field("index_format", "string", default="html"),
-            _field("max_content_age_seconds", "integer", default=0, minimum=0, maximum=31536000),
             _field("content_policy", "string", default="public_document_full_text"),
+            *_READER_FIELDS,
         ),
         (),
         _READ_ONLY_FETCH,
@@ -323,19 +329,9 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
         frozenset({SourceCapability.FEED_ITEMS, SourceCapability.NEWS_ITEMS}),
         UrlMode.REQUIRED,
         (
-            _field("max_content_age_seconds", "integer", default=0, minimum=0, maximum=31536000,
-                   description="Maximum age of the newest dated entry; zero disables content freshness checks."),
             _field("content_policy", "string", default="feed_metadata_and_original_link_only",
                    description="Metadata-only, authorized feed full text, or public official document extraction."),
-            _field("content_max_characters", "integer", default=100000, minimum=1000, maximum=200000),
-            _field("content_max_response_bytes", "integer", default=4194304, minimum=1024, maximum=10485760),
-            _field("content_timeout_seconds", "integer", default=20, minimum=1, maximum=120),
-            _field("headline_from_summary", "boolean", default=False,
-                   description="Use actual bulletin text when feed titles only identify a category."),
-            _field("entry_filter_profile", "string", default="",
-                   description="Reviewed server-side retention profile for unusually noisy feeds."),
-            _field("notification_eligible", "boolean", default=True,
-                   description="Whether observations from this source may directly trigger notifications."),
+            *_READER_FIELDS,
         ),
         (),
         _READ_ONLY_FETCH,
@@ -355,6 +351,16 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
         frozenset({SourceCapability.HOT_TOPICS}),
         UrlMode.REQUIRED,
         (_field("board_format", "string", required=True, description="Reviewed parser for this public hot list."),),
+        (),
+        _READ_ONLY_FETCH,
+    ),
+    ProviderSpec(
+        "quotes",
+        "市场行情（免密钥）",
+        frozenset({SourceCapability.MARKET_QUOTES}),
+        UrlMode.NONE,
+        (_field("watch", "string_array", default=(),
+                description="在默认的指数、汇率、商品之外关注的品种，每行一个：代码|名称|幅度，例如 usNVDA|英伟达|8；写默认品种的代码可以改它的幅度。"),),
         (),
         _READ_ONLY_FETCH,
     ),
@@ -430,31 +436,18 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
             _field("inode_used_percent", "number", default=90.0, minimum=0.1, maximum=100.0),
             _field("memory_used_percent", "number", default=90.0, minimum=0.1, maximum=100.0),
             _field("load1", "number", minimum=0.01, maximum=1000000.0),
-            _field("load_sustain_seconds", "integer", default=300, minimum=0, maximum=86400),
+            _field("load_sustain_seconds", "integer", default=1800, minimum=0, maximum=86400),
+            _field("watch_failed_units", "boolean", default=False,
+                   description="Report any systemd unit that stays failed, not only the listed ones."),
+            _field("backup_status_file", "string", default="",
+                   description="JSON written by the daily backup after a verified run; empty disables the check."),
+            _field("backup_max_age_hours", "number", default=36.0, minimum=1.0, maximum=720.0),
+            _field("certificate_host", "string", default="",
+                   description="host or host:port whose TLS certificate must not run out."),
             _field("allowed_listen_ports", "listen_endpoint_array", default=()),
             _field("required_listen_ports", "listen_endpoint_array", default=()),
         ),
         (),
         _LOCAL_PROBE,
-    ),
-    ProviderSpec(
-        "mqtt",
-        "MQTT sensor events",
-        frozenset({SourceCapability.SENSOR_EVENTS, SourceCapability.STATEFUL_INCIDENTS}),
-        UrlMode.NONE,
-        (),
-        (),
-        _CONFIG_ONLY,
-        runtime_collector=False,
-    ),
-    ProviderSpec(
-        "heartbeat",
-        "External heartbeat",
-        frozenset({SourceCapability.OUTBOUND_LIVENESS}),
-        UrlMode.NONE,
-        (),
-        (),
-        _CONFIG_ONLY,
-        runtime_collector=False,
     ),
 ))

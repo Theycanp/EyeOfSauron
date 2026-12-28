@@ -9,9 +9,9 @@ from datetime import datetime, time
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-DEFAULT_LOCATION = ("北京邮电大学沙河校区", 40.1561163, 116.2835626)
-OPEN_METEO_CREDIT = "Open-Meteo (CC BY 4.0) https://open-meteo.com/"
-QWEATHER_CREDIT = "和风天气 https://developer.qweather.com/attribution.html"
+DEFAULT_LOCATION = ("北京", 39.9042, 116.4074)
+OPEN_METEO_CREDIT = "Open-Meteo"
+QWEATHER_CREDIT = "和风天气"
 
 _TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
@@ -38,7 +38,7 @@ class WeatherSubscription:
 
     @property
     def place(self) -> str:
-        """The most specific part of a label such as ``北京市 · 昌平``."""
+        """The most specific part of a label such as ``北京市 · 东城``."""
         parts = [part.strip() for part in self.label.split("·") if part.strip()]
         return parts[-1] if parts else self.label
 

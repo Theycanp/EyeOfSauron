@@ -14,7 +14,7 @@ from argus.database import SCHEMA_VERSION, Database
 from argus.weather import WeatherAlertSettings, WeatherError, WeatherNotice, wind_scale
 from argus.weather_rules import WeatherMemory
 from test_news_quality_operations import load
-from weather_helpers import DAY, HOUR, ZONE, at, current, outlook
+from weather_helpers import DAY, ZONE, at, current, outlook
 
 
 class WeatherStoreTests(unittest.TestCase):
@@ -37,8 +37,8 @@ class WeatherStoreTests(unittest.TestCase):
         return self.database.connection.execute("SELECT * FROM alerts ORDER BY id").fetchall()
 
     def test_default_place_and_short_name(self) -> None:
-        self.assertEqual("北京邮电大学沙河校区", self.place.label)
-        self.assertEqual("昌平", replace(self.place, label="北京市 · 昌平").place)
+        self.assertEqual("北京", self.place.label)
+        self.assertEqual("东城", replace(self.place, label="北京市 · 东城").place)
 
     def test_settings_are_validated_versioned_and_audited(self) -> None:
         settings = asdict(self.store.settings())
@@ -115,7 +115,7 @@ class WeatherStoreTests(unittest.TestCase):
     def test_accuracy_compares_forecasts_on_record_with_readings(self) -> None:
         self.store.record_observations(self.place, [
             current(at(day, hour), -5 if hour < 12 else 5, precipitation=1.0 if (day, hour) == (1, 15) else 0.0)
-            for day in range(0, 3) for hour in range(24)])
+            for day in range(0, 4) for hour in range(24)])
         today = date(2026, 12, 28)
         days = [outlook("2026-12-29", low=-6.0, high=7.0, wet_probability=80), outlook("2026-12-30", low=-5.0, high=5.0, wet_probability=80)]
         self.store.log_forecast(self.place, "eos", days, today, at(0, 20))
@@ -149,6 +149,7 @@ class WeatherUpgradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.db"
             Database(path).close()
+            load("downgrade_audit_schema").downgrade(path, apply=True)
             self.assertEqual(32, module.downgrade(path, apply=True)["schema"])
             soon = at(0, 0) + 10 * 365 * DAY
             with sqlite3.connect(path) as connection:
@@ -168,6 +169,7 @@ class WeatherUpgradeTests(unittest.TestCase):
                 self.assertEqual([], database.connection.execute("PRAGMA foreign_key_check").fetchall())
             finally:
                 database.close()
+            load("downgrade_audit_schema").downgrade(path, apply=True)
             self.assertEqual({"applied": False, "schema": 33}, {key: module.downgrade(path, apply=False)[key] for key in ("applied", "schema")})
             self.assertTrue(module.downgrade(path, apply=True)["applied"])
             with sqlite3.connect(path) as connection:

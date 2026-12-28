@@ -9,7 +9,7 @@ const hours: WeatherHour[] = [
   { at: start + 3600, temperature: 0, precipitation: 1.2, rain_probability: 80, phase: 'snow', weather_code: 73, condition: '中雪' },
   { at: start + 7200, temperature: 2, precipitation: 0, rain_probability: 10, weather_code: 0 },
 ]
-const props = { timezone: 'Asia/Shanghai', now: start }
+const props = { timezone: 'Asia/Shanghai', now: start, start, title: '今天' }
 
 describe('ForecastChart', () => {
   it('lets the reader inspect a snow hour without mixing temperature and rain scales', () => {
@@ -40,16 +40,24 @@ describe('ForecastChart', () => {
     expect(screen.getByLabelText('选中小时天气')).toHaveTextContent('06:00')
   })
 
-  it('leaves out past hours and does not invent a forecast', () => {
+  it('draws the high and low as faint lines and names the rain', () => {
+    render(<ForecastChart {...props} hours={hours} />)
+    expect(screen.getByText('最高 2°')).toBeVisible()
+    expect(screen.getByText('最低 -2°')).toBeVisible()
+    expect(screen.getByText('大雪')).toBeVisible()
+    expect(screen.getByText('今天 06:00—次日 06:00')).toBeVisible()
+  })
+
+  it('leaves out hours of other days and does not invent a forecast', () => {
     render(<ForecastChart {...props} hours={[{ ...hours[0]!, at: start - 3600 }]} />)
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
     expect(screen.getByText(/暂无逐小时预报/)).toBeVisible()
   })
 
-  it('names the day after midnight and says when two days stay dry', () => {
+  it('covers six to six, names the day after midnight and says when it stays dry', () => {
     render(<ForecastChart {...props} hours={Array.from({ length: 48 }, (_, index) => ({ ...hours[0]!, at: start + index * 3600 }))} />)
-    expect(screen.getByText('未来 48 小时无明显降水')).toBeVisible()
-    fireEvent.change(screen.getByRole('slider'), { target: { value: '30' } })
-    expect(screen.getByLabelText('选中小时天气')).toHaveTextContent(/周. 12:00/)
+    expect(screen.getByText('无明显降水')).toBeVisible()
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '23' } })
+    expect(screen.getByLabelText('选中小时天气')).toHaveTextContent(/周. 05:00/)
   })
 })

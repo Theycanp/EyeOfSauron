@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -110,7 +110,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(self.sent()))
         self.assertTrue(self.sent()[0].startswith("daily:今天 -5~5℃ 晴"))
         message = self.database.connection.execute("SELECT message FROM alerts").fetchone()[0]
-        for expected in ("现在", "空气优（AQI 32）", "未来三天", "日出 07:36", "和风天气"):
+        for expected in ("现在", "空气优（AQI 32）", "未来三天", "日出 07:35", "和风天气"):
             self.assertIn(expected, message)
         self.engine = self.make()
         await self.until(12, step=1200)
@@ -196,7 +196,9 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.now = at(0, 7.5)
         await self.engine.step()
         self.assertEqual(1, len(self.sent()))
-        self.assertIn("模型估计", self.database.connection.execute("SELECT message FROM alerts").fetchone()[0])
+        message = self.database.connection.execute("SELECT message FROM alerts").fetchone()[0]
+        self.assertIn("空气质量预计达到中度污染（AQI 约 180）", message)
+        self.assertEqual(1, message.count("AQI"), "said once")
 
     async def test_local_hourly_forecast_carries_on_when_the_models_are_away(self) -> None:
         self.forecast.members = RuntimeError("down")
@@ -224,7 +226,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         rain = {at(1, 10): 2.0, at(1, 11): 2.0}
         self.forecast.members = tuple(member(name, low=5, high=15, rain=rain) for name in "abc")
         await self.until(20.6, step=1200)
-        self.assertEqual("evening:明天有雨 · 北京邮电大学沙河校区", self.sent()[-1])
+        self.assertEqual("evening:明天有雨 · 北京", self.sent()[-1])
         self.now = at(1, 9.7)
         self.local.replies["fetch_minutely"] = lambda now: nowcast(now, {20: 0.3, 25: 0.3})
         await self.engine.step()
@@ -236,7 +238,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         await self.until(9, step=600)
         self.assertEqual(["daily"], [item.split(":")[0] for item in self.sent()])
         message, priority = self.database.connection.execute("SELECT message,priority FROM alerts").fetchone()
-        self.assertIn("提前注意：周四（12月31日）降温", message)
+        self.assertIn("提前注意：后天（周三）降温", message)
         self.assertEqual(4, priority)
 
     async def test_severe_weather_that_appears_at_night_does_not_wait_for_the_morning(self) -> None:
@@ -260,7 +262,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("上海", self.sent()[1])
 
     async def test_lost_hourly_air_forecast_keeps_the_last_one(self) -> None:
-        hours = tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(6))
+        hours = tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(8, 14))
         self.local.replies["fetch_air_quality"] = lambda now: AirQuality(now, 90, "良", hours=hours)
         await self.engine.step()
         self.local.replies["fetch_air_quality"] = lambda now: AirQuality(now, 95, "良")
@@ -342,7 +344,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.database.connection.execute("UPDATE weather_state SET hazard_state_json='{\"version\":2,\"alerts_ready\":true}'")
         self.database.connection.commit()
         await self.engine.step()
-        self.assertEqual(["official:大风橙色预警 · 北京邮电大学沙河校区"], self.sent())
+        self.assertEqual(["official:大风橙色预警 · 北京"], self.sent())
 
     async def test_moving_refetches_everything_at_once(self) -> None:
         await self.engine.step()
@@ -359,11 +361,11 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_evening_forecasts_go_on_record_once(self) -> None:
         await self.until(20.9, step=1200)
         rows = self.database.connection.execute("SELECT provider,COUNT(*) FROM weather_forecast_log GROUP BY provider").fetchall()
-        self.assertEqual({"eos": 3, "qweather": 2, "single_model": 3}, {row[0]: row[1] for row in rows})
+        self.assertEqual({"eos": 3, "qweather": 1, "single_model": 3}, {row[0]: row[1] for row in rows})
 
     async def test_bad_air_forecast_for_tomorrow(self) -> None:
         self.local.replies["fetch_air_quality"] = lambda now: AirQuality(
-            now, 90, "良", hours=tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(6)))
+            now, 90, "良", hours=tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(8, 14)))
         await self.until(20.6, step=1200)
         self.assertIn("空气重度污染", " ".join(self.sent()))
 

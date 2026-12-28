@@ -12,15 +12,20 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from argus.content import (
+    MAX_DOCUMENT_CHARACTERS,
     ContentDocumentDraft,
     ContentFetchError,
     ContentFetchRequest,
     ContentLevel,
     PublicDocumentFetcher,
+    article_text,
     content_availability,
     content_host_backoff_seconds,
+    lead_text,
     plain_text,
     public_document_url,
+    summary_says_nothing,
+    supports_public_document_fetch,
 )
 from argus.database import Database, SCHEMA_VERSION
 from argus.models import FeedFetchResult
@@ -190,6 +195,39 @@ class ContentExtractionTests(unittest.TestCase):
             )
             self.assertEqual({"level": level, "fetch_outcome": "blocked", "has_full_text": has_full}, state)
 
+    def test_pages_that_never_work_are_not_asked_for(self) -> None:
+        for url, expected in (
+            ("https://earthquake.usgs.gov/earthquakes/eventpage/us7000abcd", False),
+            ("https://ec.europa.eu/commission/presscorner/detail/en/fs_26_1900", False),
+            ("https://ec.europa.eu/commission/presscorner/detail/en/ip_26_1900", True),
+        ):
+            self.assertEqual(expected, supports_public_document_fetch(url), url)
+
+    def test_the_announcement_begins_behind_the_menu(self) -> None:
+        page = "\n\n".join(["国内成品油价格调整-国家发展和改革委员会", "首页 > 新闻动态 > 新闻发布", "国内成品油价格调整", "发布时间：2026/12/24", "[ 打印 ]",
+                            "自12月24日24时起，国内汽、柴油（标准品）价格每吨分别下调275元、270元。", "相关部门要加大市场监督检查力度，维护正常市场秩序。", "附件：", "排行榜"])
+        lead = lead_text(page, "国内成品油价格调整")
+        self.assertTrue(lead.startswith("自12月24日24时起"))
+        self.assertNotIn("附件", lead)
+        self.assertTrue(article_text(page, "国内成品油价格调整").startswith("自12月24日24时起"))
+        boilerplate = "The Federal Reserve, the central bank of the United States, provides the nation with a safe and stable financial system."
+        news = "The Federal Reserve Board on Thursday announced that it had prohibited a former employee from the banking industry."
+        fed = "\n\n".join(["Skip to main content", boilerplate, "Press Release", news])
+        self.assertEqual(news, lead_text(fed, "Board issues action", other_pages=[boilerplate + "\n\nAnother page"]))
+        # A PDF breaks its lines anywhere.
+        self.assertEqual("Today, the European Commission disbursed more than 38 billion euros to Bulgaria, Croatia, Greece, "
+                         "Hungary, the Netherlands and Poland to support key investments.",
+                         lead_text("Press\n\nToday, the European Commission disbursed more than 38 billion euros to Bulgaria, Croatia, Greece,\n\n"
+                                   "Hungary, the Netherlands and Poland to support key investments.", "Commission disburses"))
+        self.assertEqual("", lead_text("Home\n\nMenu\n\nFull Text [PDF 339KB]", "Speech by the Governor"))
+
+    def test_a_summary_that_repeats_the_headline_says_nothing(self) -> None:
+        for title, summary, expected in (
+            ("Alert: Flooding", "", True), ("Alert: Flooding", "Alert: flooding", True),
+            ("Alert: Flooding", "The post Alert: Flooding appeared first on U.S. Embassy.", True), ("Alert: Flooding", "Roads are closed in two counties.", False),
+        ):
+            self.assertEqual(expected, summary_says_nothing(title, summary), summary)
+
     @staticmethod
     def _item(
         *, url: str = "https://official.example/document", max_response_bytes: int = 4096
@@ -242,7 +280,6 @@ class ContentPersistenceTests(unittest.TestCase):
             "eos",
         )
         status = self.database.status()["content"]
-        self.assertEqual(1, status["documents"]["excerpt"])
         self.assertEqual({}, status["fetch_jobs"])
 
     def test_new_item_has_durable_lease_retry_completion_and_detail(self) -> None:
@@ -437,6 +474,111 @@ class ContentPersistenceTests(unittest.TestCase):
             first, "short", NOW + 2, NOW + 10, retryable=False, failure_kind="empty_content"
         )
         self.assertIsNotNone(self.database.claim_content_fetch(NOW + 3))
+
+    # --- one text for each address, kept as long as it is of use ---------------
+    def _bring(self, now: int, *items) -> None:  # type: ignore[no-untyped-def]
+        self.database.record_source_success("bloomberg_markets", FeedFetchResult(items, None, None), RuleSet(()), now, "eos")
+
+    def _official(self, identity: str, url: str = "", title: str = "", at: int = NOW):  # type: ignore[no-untyped-def]
+        url = url or f"https://official.example/{identity}"
+        return replace(observation(identity, title or f"Official notice number {identity}", timestamp=at), url=url,
+                       content_fetch=ContentFetchRequest(url, ("official.example",)))
+
+    def _complete(self, now: int, body: str) -> None:
+        job = self.database.claim_content_fetch(now)
+        assert job is not None
+        self.assertTrue(self.database.complete_content_fetch(job, ContentDocumentDraft(ContentLevel.FULL_TEXT, "public_html", body, canonical_url=job.request.url), now))
+
+    def _texts(self) -> list[str]:
+        return [row[0] for row in self.database.connection.execute("SELECT body FROM content_documents ORDER BY id")]
+
+    def test_a_bare_title_gets_its_first_paragraph_as_summary(self) -> None:
+        self._bring(NOW)
+        self._bring(NOW + 1, self._official("1", title="Rate decision of the board"))
+        paragraph = "The board decided today to lower the key interest rate by a quarter of a percentage point to three percent."
+        self._complete(NOW + 2, f"Home\n\nMenu\n\nRate decision of the board\n\n{paragraph}\n\nContact")
+        self.assertEqual(paragraph, self.database.connection.execute("SELECT summary FROM observations").fetchone()[0])
+        self.assertTrue(self.database.get_analysis_text(1, max_chars=4000).startswith(paragraph))
+
+    def test_the_feed_words_are_not_stored_twice_but_still_shown(self) -> None:
+        self._bring(NOW)
+        self.database.record_source_success("bloomberg_markets", FeedFetchResult((observation("x", "Breaking: emergency meeting", "Feed excerpt"),), None, None),
+                                            self.rules, NOW + 1, "eos")
+        self.assertEqual([], self._texts())
+        detail = self.database.get_alert_detail(int(self.database.list_alerts()[0]["id"]))
+        assert detail is not None
+        self.assertEqual([("excerpt", "Feed excerpt")], [(item["level"], item["body"]) for item in detail["documents"]])
+
+    def test_two_sources_share_one_text_and_a_revision_replaces_it(self) -> None:
+        self._bring(NOW)
+        page = "https://official.example/page"
+        self._bring(NOW + 1, self._official("a", page, "Bridge collapse injures 3 people"))
+        self._complete(NOW + 2, "First version of the page. " * 8)
+        self._bring(NOW + 3, self._official("b", page, "Same page in another list"))
+        self.assertIsNone(self.database.claim_content_fetch(NOW + 4))
+        self.assertTrue(self.database.get_analysis_text(2, max_chars=20).startswith("First version"))
+        self._bring(NOW + 5, self._official("a", page, "Bridge collapse injures 80 people"))
+        self._complete(NOW + 6, "Second version of the page. " * 8)
+        self.assertEqual(1, len(self._texts()))
+        for identity in (1, 2, 3):
+            self.assertTrue(self.database.get_analysis_text(identity, max_chars=20).startswith("Second version"))
+
+    def test_the_same_notice_behind_many_addresses_is_not_a_text(self) -> None:
+        self._bring(NOW)
+        self._bring(NOW + 1, *(self._official(str(index)) for index in range(4)))
+        for index in range(4):
+            self._complete(NOW + 2 + index, "The application supports most recent browsers, view supported browsers. " * 2)
+        self.assertEqual(2, len(self._texts()))
+        states = [tuple(row) for row in self.database.connection.execute("SELECT status,failure_kind FROM content_fetch_jobs ORDER BY id")]
+        self.assertEqual([("completed", None)] * 2 + [("dead", "placeholder")] * 2, states)
+
+    def test_a_site_that_refuses_every_page_is_asked_once_a_week(self) -> None:
+        self._bring(NOW)
+        now = NOW
+        for index in range(5):
+            now += 7200
+            self._bring(now, self._official(f"r{index}", at=now))
+            job = self.database.claim_content_fetch(now)
+            assert job is not None
+            self.database.fail_content_fetch(job, "refused", now, now, retryable=False, failure_kind="http_403")
+        self._bring(now + 7200, self._official("r5", at=now + 7200))
+        self.assertEqual(5, self.database.connection.execute("SELECT COUNT(*) FROM content_fetch_jobs").fetchone()[0])
+        self._bring(now + 8 * 86400, self._official("r6", at=now + 8 * 86400))
+        self.assertEqual(6, self.database.connection.execute("SELECT COUNT(*) FROM content_fetch_jobs").fetchone()[0])
+
+    def test_a_job_that_never_comes_back_ends(self) -> None:
+        self._bring(NOW)
+        self._bring(NOW + 1, self._official("1"))
+        claimed = [self.database.claim_content_fetch(NOW + index * 100, lease_seconds=60) for index in range(1, 9)]
+        self.assertEqual(5, sum(item is not None for item in claimed))
+        self.assertEqual("dead", self.database.connection.execute("SELECT status FROM content_fetch_jobs").fetchone()[0])
+
+    def test_old_texts_leave_in_small_steps_unless_somebody_cited_them(self) -> None:
+        self._bring(NOW)
+        for index in range(1000):
+            self.database.connection.execute(
+                "INSERT INTO observations(id,source_id,publisher,dedupe_scope,external_id,published_at,fetched_at,title,summary,url,attributes_json) "
+                "VALUES(?,'s','P','s',?,?,?,'t','','','{}')", (index + 1, str(index), NOW, NOW + (25 * 86400 if index % 2 else 0)))
+            for level in ("full_text", "excerpt"):
+                self.database.connection.execute(
+                    "INSERT INTO content_documents(observation_id,level,source_method,body,media_type,content_hash,rights_policy,fetched_at,created_at) "
+                    "VALUES(?,?,'x','body','text/plain','h','r',0,0)", (index + 1, level))
+        self.database.connection.execute(
+            "INSERT INTO alerts(observation_id,rule_id,dedupe_key,topic,title,message,priority,tags_json,click_url,status,next_attempt_at,created_at,"
+            "notification_category) VALUES(1,'r','k','eos','t','m',3,'[]','','delivered',0,0,'news')")
+        self.database.connection.commit()
+        now, removed = NOW + 30 * 86400, []
+        while not removed or self.database._trim_position:
+            before = len(self._texts())
+            self.assertIsNone(self.database.claim_content_fetch(now))
+            removed.append(before - len(self._texts()))
+        self.assertLessEqual(max(removed), 400)
+        self.assertGreater(len(removed), 4)
+        self.assertEqual(501, len(self._texts()))
+
+    def test_a_text_has_a_size_nobody_exceeds(self) -> None:
+        self.assertLessEqual(MAX_DOCUMENT_CHARACTERS, 40_000)
+        self.assertLessEqual(len(plain_text("<p>" + "word " * 20_000 + "</p>")), 40_000)
 
     def test_schema_thirteen_migrates_content_tables(self) -> None:
         copied = Path(self.temporary.name) / "schema13.db"

@@ -9,7 +9,7 @@ _URL_QUERY = re.compile(r"(https?://[^\s?#]+)\?[^\s]+", re.IGNORECASE)
 _URL_USERINFO = re.compile(r"(https?://)[^\s/@]+@", re.IGNORECASE)
 _AUTHORIZATION = re.compile(r"(?i)\b(?:bearer|basic)\s+[^\s,;\"']+")
 _SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b(token|password|passwd|secret|authorization|api[_-]?key)\s*[:=]\s*[^\s,;]+"
+    r"""(?i)\b(token|password|passwd|secret|authorization|api[_-]?key)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;]+)"""
 )
 
 

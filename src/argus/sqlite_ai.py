@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
     from .database import Database
 
 
-PURPOSES = ("push", "digest", "link", "social", "summary", "trial")
+PURPOSES = ("triage", "push", "digest", "link", "social", "summary", "trial")
 
 
 class AiSettingsConflict(ValueError):
@@ -68,6 +69,22 @@ def migrate_ai(database: Database) -> None:
                 "INSERT OR IGNORE INTO ai_settings(id,payload_json,revision,updated_by,updated_at) VALUES(1,?,1,?,?)",
                 (json.dumps(settings.to_payload(), ensure_ascii=False, sort_keys=True), row[1], row[2]))
         connection.execute("PRAGMA user_version=31")
+
+
+def extend_ai(connection: sqlite3.Connection) -> None:
+    """Schema 34: grading headlines is a purpose of its own in the call journal."""
+    present = {str(row[1]) for row in connection.execute("PRAGMA table_info(observations)")}
+    if "triage" not in present:
+        connection.execute("ALTER TABLE observations ADD COLUMN triage INTEGER")
+    definition = str(connection.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_calls'").fetchone()[0])
+    if "'triage'" in definition:
+        return
+    connection.execute(definition.replace("ai_calls", "ai_calls_next", 1).replace("IN ('push'", "IN ('triage','push'", 1))
+    connection.execute("INSERT INTO ai_calls_next SELECT * FROM ai_calls")
+    connection.execute("DROP TABLE ai_calls")
+    connection.execute("ALTER TABLE ai_calls_next RENAME TO ai_calls")
+    connection.execute("CREATE INDEX IF NOT EXISTS ai_calls_day_idx ON ai_calls(budget_day,purpose)")
+    connection.execute("CREATE INDEX IF NOT EXISTS ai_calls_created_idx ON ai_calls(created_at)")
 
 
 class SQLiteAi:

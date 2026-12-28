@@ -29,18 +29,19 @@ creates another revision; it never edits history.
   application cannot change ntfy ACLs; provision matching write-only permissions
   first. The default topic must be in this list. See `NOTIFICATIONS.md`.
 
-- `[digest].enabled`: daily digest scheduler.
-- `[digest].api_summary`: optional remote AI synthesis after deterministic
-  selection. Disabling this still produces algorithmic digests.
-- `[digest].notify`: enqueue digest notifications.
-- `[digest].item_limit`: hard safety ceiling. Actual daily count is adaptive.
-- `analysis.enabled`: analysis subsystem master switch.
-- `analysis.api_enabled`: remote OpenAI-compatible adapter availability.
-- `analysis.api_triage_enabled`: per-observation remote advisory calls; normally off.
-- `analysis.local_enabled`: local-model adapter; normally off until evaluated.
-- `analysis.shadow_mode`: retain model advice without changing deterministic fields.
+- `[digest].enabled`, `daily_time`, `timezone`: when the digest is written.
+- `[digest].api_summary`: whether a model writes the overview; without it the digest is the
+  list of headlines.
+- `[digest].notify`: whether it goes to the phone. `item_limit` is a ceiling, not a target.
+- `analysis.enabled` and `analysis.api_enabled`: whether models are used at all;
+  `api_base_url` and `api_key_env` say where. `api_model` and `api_model_fallbacks` only seed
+  the digest's choice: models are chosen on the console, see `AI_MODELS.md`.
+- `analysis.region_weights`: how much a region interests the reader, see below.
+- Files and stored revisions may still hold settings of parts that are gone (local analysis,
+  shadow mode, prompt numbers, the per-item budget, a limit on delivery attempts); they are
+  accepted and ignored.
 - individual source `enabled`: collector activation.
-- reminders, host checks, heartbeat, and MQTT/device integrations are independent.
+- reminders, host checks and the heartbeat are independent.
 - local weather settings live in `weather_subscriptions` (place, morning message,
   switches) and `weather_alert_settings` (evening time, minute rain, quiet hours,
   temperature drop), outside the managed source revision. Both use their own
@@ -65,29 +66,26 @@ parser probe succeeds. Credential-dependent and device-control features remain
 off until explicitly configured. The admin UI exposes supported switches and
 labels the digest item value as a maximum, not a target.
 
-## Host load alerts
+## Server checks
 
-Host-source `settings.load1` is an absolute one-minute Linux load-average
-threshold, not CPU utilization; runnable and uninterruptible tasks contribute.
-`settings.load_sustain_seconds` defaults to 300 (integer, 0--86400). A new load
-incident is emitted only after successive known over-threshold samples span
-that duration. Brief spikes produce neither an alert nor a recovery message.
-Disk, memory, unit and listener checks keep their existing immediate behavior.
+Each check of a `host` source is a small state machine. A finding has to hold for two
+samples, or as long as the check asks for, and its end for ten minutes, before a message
+goes out. A check taken out of the configuration ends silently.
 
-Pending progress belongs to the collector cursor and is saved even when no
-observation is produced, so restarting Argus does not lose a valid streak.
-A below-threshold or unknown sample, collector failure, backward clock jump,
-policy change, or sampling gap larger than the greater of three poll intervals
-and the probe timeout resets pending evidence. Samples do not prove continuous
-utilization between polls. An already reported incident still remains open
-while a probe is unknown and recovers on a known below-threshold sample.
+| Setting | Meaning |
+|---|---|
+| `disk_used_percent`, `inode_used_percent` | told at the limit, for the disk again at 95 and 98%; over 3 points below it |
+| `memory_used_percent` | for ten minutes |
+| `load1`, `load_sustain_seconds` | one-minute load for that long, half an hour by default; `0` tells at once |
+| `units` | services that must run. A restart is not a failure, a finished one-shot job neither |
+| `watch_failed_units` | any other unit that stays failed for half an hour, all in one quiet message |
+| `backup_status_file`, `backup_max_age_hours` | JSON `{"verified_at": epoch, …}` of the daily backup, 36 hours by default |
+| `certificate_host` | `host` or `host:port`; told 14 and 3 days before the certificate ends |
+| `allowed_listen_ports`, `required_listen_ports` | numbers, or `tcp:443`, `tcp:ipv4:443` |
 
-The source's administrator-managed settings can override the duration; setting
-zero explicitly restores the old immediate mode. Existing thresholds are not
-raised or disabled during upgrade; missing duration settings get the new default.
-No schema migration or system telemetry agent is required. Code rollback uses
-the normal release procedure and restores immediate load checks; an explicit
-new setting should be removed when rolling back provider configuration.
+A disk that would be full within a week at the pace of the last days is told as well.
+The rule that names the host source decides whether these messages are sent; text and
+priority come from the check.
 
 ## Regional taxonomy and weighting
 
@@ -116,12 +114,9 @@ affected service because it is outside managed configuration revisions.
 
 ## Production profile
 
-The optional Tibo Codex-reset announcement source and dedicated priority-4 rule
-are installed explicitly by `scripts/operations/activate_tibo_reset_monitor.py`
-with `--config`, `--expect-revision` and, after preview, `--apply`. They use the
-existing **news** notification route; disable `tibo_codex_resets` in managed
-source settings to stop polling. Package upgrades do not add or replace this
-subscription. No credentials or schema change are required. See
+The Tibo Codex-reset announcement source and its priority-4 rule are managed
+configuration and use the **news** notification route; disable `tibo_codex_resets` in
+the source settings to stop polling. Package upgrades do not add or replace them. See
 [`TIBO_RESETS.md`](TIBO_RESETS.md) for provenance and the completion/heartbeat gaps.
 
 The production template is `config/argus.production.toml`. It contains only the
@@ -129,8 +124,3 @@ base Bloomberg set; reviewed managed sources are installed by the rollout tools
 and live in SQLite. This separation prevents a package upgrade from replacing
 operator choices. Use the status API/CLI to inspect the effective merged
 configuration and applied revision.
-
-Model order is configured as a primary model plus ordered fallbacks. One logical
-digest attempt may try those adapters in order. Transport errors, timeouts,
-invalid JSON, and invalid citations move to the next candidate; model failover
-inside one attempt does not weaken validation or deterministic routing.

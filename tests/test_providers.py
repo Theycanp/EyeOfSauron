@@ -32,7 +32,7 @@ class ProviderRegistryTests(unittest.TestCase):
     def test_registry_describes_capabilities_credentials_and_test_strategy(self) -> None:
         kinds = set(DEFAULT_PROVIDER_REGISTRY.kinds)
         self.assertEqual(
-            {"rss", "official_list", "hot_board", "youtube", "x", "imap", "market", "host", "mqtt", "heartbeat"},
+            {"rss", "official_list", "hot_board", "youtube", "x", "imap", "market", "quotes", "host"},
             kinds,
         )
         market = DEFAULT_PROVIDER_REGISTRY.require("market")
@@ -43,9 +43,6 @@ class ProviderRegistryTests(unittest.TestCase):
         )
         self.assertEqual(ProviderTestMode.READ_ONLY_API, market.test_strategy.mode)
         self.assertTrue(market.test_strategy.side_effect_free)
-        mqtt = DEFAULT_PROVIDER_REGISTRY.require("mqtt")
-        self.assertFalse(mqtt.runtime_collector)
-        self.assertEqual(ProviderTestMode.CONFIG_ONLY, mqtt.test_strategy.mode)
 
     def test_provider_description_is_json_safe_and_marks_secret_references(self) -> None:
         raw_descriptions = DEFAULT_PROVIDER_REGISTRY.describe()
@@ -65,7 +62,7 @@ class ProviderRegistryTests(unittest.TestCase):
             (SettingField("endpoint", "string", required_when_enabled=True),),
             (),
             ProviderTestStrategy(
-                ProviderTestMode.CONFIG_ONLY,
+                ProviderTestMode.LOCAL_PROBE,
                 side_effect_free=True,
                 requires_credentials=False,
                 description="test provider",
@@ -165,9 +162,7 @@ class NewsCatalogTests(unittest.TestCase):
             "sec",
             "ecb",
             "bank_of_japan",
-            "japan_meteorological_agency",
             "china_ndrc",
-            "world_health_organization",
             "nasa",
             "usgs_earthquakes",
             "nvidia_newsroom",
@@ -181,12 +176,7 @@ class NewsCatalogTests(unittest.TestCase):
             NEWS_SOURCE_CATALOG.require("reuters").integration_mode,
         )
         self.assertEqual("JP", NEWS_SOURCE_CATALOG.require("bank_of_japan").region)
-        self.assertEqual(
-            1,
-            NEWS_SOURCE_CATALOG.require("japan_meteorological_agency").default_importance,
-        )
         self.assertEqual("CN", NEWS_SOURCE_CATALOG.require("china_ndrc").region)
-        self.assertEqual("primary", NEWS_SOURCE_CATALOG.require("world_health_organization").source_tier)
         nvidia = NEWS_SOURCE_CATALOG.require("nvidia_newsroom")
         self.assertEqual("US", nvidia.region)
         self.assertEqual("technology", nvidia.topic)
@@ -252,15 +242,6 @@ class NewsCatalogTests(unittest.TestCase):
         )
         self.assertTrue(parse_source_config(enabled).enabled)
 
-    def test_licensed_source_cannot_be_misrepresented_as_rss(self) -> None:
-        with self.assertRaisesRegex(NewsCatalogError, "dedicated authorized adapter"):
-            NEWS_SOURCE_CATALOG.user_url_template(
-                "reuters",
-                "reuters_licensed",
-                "https://example.reuters.com/feed.xml",
-                ("example.reuters.com",),
-                user_confirmed=True,
-            )
 
 
 if __name__ == "__main__":

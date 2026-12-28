@@ -7,8 +7,10 @@ import json
 import unittest
 
 from argus.ai_models import AiSettings, AiUnavailable, ModelError
-from argus.event_linker import EventLinker, LinkCandidate, LinkQuestion, build_link_payload, parse_links
+from argus.attention import EventJudgement
+from argus.event_linker import EventLinker, LinkAnswer, LinkCandidate, LinkQuestion, build_link_payload, parse_links
 from argus.event_pool import EventPoolProjector
+from argus.models import AlertCandidate
 
 import test_attention as fixtures
 from test_attention import NOW
@@ -17,19 +19,26 @@ from test_attention import NOW
 class _LinkJudge:
     """Says two events are the same when both mention one of the given words."""
 
+    groups = None
+    table: list[str] | None = None
+
     def __init__(self, *words: str, resting: bool = False, failing: bool = False) -> None:
         self.words, self.resting, self.failing, self.pairs = words, resting, failing, 0
 
     def ready(self) -> bool:
         return not self.resting
 
+    async def suspects(self, titles):  # type: ignore[no-untyped-def]
+        self.table = list(titles)
+        return self.groups(titles) if self.groups else []
+
     async def same_events(self, questions):  # type: ignore[no-untyped-def]
         if self.failing:
             raise AiUnavailable("quota", "empty")
         self.pairs += sum(len(question.candidates) for question in questions)
         has = lambda titles, word: any(word in title for title in titles)  # noqa: E731
-        return {question.event_key: frozenset(item.event_key for item in question.candidates if any(
-            has(question.titles, word) and has(item.titles, word) for word in self.words)) for question in questions}, "test-model"
+        return {question.event_key: LinkAnswer(frozenset(item.event_key for item in question.candidates if any(
+            has(question.titles, word) and has(item.titles, word) for word in self.words))) for question in questions}, "test-model"
 
 
 class LinkParsingTests(unittest.TestCase):
@@ -37,8 +46,8 @@ class LinkParsingTests(unittest.TestCase):
                  LinkQuestion("d", ("D",), 1, (LinkCandidate("e", ("E",), 1, 0.2),))]
 
     def test_rows_with_impossible_numbers_are_dropped_whole(self) -> None:
-        content = json.dumps({"items": [{"id": 1, "same": [2]}, {"id": 2, "same": [1, 9]}, {"id": 7, "same": []}]})
-        self.assertEqual({"a": frozenset({"c"})}, parse_links(content, self.questions))
+        content = json.dumps({"items": [{"id": 1, "same": [2], "earlier": 1}, {"id": 2, "same": [1, 9]}, {"id": 7, "same": []}]})
+        self.assertEqual({"a": LinkAnswer(frozenset({"c"}), "b")}, parse_links(content, self.questions))
         for bad in ('{"items":[]}', '{"items":3}', "none"):
             with self.assertRaises(ModelError):
                 parse_links(bad, self.questions)
@@ -49,7 +58,7 @@ class LinkParsingTests(unittest.TestCase):
         self.assertNotIn("event_key", json.dumps(payload))
 
 
-class EventLinkerTests(fixtures.AttentionEngineTests):
+class EventLinkerTests(fixtures.EngineFixture):
     """Runs the attention suite's fixtures with linking in front."""
 
     def setUp(self) -> None:
@@ -73,6 +82,33 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")
         self.arrive("AMD shareholders cheer after Nvidia pounces with record bid", "CNA", at=NOW + 5)
 
+    def test_the_next_chapter_of_a_story_knows_what_was_told_before(self) -> None:
+        """The mine blast of December 2026 became six events that knew nothing of each other."""
+        self.arrive("Blast at India coal mine kills 18", "BBC")
+        self.projector.project_pending(now=NOW)
+        first = self.database.list_event_page(since=0, until=NOW + 9).items[0].event.event_key
+        later = NOW + 4 * 86400
+        self.arrive("Owner of Indian coal mine arrested over blast", "FT", at=later)
+        self.projector.project_pending(now=later)
+        second = next(item.event.event_key for item in self.database.list_event_page(since=0, until=later + 9).items if item.event.event_key != first)
+
+        class Chapters(_LinkJudge):
+            async def same_events(self, questions):  # type: ignore[no-untyped-def]
+                return {question.event_key: LinkAnswer(earlier=question.candidates[0].event_key) for question in questions}, "m"
+
+        self.enable(Chapters())
+        with self.database.unit_of_work():
+            self.database._insert_alert(AlertCandidate("attention.event", "a", "印度煤矿爆炸18死", "", 4, (), "", "eos", event_key=first), None, NOW)
+        self.assertEqual(0, self.link(later))
+        self.assertEqual(("印度煤矿爆炸18死", NOW), self.database.briefs.told([second])[second])
+        self.assertIn(second, self.linker.grown())
+        self.database.attention.save_judgements({key: EventJudgement(5, True, headline, "") for key, headline in (
+            (first, "印度煤矿爆炸18死"), (second, "印度煤矿矿主被捕"))}, counts={}, model="m", prompt_version=2, now=later)
+        brief = self.database.briefs.get(second)
+        assert brief is not None
+        self.assertEqual("印度煤矿爆炸18死", brief["earlier"]["headline"])
+        self.assertFalse(self.database.briefs.continue_story(first, second, later), "no circles")
+
     def test_confirmed_pair_becomes_one_event_with_two_publishers(self) -> None:
         self.two_accounts_of_one_event()
         self.projector.project_pending(now=NOW + 5)
@@ -83,8 +119,8 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         self.assertEqual([2], self.groups())
         event = self.database.list_event_page(since=NOW - 86400, until=NOW + 600).items[0].event
         self.assertEqual(2, event.independent_source_count)
-        audit = self.database.list_event_audit(event.event_key)[0]
-        self.assertEqual(("merge", "ai", 2), (audit["action"], audit["actor"], len(audit["details"]["previous_assignments"])))
+        audit = self.database.connection.execute("SELECT * FROM event_review_audit").fetchone()
+        self.assertEqual(("merge", "ai", 2), (audit["action"], audit["actor"], len(json.loads(audit["details_json"])["reports"])))
         # Unchanged pairs are not asked about again, and the live working set
         # keeps grouping without being rebuilt.
         asked = judge.pairs
@@ -113,6 +149,35 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         self.assertEqual(1, len(self.alerts()))
         self.assertEqual("suppress", self.database.attention.list_decisions(since=0)[0]["outcome"])
 
+    def test_the_list_of_the_day_nominates_what_words_do_not(self) -> None:
+        self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")
+        self.arrive("英伟达宣布收购美国超威半导体", "新华社", at=NOW + 5)
+        self.arrive("Earthquake of magnitude 7 kills 120 people in central Chile", "NYT", at=NOW + 10)
+        judge = _LinkJudge()
+        self.enable(judge)
+        self.assertEqual(0, self.link(NOW + 20))
+        self.assertEqual(3, len(judge.table or []))
+        judge.table, judge.groups = None, lambda titles: [list(range(1, len(titles) + 1))]
+        self.link(NOW + 60)
+        self.assertIsNone(judge.table, "read twice an hour")
+        judge.words = ("AMD", "英伟达")
+        self.link(NOW + 2000)
+        self.assertEqual([1, 1, 1], self.groups(), "a nomination alone joins nothing")
+        asked = judge.pairs
+        self.link(NOW + 4000)
+        self.assertEqual(asked + 1, judge.pairs, "only the pair that was never put is new")
+        self.link(NOW + 6000)
+        self.assertEqual(asked + 1, judge.pairs)
+
+    def test_a_confirmed_nomination_joins_events_without_a_common_word(self) -> None:
+        self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")
+        self.arrive("英伟达宣布收购美国超威半导体", "新华社", at=NOW + 5)
+        judge = _LinkJudge("")
+        judge.groups = lambda titles: [[1, 2]]
+        self.enable(judge)
+        self.assertEqual(1, self.link(NOW + 20))
+        self.assertEqual([2], self.groups())
+
     def test_nothing_is_lost_while_the_model_is_unavailable(self) -> None:
         self.two_accounts_of_one_event()
         for judge in (_LinkJudge("AMD", resting=True), _LinkJudge("AMD", failing=True)):
@@ -130,21 +195,6 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
             self.arrive("UN chief urges world leaders to tackle fossil fuels at climate summit", "FT", at=day + 5)
             self.link(day + 6)
             self.assertEqual(expected, self.groups())
-
-    def test_a_person_who_split_an_event_has_the_last_word(self) -> None:
-        self.two_accounts_of_one_event()
-        self.enable(_LinkJudge("AMD"))
-        self.link(NOW + 5)
-        key = self.database.list_event_page(since=NOW - 86400, until=NOW + 600).items[0].event.event_key
-        report = self.database.list_event_reports(key, limit=10)[0]
-        preview = self.database.preview_event_repair("split", [key], observation_ids=[report.observation_id])
-        self.database.apply_event_repair("split", [key], observation_ids=[report.observation_id], expected_revision=preview["revision"],
-                                         actor="joker", reason="两件事", now=NOW + 60)
-        self.database.connection.execute("DELETE FROM event_link_checks")
-        self.database.connection.commit()
-        self.database.attention.set_state("link_watermark", "0", NOW)
-        self.assertEqual(0, self.link(NOW + 90))
-        self.assertEqual([1, 1], self.groups())
 
     def test_contradicting_verdicts_do_not_chain(self) -> None:
         self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")
@@ -250,12 +300,6 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         self.assertEqual(0, asyncio.run(linker.process_once(NOW + 60)))
         projector.project_pending(now=NOW + 61)
         self.assertEqual(1, asyncio.run(linker.process_once(NOW + 62)))
-
-
-# The inherited cases belong to test_attention; run only the new ones here.
-for _name in [name for name in dir(fixtures.AttentionEngineTests) if name.startswith("test_")]:
-    setattr(EventLinkerTests, _name, None)
-del fixtures.AttentionEngineTests
 
 
 if __name__ == "__main__":

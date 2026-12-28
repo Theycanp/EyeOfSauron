@@ -153,46 +153,33 @@ class AdminAuthHttpTests(unittest.TestCase):
                 )
                 with urllib.request.urlopen(weather_request) as response:
                     weather = json.loads(response.read())
-                self.assertEqual("北京邮电大学沙河校区", weather["subscription"]["label"])
-                with patch("argus.admin.OpenMeteoProvider.resolve_timezone", return_value="Asia/Shanghai") as resolve:
-                    with urllib.request.urlopen(urllib.request.Request(
-                        f"{base_url}/api/weather/place-timezone?lat=40.156116&lon=116.283563",
-                        headers={"Cookie": cookie_values},
-                    )) as response:
-                        self.assertEqual("Asia/Shanghai", json.loads(response.read())["timezone"])
-                    resolve.assert_called_once_with(40.156116, 116.283563)
+                self.assertEqual("北京", weather["subscription"]["label"])
                 from argus.places import PlaceResolution
-                with patch("argus.admin.QWeatherProvider.from_environment") as provider:
+                with patch("argus.admin_context.QWeatherProvider.from_environment") as provider:
                     provider.return_value.resolve_place.return_value = PlaceResolution(
-                        "北京市 · 昌平", "Asia/Shanghai", "QWeather", "administrative",
+                        "北京市 · 东城", "Asia/Shanghai", "QWeather", "administrative",
                     )
                     for _ in range(2):
                         with urllib.request.urlopen(urllib.request.Request(
-                            f"{base_url}/api/weather/place-resolution?lat=40.1563&lon=116.2836",
+                            f"{base_url}/api/weather/place-resolution?lat=39.9042&lon=116.4074",
                             headers={"Cookie": cookie_values},
                         )) as response:
                             resolved_place = json.loads(response.read())
-                            self.assertEqual("北京市 · 昌平", resolved_place["label"])
+                            self.assertEqual("北京市 · 东城", resolved_place["label"])
                             self.assertEqual("Asia/Shanghai", resolved_place["timezone"])
                             self.assertNotIn("latitude", resolved_place)
                     provider.return_value.resolve_place.assert_called_once()
                 for bad_query in ("lat=nan&lon=116", "lat=91&lon=116", "lat=40&lon=181",
                                   "lat=40&lat=41&lon=116", "lat=40", "lat=40&lon=116&extra=1"):
-                    with self.assertRaises(urllib.error.HTTPError) as invalid_timezone:
-                        urllib.request.urlopen(urllib.request.Request(
-                            f"{base_url}/api/weather/place-timezone?{bad_query}",
-                            headers={"Cookie": cookie_values},
-                        ))
-                    self.assertEqual(400, invalid_timezone.exception.code)
                     with self.assertRaises(urllib.error.HTTPError) as invalid_place:
                         urllib.request.urlopen(urllib.request.Request(
                             f"{base_url}/api/weather/place-resolution?{bad_query}",
                             headers={"Cookie": cookie_values},
                         ))
                     self.assertEqual(400, invalid_place.exception.code)
-                with self.assertRaises(urllib.error.HTTPError) as denied_timezone:
-                    urllib.request.urlopen(f"{base_url}/api/weather/place-timezone?lat=40&lon=116")
-                self.assertEqual(401, denied_timezone.exception.code)
+                with self.assertRaises(urllib.error.HTTPError) as denied_search:
+                    urllib.request.urlopen(f"{base_url}/api/weather/places?q=Beijing")
+                self.assertEqual(401, denied_search.exception.code)
                 with self.assertRaises(urllib.error.HTTPError) as denied_place:
                     urllib.request.urlopen(f"{base_url}/api/weather/place-resolution?lat=40&lon=116")
                 self.assertEqual(401, denied_place.exception.code)
@@ -239,26 +226,10 @@ class AdminAuthHttpTests(unittest.TestCase):
                 with urllib.request.urlopen(policy_write) as response:
                     policy = json.loads(response.read())["policy"]
                 self.assertFalse(bool(policy["enabled"]))
-                fact_diagnostics = urllib.request.Request(
-                    f"{base_url}/api/event-facts/diagnostics", headers={"Cookie": cookie_values}
-                )
-                with urllib.request.urlopen(fact_diagnostics) as response:
-                    diagnostics = json.loads(response.read())
-                self.assertEqual(0, diagnostics["completed_without_claim"])
-                fact_retry = urllib.request.Request(
-                    f"{base_url}/api/event-facts/retry", data=json.dumps({
-                        "version": 1, "limit": 10,
-                    }).encode(),
-                    headers={"Cookie": cookie_values, "Content-Type": "application/json",
-                             "Origin": base_url, "X-CSRF-Token": csrf}, method="POST",
-                )
-                with urllib.request.urlopen(fact_retry) as response:
-                    self.assertEqual(0, json.loads(response.read())["changed"])
                 for operation_path, operation_payload in (
-                    ("/api/event-facts/retry", {"version": 1, "limit": 10}),
-                    ("/api/event-facts/backfill", {"version": 1, "limit": 10}),
-                    ("/api/content-jobs/retry", {"ids": [1], "reason": "parser upgraded"}),
-                    ("/api/event-facts/correction/apply", {}),
+                    ("/api/digest-runs/daily%3A2026-09-06/retry", {"request_id": "a"}),
+                    ("/api/news-events/unknown/feedback", {"verdict": "push"}),
+                    ("/api/analysis", {"enabled": False}),
                 ):
                     with self.subTest(operation_path=operation_path):
                         request = urllib.request.Request(
@@ -269,15 +240,6 @@ class AdminAuthHttpTests(unittest.TestCase):
                         with self.assertRaises(urllib.error.HTTPError) as missing_csrf:
                             urllib.request.urlopen(request)
                         self.assertEqual(403, missing_csrf.exception.code)
-                for operation_path in ("/api/event-facts/retry", "/api/event-facts/backfill"):
-                    request = urllib.request.Request(
-                        f"{base_url}{operation_path}", data=b'{"limit":10}',
-                        headers={"Cookie": cookie_values, "Content-Type": "application/json",
-                                 "Origin": base_url, "X-CSRF-Token": csrf}, method="POST",
-                    )
-                    with self.assertRaises(urllib.error.HTTPError) as missing_version:
-                        urllib.request.urlopen(request)
-                    self.assertEqual(400, missing_version.exception.code)
                 diagnostics = urllib.request.Request(
                     f"{base_url}/api/source-health/diagnostic_feed", headers={"Cookie": cookie_values}
                 )
@@ -285,12 +247,6 @@ class AdminAuthHttpTests(unittest.TestCase):
                     health = json.loads(response.read())["health"]
                 self.assertEqual("diagnostic_feed", health["source_id"])
                 self.assertIsNone(health["polling"]["success_rate"])
-                invalid_audit = urllib.request.Request(
-                    f"{base_url}/api/source-quality/%20/audit", headers={"Cookie": cookie_values}
-                )
-                with self.assertRaises(urllib.error.HTTPError) as invalid:
-                    urllib.request.urlopen(invalid_audit)
-                self.assertEqual(400, invalid.exception.code)
                 unknown = urllib.request.Request(
                     f"{base_url}/api/source-health/unknown", headers={"Cookie": cookie_values}
                 )
@@ -423,12 +379,8 @@ class AdminAuthHttpTests(unittest.TestCase):
                 for path, payload in (
                     ("/api/weather/providers/qweather/alerts", {"enabled": True, "interval_seconds": 900, "daily_budget": 100}),
                     ("/api/weather/settings", {"evening_time": "21:00"}),
-                    ("/api/event-facts/retry", {"version": 1, "limit": 10}),
-                    ("/api/event-facts/backfill", {"version": 1, "limit": 10}),
-                    ("/api/content-jobs/retry", {"ids": [1], "reason": "parser upgraded"}),
-                    ("/api/event-facts/correction/preview", {}),
-                    ("/api/event-facts/correction/apply", {}),
-                    ("/api/news-events/unknown/quality-label", {"label": "false_merge", "reason": "independent decisions"}),
+                    ("/api/digest-runs/daily%3A2026-09-06/retry", {"request_id": "a"}),
+                    ("/api/news-events/unknown/feedback", {"verdict": "push"}),
                 ):
                     with self.subTest(path=path):
                         denied_write = urllib.request.Request(

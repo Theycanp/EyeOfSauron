@@ -14,7 +14,7 @@ from unittest.mock import patch
 from argus.admin import ManagedConfigStore, make_handler
 from argus.auth import AdminAuth
 from argus.database import Database
-from argus.digest import DigestBuilder
+from argus.digest import DigestBuilder, DigestWindow
 from argus.manual_events import ManualEventError, ManualEventSpec, parse_manual_event
 
 
@@ -41,15 +41,15 @@ class ManualEventValidationTests(unittest.TestCase):
     def test_parser_rejects_invalid_fields_and_unsafe_links(self) -> None:
         base = {"title": "Event", "summary": "Details"}
         invalid = (
-            ({**base, "importance": True}, "importance"),
-            ({**base, "importance": 6}, "importance"),
-            ({**base, "title": "x" * 181}, "title"),
-            ({**base, "summary": "x" * 5001}, "summary"),
-            ({**base, "region": "x"}, "region"),
-            ({**base, "topic": "not a topic"}, "topic"),
-            ({**base, "source_url": "http://example.com"}, "HTTPS"),
-            ({**base, "source_url": "https://user:pass@example.com"}, "credentials"),
-            ({**base, "source_url": "https://example.com/report#secret"}, "fragment"),
+            ({**base, "importance": True}, "重要程度"),
+            ({**base, "importance": 6}, "重要程度"),
+            ({**base, "title": "x" * 181}, "标题最多 180"),
+            ({**base, "summary": "x" * 5001}, "内容最多 5000"),
+            ({**base, "region": "x"}, "地区"),
+            ({**base, "topic": "not a topic"}, "主题"),
+            ({**base, "source_url": "http://example.com"}, "https:"),
+            ({**base, "source_url": "https://user:pass@example.com"}, "用户名或密码"),
+            ({**base, "source_url": "https://example.com/report#secret"}, "#"),
         )
         for payload, message in invalid:
             with self.subTest(payload=payload), self.assertRaisesRegex(ManualEventError, message):
@@ -85,16 +85,17 @@ class ManualEventPersistenceTests(unittest.TestCase):
         self.assertEqual("manual", observation["source_id"])
         self.assertEqual("manual_entry", detail["documents"][0]["source_method"])
         self.assertEqual(event.summary, detail["documents"][0]["body"])
-        self.assertEqual("analyzed", self.database.list_observations(NOW, NOW + 1)[0]["processing_state"])
         self.assertEqual("immediate", observation["handling"])
         self.assertEqual("operator", observation["attributes"]["actor"])
 
-        digest = DigestBuilder(self.database).build(
+        builder = DigestBuilder(self.database)
+        builder.projector.project_pending(now=NOW + 1)
+        digest = builder.build(
             digest_key="daily:2026-09-10",
-            period_start=NOW,
-            period_end=NOW + 1,
+            window=DigestWindow(NOW, NOW + 1),
             timezone="UTC",
             created_at=NOW + 1,
+            title="日报",
         )
         self.assertEqual(1, len(digest.items))
         self.assertEqual("Policy update", digest.items[0].title)
@@ -104,7 +105,7 @@ class ManualEventPersistenceTests(unittest.TestCase):
         with patch.object(self.database, "_insert_alert", return_value=False):
             with self.assertRaisesRegex(RuntimeError, "could not be queued"):
                 self.database.create_manual_event(event, "operator", NOW, "eos")
-        self.assertEqual([], self.database.list_observations(NOW, NOW + 1))
+        self.assertEqual(0, self.database.status()["observations"])
         self.assertEqual([], self.database.list_incidents())
         self.assertEqual([], self.database.list_alerts())
 

@@ -19,7 +19,7 @@ from .weather import (
     OPEN_METEO_CREDIT, QWEATHER_CREDIT, AirQuality, CurrentWeather, OfficialWeatherAlert, ProviderDay,
     WeatherAlertSettings, WeatherNotice, WeatherNowcast, WeatherSubscription, clock_time,
 )
-from .weather_blend import Blend, ForecastMember, blend, daily_extremes
+from .weather_blend import Blend, ForecastMember, blend, daily_extremes, weather_date
 from .weather_report import daily_notice, snapshot, with_early
 from .weather_rules import (
     Hazard, WeatherMemory, early_notices, evening_notice, find_hazards, nowcast_notice, observe, official_covers, official_notices,
@@ -315,7 +315,7 @@ class WeatherEngine:
         now = self.clock()
         repository, latest, zone, place = self.repository, self.latest, subscription.zone, subscription.place
         settings, memory = repository.settings(subscription.id), repository.memory(subscription.id)
-        today = datetime.fromtimestamp(now, zone).date()
+        today = weather_date(now, zone)
         members = self._usable_members(now)
         notices = self._outage(subscription, memory, now)
         if not members:
@@ -342,7 +342,7 @@ class WeatherEngine:
         daily = daily_notice(subscription, days, hazards, past, current, air, latest.days, now)
         daily_date = None
         if daily is not None and self._daily_is_due(subscription, now):
-            daily_date = today.isoformat()
+            daily_date = datetime.fromtimestamp(now, zone).date().isoformat()
             notices.append(with_early(daily, early))
             early = []
             for hazard in hazards:

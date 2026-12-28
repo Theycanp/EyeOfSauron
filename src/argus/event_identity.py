@@ -17,6 +17,11 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 
+SAME_QUAKE_SECONDS = 120
+# A preview of the morning, the decision and the evening's reports are one event.
+SAME_DECISION_SECONDS = 36 * 3600
+
+
 @dataclass(frozen=True, slots=True)
 class SemanticEventIdentity:
     family: str
@@ -40,34 +45,10 @@ class SemanticEventIdentity:
 
     def compatible(self, other: SemanticEventIdentity, left_at: int, right_at: int) -> bool:
         return (
-            self.dated_key(left_at) == other.dated_key(right_at)
-            and abs(left_at - right_at) <= 6 * 3600
+            self.match_key == other.match_key
+            and abs(left_at - right_at) <= SAME_DECISION_SECONDS
             and (self.action == other.action or "announcement" in {self.action, other.action})
         )
-
-
-@dataclass(frozen=True, slots=True)
-class WeatherEventIdentity:
-    """Stable identity for a JMA warning update sequence.
-
-    JMAXML publishes several bulletin types for the same warning and republishes
-    them as the situation changes.  The identity intentionally includes the
-    hazard, severity and normalized area so a real escalation or expansion can
-    notify while routine re-publication stays attached to one incident.
-    """
-
-    hazard: str
-    severity: str
-    area: str
-    system: str = ""
-
-    def notification_key(self) -> str:
-        # Some JMA bulletin types name the typhoon while the corresponding
-        # warning bulletin does not. Area + hazard + severity therefore form
-        # the stable notification identity; ``system`` remains useful context
-        # but must not split those equivalent bulletins.
-        material = "|".join((self.area, self.hazard, self.severity))
-        return "weather-event:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,10 +157,16 @@ def identify_event_occurrence(observation: Mapping[str, Any]) -> EventOccurrence
 
 
 def event_occurrences_compatible(
-    left: EventOccurrenceIdentity | None, right: EventOccurrenceIdentity | None,
+    left: EventOccurrenceIdentity | None, right: EventOccurrenceIdentity | None, *, apart: int = SAME_QUAKE_SECONDS + 1,
 ) -> bool | None:
-    """Return unknown when either report lacks a validated occurrence identity."""
+    """Return unknown when either report lacks a validated occurrence identity.
+
+    ``apart`` is the time between the two in seconds. Seismic networks number
+    the same earthquake each for itself, so two numbers prove nothing when the
+    ground moved at the same moment."""
     if left is None or right is None:
+        return None
+    if left.key != right.key and left.kind == right.kind == "earthquake" and apart <= SAME_QUAKE_SECONDS:
         return None
     return left.key == right.key
 
@@ -226,9 +213,19 @@ _POLICY_RELEASE = re.compile(
 _SPECULATION_ONLY = re.compile(
     r"\b(?:may|might|could|should|will|would|expected to|likely to|forecast to|set to)\s+"
     r"(?:raise|hike|increase|cut|lower|hold|keep)\b|"
-    r"\b(?:preview|predicts?|forecasts?|last (?:week|month|year)|yesterday)\b",
+    r"\b(?:preview|predicts?|forecasts?|last (?:week|month|year)|yesterday)\b|"
+    # A wish, a poll or an opinion about a decision is not the decision.
+    r"\bto (?:raise|hike|increase|cut|lower|hold|keep)\b|\b(?:poised|demands?|wants?|urges?|calls? (?:for|on)|ought|poll|survey|bets?|odds|priced?|"
+    r"chance|case for|on track|on course|ahead of|(?:ex|former)[- ](?:fed|ecb|boj)|can't|cannot)\b",
     re.IGNORECASE,
 )
+# "Hong Kong raises rates after Fed hike" is Hong Kong's decision, and what an
+# investor says about the bank is an opinion.
+_BANK = r"(?:the )?(?:u\.?s\.? )?(?:fed(?:eral reserve)?|fomc|ecb|european central bank|boj|bank of japan|boe|bank of england|pboc)\b"
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:raises?|raised|hikes?|hiked|cuts?|lowers?|lowered|holds?|held|keeps?|kept)\b[^,;:]{0,40}\brates?\b[^,;:]{0,20}"
+    rf"\b(?:after|following|as|tracking|matching|mirroring|in line with|in step with)\s+{_BANK}|"
+    rf"\b(?:says?|said|argues?|thinks?|believes?)\s+(?:that )?{_BANK}", re.IGNORECASE)
 _MARKET_REACTION = re.compile(
     r"\b(?:dollar|treasur(?:y|ies)|bonds?|yields?|stocks?|equities|markets?|gold|oil)\b"
     r".{0,80}\b(?:after|as|following|on)\b|"
@@ -236,53 +233,6 @@ _MARKET_REACTION = re.compile(
     r"\b(?:fed|fomc|ecb|boj|boe|pboc|central bank)\b",
     re.IGNORECASE,
 )
-
-_JMA_TYPOON = re.compile(r"台風\s*(?:第\s*)?(?P<number>\d+)\s*号|typhoon\s*(?:no\.?\s*)?(?P<latin>\d+)", re.IGNORECASE)
-_JMA_SEVERITY = (
-    ("cleared", re.compile(r"解除|解除しました|解除されました", re.IGNORECASE)),
-    ("special-warning", re.compile(r"特別警報|大津波警報|大噴火警報|special warning|major tsunami", re.IGNORECASE)),
-    ("warning", re.compile(r"警報|津波警報|噴火警報|warning", re.IGNORECASE)),
-    ("advisory", re.compile(r"注意報|津波注意報|噴火警戒|advisory", re.IGNORECASE)),
-)
-_JMA_HAZARDS = (
-    ("landslide", re.compile(r"土砂災害|土砂", re.IGNORECASE)),
-    ("flood", re.compile(r"洪水|浸水", re.IGNORECASE)),
-    ("heavy-rain", re.compile(r"大雨|豪雨|線状降水帯", re.IGNORECASE)),
-    ("wind", re.compile(r"暴風|強風|竜巻", re.IGNORECASE)),
-    ("storm-surge", re.compile(r"高潮", re.IGNORECASE)),
-    ("wave", re.compile(r"波浪|高波|うねり", re.IGNORECASE)),
-    ("snow", re.compile(r"大雪|暴風雪|雪崩", re.IGNORECASE)),
-    ("tsunami", re.compile(r"津波", re.IGNORECASE)),
-    ("volcano", re.compile(r"噴火|火山", re.IGNORECASE)),
-    ("earthquake", re.compile(r"地震|震度", re.IGNORECASE)),
-)
-_JMA_AREAS = (
-    # Tokyo-area bulletins alternate between prefecture-wide and island names
-    # for the same warning sequence; keep them in one conservative scope.
-    ("tokyo-izu", re.compile(r"伊豆諸島|大島|八丈島|三宅島|東京都|東京地方")),
-    ("kanto-koshin", re.compile(r"関東甲信")),
-    ("tohoku", re.compile(r"東北")),
-    ("hokkaido", re.compile(r"北海道")),
-    ("kyushu", re.compile(r"九州")),
-    ("okinawa", re.compile(r"沖縄")),
-)
-
-
-def identify_weather_event(title: str, summary: str = "", source_id: str = "") -> WeatherEventIdentity | None:
-    """Identify a JMA warning sequence without treating bulletin labels as events."""
-    if source_id != "japan_meteorological_agency_high_frequency":
-        return None
-    text = " ".join((title, summary)).casefold()
-    severity = next((name for name, pattern in _JMA_SEVERITY if pattern.search(text)), None)
-    hazard = next((name for name, pattern in _JMA_HAZARDS if pattern.search(text)), None)
-    if severity is None or hazard is None:
-        return None
-    storm = _JMA_TYPOON.search(text)
-    system = f"typhoon-{storm.group('number') or storm.group('latin')}" if storm else ""
-    area = next((name for name, pattern in _JMA_AREAS if pattern.search(text)), "unspecified")
-    if not system and area == "unspecified":
-        return None
-    return WeatherEventIdentity(hazard=hazard, severity=severity, area=area, system=system)
 
 
 def identify_report_event(row: Mapping[str, Any]) -> SemanticEventIdentity | None:
@@ -308,7 +258,7 @@ def identify_semantic_event(
     institution = institutions[0]
     has_action = _RATE_ACTION.search(text) is not None
     has_release = _POLICY_RELEASE.search(text) is not None
-    if _SPECULATION_ONLY.search(text) is not None:
+    if _SPECULATION_ONLY.search(text) is not None or _OTHER_SUBJECT.search(text) is not None:
         return None
     if not has_action and not has_release:
         return None

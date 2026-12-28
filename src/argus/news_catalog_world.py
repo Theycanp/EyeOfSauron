@@ -51,6 +51,17 @@ def _notices(identifier: str, publisher: str, url: str, *prefixes: str, region: 
         region=region, source_tier="primary", default_importance=4, topic=topic)
 
 
+def _index(identifier: str, publisher: str, index_format: str, *feeds: tuple[str, str, str, str], topic: str = "world",
+           notes: str = "") -> NewsSourceEntry:
+    """A Chinese newsroom without a feed: the headlines of its public index page."""
+    return NewsSourceEntry(
+        identifier, publisher, f"https://{urlsplit(feeds[0][2]).hostname}/", AccessModel.PUBLIC, IntegrationMode.VERIFIED_OFFICIAL_LIST,
+        tuple(NewsFeedTemplate(feed_id, label, label, url, tuple(dict.fromkeys((urlsplit(url).hostname or "", urlsplit(prefix).hostname or ""))),
+                               3 * _DAY, article_url_prefixes=(prefix,), index_format=index_format)
+              for feed_id, label, url, prefix in feeds),
+        feeds[0][2], notes, verified_on="2026-12-28", region="CN", source_tier="secondary", default_importance=3, topic=topic)
+
+
 def _board(identifier: str, publisher: str, board_format: str, *feeds: tuple[str, str, str], region: str = "CN", notes: str = "") -> NewsSourceEntry:
     """A public hot list: what people talk about, not a news source."""
     return NewsSourceEntry(
@@ -118,6 +129,19 @@ WORLD_ENTRIES: tuple[NewsSourceEntry, ...] = (
     _outlet("china_news_service", "中国新闻网", ("china", "国内", "https://www.chinanews.com.cn/rss/china.xml"),
             ("world", "国际", "https://www.chinanews.com.cn/rss/world.xml"), ("finance", "财经", "https://www.chinanews.com.cn/rss/finance.xml"),
             region="CN"),
+    _index("zaobao", "联合早报", "html_dated",
+           ("china", "中国", "https://www.zaobao.com.sg/realtime/china", "https://www.zaobao.com.sg/news/china/"),
+           ("world", "国际", "https://www.zaobao.com.sg/realtime/world", "https://www.zaobao.com.sg/news/world/"),
+           notes="公开的即时新闻页，只存标题和链接；日期只到天，以首次看到为准。"),
+    _index("huanqiu", "环球网", "huanqiu",
+           ("world", "国际", "https://world.huanqiu.com/api/list?node=%22/e3pmh22ph/e3pmh2398%22&offset=0&limit=20",
+            "https://world.huanqiu.com/article/"),
+           ("china", "国内", "https://china.huanqiu.com/", "https://china.huanqiu.com/article/"),
+           ("society", "社会", "https://society.huanqiu.com/", "https://society.huanqiu.com/article/"),
+           notes="《环球时报》网站，国际部分多为新华社、央视稿件；立场鲜明，只作二手来源。"),
+    _index("sina_technology", "新浪科技", "sina_roll",
+           ("roll", "滚动", "https://feed.mix.sina.com.cn/api/roll/get?pageid=372&lid=2431&num=30&page=1", "https://finance.sina.com.cn/"),
+           topic="technology", notes="国内科技公司动态最快的一家；带首段。企业宣传较多，由初筛分级。"),
     # --- business and technology ------------------------------------------------
     _outlet("cnbc", "CNBC", ("top", "Top news", "https://www.cnbc.com/id/100003114/device/rss/rss.html"), region="US", topic="markets"),
     _outlet("techmeme", "Techmeme", ("top", "Top technology", "https://www.techmeme.com/feed.xml"), region="US", topic="technology",

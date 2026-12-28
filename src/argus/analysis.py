@@ -8,7 +8,7 @@ validated by the caller before it can affect delivery.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import Any
 
 from .coverage_model import CoverageModel
 from .models import Observation
@@ -44,27 +44,6 @@ class InformationAnalysis:
     kind: str | None = None
     realized: bool = True
     casualties: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class AnalysisAttempt:
-    """Auditable outcome of one stage in the analysis pipeline."""
-
-    analyzer: str
-    outcome: str
-    advisory: Mapping[str, Any] | None = None
-    error: str | None = None
-    duration_ms: int = 0
-    shadow: bool = False
-
-
-@runtime_checkable
-class Analyzer(Protocol):
-    """Optional enrichment port implemented by rules, local models, or APIs."""
-
-    name: str
-
-    def analyze(self, observation: Observation) -> Mapping[str, Any]: ...
 
 
 def _bounded_int(value: Any, default: int) -> int:
@@ -191,49 +170,4 @@ def analyze_observation(
         information_type=information_type,
         handling=handling,
         reasons=tuple(dict.fromkeys(reasons)),
-    )
-
-
-def merge_advisory_analysis(
-    baseline: InformationAnalysis, advisory: Mapping[str, Any]
-) -> InformationAnalysis:
-    """Merge untrusted analyzer output without allowing unsafe escalation.
-
-    An advisory analyzer can move a score by one point, but it cannot create
-    an immediate notification. The deterministic policy must independently
-    meet the immediate threshold.
-    """
-
-    importance = _bounded_int(advisory.get("importance"), baseline.importance)
-    urgency = _bounded_int(advisory.get("urgency"), baseline.urgency)
-    relevance = _bounded_int(advisory.get("relevance"), baseline.relevance)
-    importance = max(baseline.importance - 1, min(baseline.importance + 1, importance))
-    urgency = max(baseline.urgency - 1, min(baseline.urgency + 1, urgency))
-    relevance = max(baseline.relevance - 1, min(baseline.relevance + 1, relevance))
-    confidence = min(
-        baseline.confidence,
-        _bounded_confidence(advisory.get("confidence"), baseline.confidence),
-    )
-    if baseline.salience is not None:
-        handling = baseline.handling
-    elif baseline.importance >= 4 and baseline.urgency >= 4 and baseline.confidence >= 0.7:
-        handling = HANDLING_IMMEDIATE
-    elif importance >= 3 or relevance >= 3:
-        handling = HANDLING_DIGEST
-    else:
-        handling = HANDLING_ARCHIVE
-    rationale = _text(advisory.get("rationale"), "", 240)
-    reasons = baseline.reasons + ((f"模型建议：{rationale}",) if rationale else ())
-    return InformationAnalysis(
-        importance=importance,
-        urgency=urgency,
-        relevance=relevance,
-        confidence=confidence,
-        region=_text(advisory.get("region"), baseline.region, 16).upper(),
-        topic=_text(advisory.get("topic"), baseline.topic, 80),
-        source_tier=baseline.source_tier,
-        information_type=baseline.information_type,
-        handling=handling,
-        reasons=tuple(dict.fromkeys(reasons)),
-        salience=baseline.salience, kind=baseline.kind, realized=baseline.realized, casualties=baseline.casualties,
     )

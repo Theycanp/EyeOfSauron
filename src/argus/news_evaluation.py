@@ -37,6 +37,10 @@ class DayOutput:
     # Reports whose event the reader had been told about by the end of the day,
     # including a push shortly before the day began.
     told: frozenset[int] = frozenset()
+    # Reports whose event could reach a review at all; None where that is unknown.
+    seen: frozenset[int] | None = None
+    night_pushes: int = 0
+    repeats: int = 0
 
 
 @dataclass(slots=True)
@@ -184,6 +188,10 @@ def evaluate_day(day: str, ids: Sequence[int], labels: Sequence[DayLabels], outp
             add("push_precision", sum(value >= MAJOR_GRADE - UNLABELLED_GRADE for value in push_gains)
                 / len(output.pushes))
         add("pushes", float(len(output.pushes)))
+        if output.seen is not None and major:
+            add("gate_recall", len({event for value, event in gold.items() if event in major and value in output.seen}) / len(major))
+            add("night_pushes", float(output.night_pushes))
+            add("repeats", float(output.repeats))
         top = {event for event, value in event_grade.items() if value >= 4.5}
         if top:
             pushed = {gold[value] for value in (*output.pushes, *output.told) if value in known}

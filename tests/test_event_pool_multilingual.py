@@ -60,7 +60,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
     def test_verified_occurrence_joins_cross_batch_and_publication_window(self) -> None:
         first_time = 1_800_000_000
         identity = {
-            "kind": "earthquake", "entity_ids": ["fault:one"],
+            "kind": "accident", "entity_ids": ["fault:one"],
             "location_id": "jp:tohoku", "occurred_at": first_time,
             "time_precision": "second",
         }
@@ -82,17 +82,22 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
             self.database.list_event_occurrences(key)[0].key
         ).event_key)
         self.assertEqual(1, len(self.database.list_events()))
-        second = next(report for report in self.database.list_event_reports(key)
-                      if report.source_id == "official-two")
-        with self.assertRaisesRegex(ValueError, "verified occurrence"):
-            self.database.preview_event_repair(
-                "split", [key], observation_ids=[second.observation_id]
-            )
+
+    def test_a_corrected_report_stays_with_its_event(self) -> None:
+        """A publisher that rewrites "5 dead" into "120 dead" reports the same event, whatever words it uses."""
+        now = 1_800_000_000
+        self.add("bbc", "a", "Five dead after bus plunges into ravine", publisher="BBC", tier="secondary", topic="disaster", region="GLOBAL", timestamp=now)
+        self.projector.project_pending(now=now + 1)
+        first = int(self.database.connection.execute("SELECT MAX(id) FROM observations").fetchone()[0])
+        self.add("bbc", "a2", "Scores killed in Andes crash, president declares mourning", publisher="BBC", tier="secondary", topic="disaster",
+                 region="GLOBAL", timestamp=now + 3600, attributes={"revises": first})
+        self.projector.project_pending(now=now + 3700)
+        self.assertEqual(1, len(self.database.list_events()))
 
     def test_distinct_verified_occurrences_with_same_headline_remain_separate(self) -> None:
         first_time = 1_800_000_000
         base = {
-            "kind": "earthquake", "entity_ids": ["fault:one"],
+            "kind": "accident", "entity_ids": ["fault:one"],
             "location_id": "jp:tohoku", "occurred_at": first_time,
             "time_precision": "second",
         }
@@ -109,38 +114,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         self.assertEqual(2, len(self.database.list_events()))
         self.assertEqual({1}, {len(self.database.list_event_reports(e.event_key)) for e in self.database.list_events()})
         with self.assertRaisesRegex(ValueError, "distinct verified occurrences"):
-            self.database.preview_event_repair(
-                "merge", [event.event_key for event in self.database.list_events()]
-            )
-
-    def test_split_moves_verified_occurrence_binding_with_its_report(self) -> None:
-        now = 1_800_000_000
-        self.add("unverified", "intro", "Major earthquake reported in Tohoku",
-                 publisher="News", tier="secondary", topic="disaster", region="JP", timestamp=now)
-        self.assertEqual(1, self.projector.project_pending(now=now + 1))
-        original = self.database.list_events()[0].event_key
-        self.add("official", "quake", "Major earthquake reported in Tohoku",
-                 publisher="Agency", tier="primary", topic="disaster", region="JP", timestamp=now + 30,
-                 attributes={"event_identity": {
-                     "kind": "earthquake", "entity_ids": ["fault:one"],
-                     "location_id": "jp:tohoku", "occurred_at": now,
-                     "time_precision": "second",
-                 }})
-        self.assertEqual(1, self.projector.project_pending(now=now + 31))
-        official = next(report for report in self.database.list_event_reports(original)
-                        if report.source_id == "official")
-        occurrence = self.database.list_event_occurrences(original)[0]
-        preview = self.database.preview_event_repair(
-            "split", [original], observation_ids=[official.observation_id]
-        )
-        target = self.database.apply_event_repair(
-            "split", [original], observation_ids=[official.observation_id],
-            expected_revision=preview["revision"], actor="operator",
-            reason="Distinct occurrence verified", now=now + 40,
-        )
-        self.assertEqual((), self.database.list_event_occurrences(original))
-        self.assertEqual(target, self.database.find_event_by_occurrence(occurrence.key).event_key)
-        self.assertEqual(occurrence.key, self.database.list_event_occurrences(target)[0].key)
+            self.database.merge_same_events([event.event_key for event in self.database.list_events()], actor="ai", reason="same", now=first_time + 80)
 
     def test_projection_reuses_event_for_cross_language_and_keeps_tiers(self) -> None:
         now = 1_800_000_000
@@ -174,7 +148,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         self.projector.project_pending(now=now + 90)
         self.assertEqual(2, len(self.database.list_events()))
 
-    def test_late_primary_reclassifies_secondary_but_preserves_market_context(self) -> None:
+    def test_official_word_joins_the_reports_that_came_first(self) -> None:
         now = 1_800_000_000
         self.add(
             "wire", "wire-1", "Fed raises interest rates",
@@ -182,7 +156,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         )
         self.assertEqual(1, self.projector.project_pending(now=now + 10))
         event_key = self.database.list_events()[0].event_key
-        self.assertEqual("context", self.database.list_event_reports(event_key)[0].relation)
+        self.assertEqual("corroborates", self.database.list_event_reports(event_key)[0].relation)
 
         self.add(
             "market", "market-1", "Stocks rise after Fed raises interest rates",
@@ -197,7 +171,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         self.assertEqual(1, len(self.database.list_events()))
         reports = {report.source_id: report for report in self.database.list_event_reports(event_key)}
         self.assertEqual("corroborates", reports["wire"].relation)
-        self.assertEqual("context", reports["market"].relation)
+        self.assertEqual("corroborates", reports["market"].relation)
         self.assertEqual("primary", reports["fed"].relation)
         self.assertEqual(0, self.projector.project_pending(now=now + 60))
         self.assertEqual(reports, {report.source_id: report for report in self.database.list_event_reports(event_key)})
@@ -219,7 +193,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         self.assertEqual(1, len(self.database.list_events()))
         self.assertEqual({"primary", "corroborates"}, {report.relation for report in reports.values()})
 
-    def test_nonsemantic_market_context_stays_context_after_late_primary(self) -> None:
+    def test_a_market_reaction_belongs_to_the_decision(self) -> None:
         now = 1_800_000_000
         self.add(
             "wire", "wire-1", "BOJ keeps its benchmark rate at 0.25%",
@@ -240,7 +214,7 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
         self.assertEqual(1, len(self.database.list_events()))
         reports = {report.source_id: report for report in self.database.list_event_reports(event_key)}
         self.assertEqual("corroborates", reports["wire"].relation)
-        self.assertEqual("context", reports["market"].relation)
+        self.assertEqual("corroborates", reports["market"].relation)
         self.assertEqual("primary", reports["boj"].relation)
 
 

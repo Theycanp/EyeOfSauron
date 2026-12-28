@@ -35,8 +35,8 @@ production data are never release artifacts.
    recent verified backup.
 7. Activate the prepared release. The installer stops both SQLite writers,
    creates another verified backup, switches the `current` symlink, installs
-   matching units, and runs the readiness, revision, source, and outbox health
-   gate.
+   matching units, and waits until the new process has stayed healthy for a
+   minute with every part working. It first waits for a running health check.
 8. Retain the prior release and pre-release backup until the new version has
    completed at least one normal collection and notification cycle.
 9. Create an annotated `vMAJOR.MINOR.PATCH` tag only after the production result
@@ -115,3 +115,11 @@ Keep at least the two most recent known-good releases, their pre-release backup
 bundles, and the latest daily backup. Longer retention is determined by the data
 recovery policy in `docs/OPERATIONS.md`. Remove an old artifact only after its
 replacement has been verified and the associated schema no longer needs it.
+Old database copies of releases and rollbacks are listed, and with `--apply` removed,
+by `scripts/operations/prune_backups.py`: the newest five of each kind and everything
+younger than 14 days stay. The installer itself never removes any.
+
+CI rehearses every release on `tests/fixtures/state-v0.32.sql`, a small database
+written by the last release: a failing activation must restore it, a good one must
+upgrade it without losing anything. After a release that changes the schema, make a
+new fixture with the released code.

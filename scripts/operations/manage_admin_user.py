@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Bootstrap or reset an Argus administrator without putting passwords in argv."""
+"""Create an administrator, or give one back full access with a new password.
+
+The password is asked for or read from a file, never taken from the command line.
+"""
 
 from __future__ import annotations
 
@@ -12,13 +15,17 @@ from argus.auth import AdminAuth
 from argus.database import Database
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Bootstrap an EyeOfSauron admin user")
     parser.add_argument("username")
     parser.add_argument("--display-name", default="Administrator")
     parser.add_argument("--database", type=Path, default=Path("/var/lib/argus/state.db"))
     parser.add_argument("--password-file", type=Path)
-    args = parser.parse_args()
+    parser.add_argument("--create-database", action="store_true", help="start a new, empty database at that path")
+    args = parser.parse_args(argv)
+    if not args.database.is_file() and not args.create_database:
+        # Opening a mistyped path would create a database and report success.
+        parser.error(f"there is no database at {args.database}")
     password = (
         args.password_file.read_text(encoding="utf-8").rstrip("\r\n")
         if args.password_file
@@ -40,7 +47,12 @@ def main() -> int:
             database.set_admin_user_password(
                 int(existing["id"]), encoded, "local-bootstrap", now
             )
-            print(f"reset administrator password: {username}")
+            # Who runs this has lost access: a disabled or demoted account
+            # would still be locked out with the new password.
+            database.update_admin_user(
+                int(existing["id"]), str(existing["display_name"]), "admin", True, "local-bootstrap", now
+            )
+            print(f"reset password of enabled administrator: {username}")
     finally:
         database.close()
     return 0

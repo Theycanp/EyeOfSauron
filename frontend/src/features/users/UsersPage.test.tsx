@@ -1,7 +1,7 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { AdminApi } from '../../shared/api'
+import { renderPage } from '../../testing/renderPage'
 import { UsersPage } from './UsersPage'
 
 describe('UsersPage', () => {
@@ -32,11 +32,10 @@ describe('UsersPage', () => {
       updateUser: vi.fn(),
       resetUserPassword: vi.fn(),
       revokeUserSessions: vi.fn(),
-    } as unknown as AdminApi
-    const notify = vi.fn()
-    render(<UsersPage api={api} currentUserId={1} notify={notify} onUnauthorized={vi.fn()} />)
+    }
+    renderPage(<UsersPage />, api)
 
-    await waitFor(() => expect(screen.getByText(/2 个有效会话/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/2 台设备登录着/)).toBeInTheDocument())
     expect(screen.getByText('登录成功')).toBeInTheDocument()
 
     await userEvent.type(screen.getByLabelText('用户名'), 'reader')
@@ -51,6 +50,7 @@ describe('UsersPage', () => {
       password: 'reader-password-value',
       role: 'viewer',
     }))
-    expect(notify).toHaveBeenCalledWith('用户已创建')
+    expect(await screen.findByText('用户已创建')).toBeVisible()
+    expect(screen.getByLabelText('用户名')).toHaveValue('')
   })
 })

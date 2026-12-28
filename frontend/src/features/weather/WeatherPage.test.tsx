@@ -1,16 +1,19 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { AdminApi } from '../../shared/api'
+import type { WeatherStatus } from '../../shared/types'
+import { renderPage } from '../../testing/renderPage'
 import { WeatherPage } from './WeatherPage'
 import { NOW, weatherStatus } from './weatherFixture'
 
 const status = weatherStatus()
 
 describe('WeatherPage', () => {
-  const show = (value = status, extra: object = {}) => {
-    const api = { weather: vi.fn().mockResolvedValue(value), ...extra } as unknown as AdminApi
-    render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
+  const show = (value = status, extra: object = {}) => renderPage(<WeatherPage />, { weather: vi.fn().mockResolvedValue(value), ...extra })
+  /** The settings are folded; the map behind them is fetched when they open. */
+  const openSettings = async () => {
+    await userEvent.click(await screen.findByText('地点、早报和提醒设置'))
+    await screen.findByLabelText('地点名称')
   }
 
   it('separates the reading from the forecast for today', async () => {
@@ -30,6 +33,17 @@ describe('WeatherPage', () => {
     expect(days[0]).toHaveTextContent('80% · 7.2 mm')
     expect(days[3]).toHaveTextContent('阵风 8–9 级')
     expect(screen.getByRole('list', { name: '今天需要注意' })).toHaveTextContent('有中雪')
+  })
+
+  it('shows the hours of the day that was picked', async () => {
+    show(weatherStatus('snow'))
+    const user = userEvent.setup()
+    const days = within(await screen.findByRole('region', { name: '未来几天' })).getAllByRole('button')
+    expect(screen.getByText('今天 06:00—次日 06:00')).toBeVisible()
+    await user.click(days[1]!)
+    expect(days[1]).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('明天 06:00—次日 06:00')).toBeVisible()
+    expect(screen.getByText('无明显降水')).toBeVisible()
   })
 
   it('puts official warnings first and says until when they last', async () => {
@@ -62,17 +76,56 @@ describe('WeatherPage', () => {
     expect(await screen.findByText(/之后没有取到新数据/)).toBeVisible()
   })
 
-  it('saves reminder settings with their revision', async () => {
-    const saveWeatherSettings = vi.fn().mockResolvedValue({ settings: { ...status.settings, evening_time: '21:00', revision: 2 } })
+  it('saves reminder settings with their revision and goes on saying so', async () => {
+    const saved = { ...status.settings, evening_time: '21:00', nowcast_enabled: false, revision: 2 }
+    const saveWeatherSettings = vi.fn().mockResolvedValue({ settings: saved })
     const weather = vi.fn().mockResolvedValue(status)
-    show(status, { saveWeatherSettings, weather })
-    const user = userEvent.setup()
-    await user.clear(await screen.findByLabelText('晚间提醒时间'))
-    await user.type(screen.getByLabelText('晚间提醒时间'), '21:00')
-    await user.click(screen.getByRole('checkbox', { name: /雨雪马上开始时提醒/ }))
-    await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
+    const { console } = show(status, { saveWeatherSettings, weather })
+    await openSettings()
+    await userEvent.clear(screen.getByLabelText('晚间提醒时间'))
+    await userEvent.type(screen.getByLabelText('晚间提醒时间'), '21:00')
+    await userEvent.click(screen.getByRole('checkbox', { name: /雨雪马上开始时提醒/ }))
+    await userEvent.click(screen.getByRole('button', { name: '保存提醒设置' }))
     await waitFor(() => expect(saveWeatherSettings).toHaveBeenCalledWith({ ...status.settings, evening_time: '21:00', nowcast_enabled: false }))
-    await waitFor(() => expect(weather).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('提醒设置已保存。')).toBeVisible()
+    // The next reading brings the new revision; the confirmation stays.
+    weather.mockResolvedValue({ ...status, settings: saved })
+    await act(async () => { await console.cache.refresh() })
+    expect(screen.getByText('提醒设置已保存。')).toBeVisible()
+    expect(screen.getByLabelText('晚间提醒时间')).toHaveValue('21:00')
+  })
+
+  it('has one quiet time and says that it holds for the news too', async () => {
+    show()
+    await openSettings()
+    const quiet = screen.getByRole('group', { name: /安静时间（新闻也按这个时间）/ })
+    expect(within(quiet).getByLabelText('安静时间从')).toHaveValue('23:00')
+    expect(within(quiet).getByLabelText('安静时间到')).toHaveValue('07:00')
+  })
+
+  it('does not wait for a new forecast when only the time of the morning message changed', async () => {
+    const weather = vi.fn().mockResolvedValue(status)
+    show(status, { weather, saveWeather: vi.fn().mockResolvedValue({ subscription: { ...status.subscription, daily_time: '08:00', revision: 2 } }) })
+    await openSettings()
+    await userEvent.clear(screen.getByLabelText('每天早报时间'))
+    await userEvent.type(screen.getByLabelText('每天早报时间'), '08:00')
+    await userEvent.click(screen.getByRole('button', { name: '保存地点和早报' }))
+    expect(await screen.findByText('已保存。')).toBeVisible()
+    expect(weather).toHaveBeenCalledTimes(1)
+  })
+
+  it('notices that a page left open has grown old and reads again', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: NOW * 1000 })
+    try {
+      const weather = vi.fn<() => Promise<WeatherStatus>>().mockResolvedValueOnce(status).mockRejectedValue(new Error('网络不通'))
+      show(status, { weather })
+      await screen.findByRole('region', { name: '当前天气' })
+      expect(screen.queryByText(/之后没有取到新数据/)).not.toBeInTheDocument()
+      vi.setSystemTime((NOW + 5 * 3600) * 1000)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(await screen.findByText(/这份预报是 .* 的，之后没有取到新数据/)).toBeVisible()
+      expect(weather).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
   })
 
   it('selects a searched place and saves a revisioned subscription', async () => {
@@ -81,16 +134,16 @@ describe('WeatherPage', () => {
       weather: vi.fn().mockResolvedValue(status),
       weatherPlaces: vi.fn().mockResolvedValue({ places: [{ label: '北京 · 北京 · 中国', latitude: 39.9, longitude: 116.4, timezone: 'Asia/Shanghai' }] }),
       saveWeather,
-    } as unknown as AdminApi
+    }
     const user = userEvent.setup()
-    render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-    await screen.findByLabelText('地点名称')
+    renderPage(<WeatherPage />, api)
+    await openSettings()
     await user.type(screen.getByLabelText('搜索城市或地区'), '北京')
     await user.click(screen.getByRole('button', { name: '搜索地点' }))
     await user.click(await screen.findByRole('option', { name: /北京 · 北京 · 中国/ }))
     await user.clear(screen.getByLabelText('每天早报时间'))
     await user.type(screen.getByLabelText('每天早报时间'), '08:00')
-    await user.click(screen.getByRole('button', { name: '保存天气订阅' }))
+    await user.click(screen.getByRole('button', { name: '保存地点和早报' }))
     await waitFor(() => expect(saveWeather).toHaveBeenCalledWith(expect.objectContaining({
       label: '北京 · 北京 · 中国', latitude: 39.9, longitude: 116.4,
       daily_time: '08:00', revision: 1,
@@ -99,10 +152,11 @@ describe('WeatherPage', () => {
   })
 
   it('keeps settings read-only for viewers', async () => {
-    const api = { weather: vi.fn().mockResolvedValue(status) } as unknown as AdminApi
-    render(<WeatherPage api={api} canWrite={false} onUnauthorized={vi.fn()} />)
-    expect(await screen.findByLabelText('地点名称')).toBeDisabled()
-    expect(screen.getByRole('button', { name: '保存天气订阅' })).toBeDisabled()
+    const api = { weather: vi.fn().mockResolvedValue(status) }
+    renderPage(<WeatherPage />, api, { canWrite: false })
+    await openSettings()
+    expect(screen.getByLabelText('地点名称')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存地点和早报' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '浏览器定位' })).toBeDisabled()
   })
 
@@ -113,10 +167,10 @@ describe('WeatherPage', () => {
       value: { getCurrentPosition: (_success: PositionCallback, failure: PositionErrorCallback) => failure({ code: 1, message: 'denied' } as GeolocationPositionError) },
     })
     try {
-      const api = { weather: vi.fn().mockResolvedValue(status) } as unknown as AdminApi
+      const api = { weather: vi.fn().mockResolvedValue(status) }
       const user = userEvent.setup()
-      render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-      await screen.findByLabelText('地点名称')
+      renderPage(<WeatherPage />, api)
+      await openSettings()
       await user.click(screen.getByRole('button', { name: '浏览器定位' }))
       expect(await screen.findByText(/浏览器拒绝了定位/)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '浏览器定位' })).toHaveTextContent('重新请求定位')
@@ -132,10 +186,10 @@ describe('WeatherPage', () => {
       configurable: true, value: { getCurrentPosition },
     })
     try {
-      const api = { weather: vi.fn().mockResolvedValue(status) } as unknown as AdminApi
+      const api = { weather: vi.fn().mockResolvedValue(status) }
       const user = userEvent.setup()
-      render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-      await screen.findByLabelText('地点名称')
+      renderPage(<WeatherPage />, api)
+      await openSettings()
       await user.click(screen.getByRole('button', { name: '浏览器定位' }))
       expect(getCurrentPosition).toHaveBeenCalledOnce()
     } finally {
@@ -159,10 +213,10 @@ describe('WeatherPage', () => {
       const api = {
         weather: vi.fn().mockResolvedValue(status),
         weatherPlaceResolution: resolvePlace,
-      } as unknown as AdminApi
+      }
       const user = userEvent.setup()
-      render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-      await screen.findByLabelText('地点名称')
+      renderPage(<WeatherPage />, api)
+      await openSettings()
       await user.click(screen.getByRole('button', { name: '浏览器定位' }))
       await waitFor(() => expect(resolvePlace).toHaveBeenCalledTimes(1))
       await user.click(screen.getByRole('button', { name: '浏览器定位' }))
@@ -188,10 +242,10 @@ describe('WeatherPage', () => {
       const api = {
         weather: vi.fn().mockResolvedValue(status),
         weatherPlaceResolution: vi.fn().mockRejectedValue(new Error('lookup unavailable')),
-      } as unknown as AdminApi
+      }
       const user = userEvent.setup()
-      render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-      await screen.findByLabelText('地点名称')
+      renderPage(<WeatherPage />, api)
+      await openSettings()
       await user.click(screen.getByRole('button', { name: '浏览器定位' }))
       expect(await screen.findByText(/无法自动确认该坐标的时区/)).toBeInTheDocument()
       expect(screen.getByLabelText('时区')).toHaveValue('Asia/Shanghai')
@@ -203,13 +257,13 @@ describe('WeatherPage', () => {
   it('fills a coordinate name without changing the selected coordinates', async () => {
     const api = {
       weather: vi.fn().mockResolvedValue(status),
-      weatherPlaceResolution: vi.fn().mockResolvedValue({ label: '北京市 · 昌平', timezone: 'Asia/Shanghai' }),
-    } as unknown as AdminApi
+      weatherPlaceResolution: vi.fn().mockResolvedValue({ label: '北京市 · 东城', timezone: 'Asia/Shanghai' }),
+    }
     const user = userEvent.setup()
-    render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-    await screen.findByLabelText('地点名称')
+    renderPage(<WeatherPage />, api)
+    await openSettings()
     await user.click(screen.getByRole('button', { name: '识别地名' }))
-    await waitFor(() => expect(screen.getByLabelText('地点名称')).toHaveValue('北京市 · 昌平'))
+    await waitFor(() => expect(screen.getByLabelText('地点名称')).toHaveValue('北京市 · 东城'))
     expect(screen.getByLabelText('纬度')).toHaveValue(status.subscription.latitude)
     expect(screen.getByLabelText('经度')).toHaveValue(status.subscription.longitude)
   })
@@ -220,19 +274,19 @@ describe('WeatherPage', () => {
     const api = {
       weather: vi.fn().mockResolvedValue(status),
       weatherPlaceResolution: resolvePlace,
-    } as unknown as AdminApi
+    }
     const user = userEvent.setup()
-    render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-    await screen.findByLabelText('地点名称')
+    renderPage(<WeatherPage />, api)
+    await openSettings()
     await user.click(screen.getByRole('button', { name: '识别地名' }))
     await waitFor(() => expect(resolvePlace).toHaveBeenCalledTimes(1))
     await user.clear(screen.getByLabelText('地点名称'))
-    await user.type(screen.getByLabelText('地点名称'), '沙河校区')
+    await user.type(screen.getByLabelText('地点名称'), '某校区')
     await user.clear(screen.getByLabelText('时区'))
     await user.type(screen.getByLabelText('时区'), 'UTC')
-    resolve({ label: '北京市 · 昌平', timezone: 'Asia/Shanghai' })
+    resolve({ label: '北京市 · 东城', timezone: 'Asia/Shanghai' })
     await screen.findByText(/已识别附近行政区域/)
-    expect(screen.getByLabelText('地点名称')).toHaveValue('沙河校区')
+    expect(screen.getByLabelText('地点名称')).toHaveValue('某校区')
     expect(screen.getByLabelText('时区')).toHaveValue('UTC')
   })
 
@@ -240,24 +294,22 @@ describe('WeatherPage', () => {
     const api = {
       weather: vi.fn().mockResolvedValue(status),
       weatherPlaceResolution: vi.fn().mockResolvedValue({ label: null, timezone: 'Asia/Tokyo' }),
-    } as unknown as AdminApi
+    }
     const user = userEvent.setup()
-    render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-    await screen.findByLabelText('地点名称')
+    renderPage(<WeatherPage />, api)
+    await openSettings()
     await user.click(screen.getByRole('button', { name: '识别地名' }))
     await screen.findByText(/暂未识别到地名/)
     expect(screen.getByLabelText('地点名称')).toHaveValue(status.subscription.label)
     expect(screen.getByLabelText('时区')).toHaveValue('Asia/Tokyo')
   })
 
-  it('keeps legacy coordinate labels out of the title and shows coordinates separately', async () => {
+  it('keeps legacy coordinate labels out of the title', async () => {
     const api = { weather: vi.fn().mockResolvedValue({ ...status, subscription: {
-      ...status.subscription, label: '地图坐标 纬度 40.1563，经度 116.2836',
-    } }) } as unknown as AdminApi
-    render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-    expect(await screen.findByRole('heading', { name: '本地天气 · 已选地点' })).toBeVisible()
-    expect(screen.getByText('纬度 40.1561')).toBeVisible()
-    expect(screen.getByText('经度 116.2836')).toBeVisible()
+      ...status.subscription, label: '地图坐标 纬度 39.9042，经度 116.4074',
+    } }) }
+    renderPage(<WeatherPage />, api)
+    expect(await screen.findByRole('heading', { name: '已选地点' })).toBeVisible()
   })
 
   it('ignores a delayed browser position after manual coordinate selection', async () => {
@@ -267,17 +319,17 @@ describe('WeatherPage', () => {
       configurable: true, value: { getCurrentPosition: (success: PositionCallback) => { complete = success } },
     })
     try {
-      const api = { weather: vi.fn().mockResolvedValue(status) } as unknown as AdminApi
+      const api = { weather: vi.fn().mockResolvedValue(status) }
       const user = userEvent.setup()
-      render(<WeatherPage api={api} canWrite onUnauthorized={vi.fn()} />)
-      await screen.findByLabelText('地点名称')
+      renderPage(<WeatherPage />, api)
+      await openSettings()
       await user.click(screen.getByRole('button', { name: '浏览器定位' }))
-      expect(screen.getByRole('button', { name: '保存天气订阅' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: '保存地点和早报' })).toBeDisabled()
       await user.clear(screen.getByLabelText('纬度'))
       await user.type(screen.getByLabelText('纬度'), '35.7')
       complete({ coords: { latitude: 40.7, longitude: -74 } } as GeolocationPosition)
       expect(screen.getByLabelText('纬度')).toHaveValue(35.7)
-      expect(screen.getByRole('button', { name: '保存天气订阅' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: '保存地点和早报' })).toBeEnabled()
     } finally {
       Object.defineProperty(navigator, 'geolocation', { configurable: true, value: original })
     }

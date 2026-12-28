@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import queue
-import runpy
 import sqlite3
 import tempfile
 import threading
@@ -88,7 +87,8 @@ class NotificationTests(unittest.TestCase):
         message = self.database.claim_due_alert(101, 60)
         assert message is not None
         self.assertEqual(("eos-weather", "weather", 1), (message.topic, message.category, message.routing_revision))
-        self.database.mark_retry(message.id, 102, "temporary")
+        self.database.mark_delivery_failure(
+            message.id, 101, 102, "temporary", retryable=True, failure_kind="transport")
         retry = self.database.claim_due_alert(102, 60)
         assert retry is not None
         self.assertEqual("eos-weather", retry.topic)
@@ -112,12 +112,15 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual("eos-system", topics["weather.outage"])
         self.assertEqual("eos-system", topics["digest.ai_failure"])
 
-    def test_file_config_round_trip_includes_routing_and_analysis(self) -> None:
-        store = ManagedConfigStore(self.root / "file-managed.json", notification_topics=TOPICS)
+    def test_config_round_trip_includes_routing_and_analysis(self) -> None:
+        database = Database(self.root / "round-trip.db")
+        self.addCleanup(database.close)
+        path = self.root / "round-trip.json"
+        store = ManagedConfigStore(path, database=database, notification_topics=TOPICS)
         store.set_notifications(self.policy, "owner", expected_revision=0)
         store.set_analysis({"enabled": False}, "owner", expected_revision=1)
         store.set_digest({"enabled": False}, "owner", expected_revision=2)
-        loaded = ManagedConfigStore(self.root / "file-managed.json", notification_topics=TOPICS)
+        loaded = ManagedConfigStore(path, database=database, notification_topics=TOPICS)
         self.assertEqual(self.policy, loaded.read()["notifications"])
         loaded.rollback(2, "owner", expected_revision=3)
         self.assertEqual({"enabled": False}, loaded.read()["analysis"])
@@ -163,20 +166,6 @@ class NotificationTests(unittest.TestCase):
         bad["destinations"][0]["topic"] = "another-app"
         with self.assertRaises(ConfigError):
             load_config(example, managed_override={"notifications": bad})
-
-    def test_migration_preserves_modules_and_refuses_overwriting_policy(self) -> None:
-        path = Path(__file__).resolve().parents[1] / "scripts/operations/activate_notification_routing.py"
-        plan = runpy.run_path(str(path))["plan_migration"]
-        current = {"sources": [], "rules": [{"id": "old", "topic": "eos"}, {"id": "custom", "topic": "eos-system"}],
-                   "analysis": {"enabled": True}, "digest": {"enabled": True}}
-        planned = plan(current, "eos")
-        self.assertEqual("eos", current["rules"][0]["topic"])
-        self.assertNotIn("topic", planned["rules"][0])
-        self.assertEqual("eos-system", planned["rules"][1]["topic"])
-        self.assertEqual(current["analysis"], planned["analysis"])
-        self.assertEqual(current["digest"], planned["digest"])
-        with self.assertRaises(ValueError):
-            plan(planned, "eos")
 
     def test_schema28_upgrade_preserves_old_messages(self) -> None:
         self.database.notification_router = None

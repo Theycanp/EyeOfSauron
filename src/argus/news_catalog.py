@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from .content import ContentPolicy
 from .news_catalog_types import (
-    _CATALOG_ID, AccessModel, IntegrationMode, NewsCatalogError, NewsFeedTemplate, NewsSourceEntry, _validate_official_url,
+    _CATALOG_ID, AccessModel, IntegrationMode, NewsCatalogError, NewsFeedTemplate, NewsSourceEntry,
 )
 from .news_catalog_world import WORLD_ENTRIES
 
@@ -64,7 +64,7 @@ class NewsSourceCatalog:
         if not _CATALOG_ID.fullmatch(source_id):
             raise NewsCatalogError(f"invalid source id: {source_id}")
         if poll_interval_seconds is None:
-            poll_interval_seconds = 43200 if entry.id == "japan_meteorological_agency" else 300
+            poll_interval_seconds = 300
         if not 30 <= poll_interval_seconds <= 86400:
             raise NewsCatalogError("poll interval must be between 30 and 86400 seconds")
         return {
@@ -87,10 +87,6 @@ class NewsSourceCatalog:
                 "content_policy": entry.content_policy,
                 "max_content_age_seconds": feed.max_content_age_seconds,
                 "topic": entry.topic,
-                **({"headline_from_summary": True,
-                    "entry_filter_profile": "jma_global_significance",
-                    "notification_eligible": False}
-                   if entry.id == "japan_meteorological_agency" else {}),
                 **({"entry_filter_profile": "gdacs_orange_red"} if entry.id == "gdacs" else {}),
                 **({"board_format": feed.index_format} if entry.source_kind == "hot_board" else {}),
                 **({"article_url_prefixes": list(feed.article_url_prefixes),
@@ -103,53 +99,6 @@ class NewsSourceCatalog:
             "default_importance": entry.default_importance,
         }
 
-    def user_url_template(
-        self,
-        entry_id: str,
-        source_id: str,
-        url: str,
-        allowed_hosts: tuple[str, ...],
-        *,
-        section: str = "News",
-        enabled: bool = False,
-        user_confirmed: bool = False,
-        poll_interval_seconds: int = 300,
-    ) -> dict[str, Any]:
-        entry = self.require(entry_id)
-        if entry.integration_mode in {IntegrationMode.VERIFIED_RSS, IntegrationMode.VERIFIED_OFFICIAL_LIST}:
-            raise NewsCatalogError("use a verified feed template for this catalog entry")
-        if entry.integration_mode is IntegrationMode.LICENSED_PROVIDER:
-            raise NewsCatalogError(
-                "a licensed provider requires a dedicated authorized adapter, not an RSS template"
-            )
-        if not user_confirmed:
-            raise NewsCatalogError("a user-supplied official URL requires explicit confirmation")
-        _validate_official_url(url, allowed_hosts)
-        if not 30 <= poll_interval_seconds <= 86400:
-            raise NewsCatalogError("poll interval must be between 30 and 86400 seconds")
-        if not _CATALOG_ID.fullmatch(source_id):
-            raise NewsCatalogError(f"invalid source id: {source_id}")
-        return {
-            "id": source_id,
-            "kind": "rss",
-            "publisher": entry.publisher,
-            "section": section.strip() or "News",
-            "dedupe_scope": entry.id,
-            "url": url,
-            "allowed_hosts": list(allowed_hosts),
-            "enabled": enabled,
-            "poll_interval_seconds": poll_interval_seconds,
-            "request_timeout_seconds": 20,
-            "request_attempts": 3,
-            "retry_base_seconds": 2,
-            "max_response_bytes": 2097152,
-            "settings": {
-                "catalog_entry": entry.id,
-                "content_policy": entry.content_policy,
-                "user_confirmed_official_url": True,
-            },
-        }
-
 
 def _feed(
     feed_id: str,
@@ -158,15 +107,13 @@ def _feed(
     url: str,
     *allowed_hosts: str,
 ) -> NewsFeedTemplate:
-    hostname = urlsplit(url).hostname
-    max_age = 0
-    if hostname in {"feeds.bloomberg.com", "www.ft.com"}:
-        max_age = 3 * 86400
-    elif hostname == "feeds.content.dowjones.io":
-        max_age = 4 * 86400
-    elif hostname == "www.economist.com":
-        max_age = 14 * 86400
-    return NewsFeedTemplate(feed_id, label, section, url, tuple(allowed_hosts), max_age)
+    # Newsrooms publish daily, institutions pause for weeks. Within these bounds
+    # the history of a source tells sooner that it stands still.
+    days = {
+        "feeds.bloomberg.com": 3, "www.ft.com": 3, "www.channelnewsasia.com": 3, "rss.nytimes.com": 3,
+        "feeds.content.dowjones.io": 4, "www.economist.com": 14,
+    }.get(urlsplit(url).hostname or "", 90)
+    return NewsFeedTemplate(feed_id, label, section, url, tuple(allowed_hosts), days * 86400)
 
 
 def _official_index(
@@ -176,7 +123,7 @@ def _official_index(
     hosts = tuple(dict.fromkeys(urlsplit(value).hostname or "" for value in (url, *prefixes)))
     return NewsSourceEntry(
         identifier, publisher, url, AccessModel.PUBLIC, IntegrationMode.VERIFIED_OFFICIAL_LIST,
-        (NewsFeedTemplate("announcements", "最新公告", topic, url, hosts,
+        (NewsFeedTemplate("announcements", "最新公告", topic, url, hosts, 90 * 86400,
                           article_url_prefixes=prefixes, index_format=index_format),),
         url, "直接监测官方列表中的带日期公告；每 15 分钟检查，普通信息收录日报，重大事件按规则通知。",
         verified_on="2026-09-12", content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
@@ -381,29 +328,6 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
         region="JP", source_tier="primary", default_importance=4, topic="policy",
     ),
     NewsSourceEntry(
-        "japan_meteorological_agency",
-        "Japan Meteorological Agency",
-        "https://www.jma.go.jp/jma/indexe.html",
-        AccessModel.PUBLIC,
-        IntegrationMode.VERIFIED_RSS,
-        (_feed("high_frequency", "High-frequency alerts", "Disaster and Weather", "https://www.data.jma.go.jp/developer/xml/feed/extra.xml", "www.data.jma.go.jp"),),
-        "https://www.data.jma.go.jp/developer/xml/feed/",
-        "Official JMAXML Atom feed for high-frequency weather and disaster information.",
-        region="JP", source_tier="primary", default_importance=1, topic="disaster",
-    ),
-    NewsSourceEntry(
-        "world_health_organization",
-        "World Health Organization",
-        "https://www.who.int/",
-        AccessModel.PUBLIC,
-        IntegrationMode.VERIFIED_RSS,
-        (NewsFeedTemplate("news_english", "News (English)", "Health", "https://www.who.int/rss-feeds/news-english.xml", ("www.who.int",), 30 * 86400),),
-        "https://www.who.int/rss-feeds",
-        "2026-09-12 实测：旧 RSS 最新消息停在 2026-02-25，暂不启用；网页入口返回 403，等待有效官方入口。",
-        content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
-        region="GLOBAL", source_tier="primary", default_importance=4, topic="health",
-    ),
-    NewsSourceEntry(
         "nasa",
         "NASA",
         "https://www.nasa.gov/",
@@ -461,19 +385,6 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
         "Official European Commission RSS, verified current on 2026-09-16; covers EU policy, regulation and external affairs.",
         content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
         region="EUROPE", source_tier="primary", default_importance=4, topic="policy",
-    ),
-    NewsSourceEntry(
-        "australian_prime_minister",
-        "Prime Minister of Australia",
-        "https://www.pm.gov.au/",
-        AccessModel.PUBLIC,
-        IntegrationMode.VERIFIED_RSS,
-        (_feed("media", "Media releases", "Australian government and policy",
-               "https://www.pm.gov.au/rss.xml", "www.pm.gov.au"),),
-        "https://www.pm.gov.au/rss.xml",
-        "Official Australian Prime Minister RSS candidate. The endpoint returned HTTP 403 to the bounded EOS collector during the production rollout on 2026-09-16, so it remains catalog-only until access is stable.",
-        content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
-        region="AUSTRALIA_OCEANIA", source_tier="primary", default_importance=4, topic="policy",
     ),
     NewsSourceEntry(
         "uk_government",
@@ -595,20 +506,6 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
         region="NORTH_AMERICA", source_tier="secondary", default_importance=3, topic="world",
     ),
     NewsSourceEntry(
-        "google_news",
-        "Google News",
-        "https://news.google.com/",
-        AccessModel.PUBLIC,
-        IntegrationMode.VERIFIED_RSS,
-        (_feed("zh_cn", "中文聚合", "News aggregation and social signals",
-               "https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
-               "news.google.com"),),
-        "https://news.google.com/",
-        "Google News public aggregation feed, verified current on 2026-09-16. It is a discovery and corroboration signal, never treated as a primary source.",
-        content_policy=ContentPolicy.FEED_METADATA_ONLY.value,
-        region="GLOBAL", source_tier="secondary", default_importance=2, topic="social",
-    ),
-    NewsSourceEntry(
         "un_news_middle_east",
         "United Nations News - Middle East",
         "https://news.un.org/en/",
@@ -621,19 +518,6 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
         "Official United Nations regional RSS, verified current on 2026-09-16; covers Middle East diplomacy, conflict and humanitarian developments.",
         content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
         region="MIDDLE_EAST", source_tier="primary", default_importance=4, topic="world",
-    ),
-    NewsSourceEntry(
-        "un_ocha",
-        "United Nations Office for the Coordination of Humanitarian Affairs",
-        "https://www.unocha.org/",
-        AccessModel.PUBLIC,
-        IntegrationMode.VERIFIED_RSS,
-        (_feed("news", "News", "Global humanitarian affairs",
-               "https://www.unocha.org/rss.xml", "www.unocha.org"),),
-        "https://www.unocha.org/",
-        "Official OCHA RSS candidate. The endpoint returned HTTP 406 to the bounded EOS collector on 2026-09-16, so it remains catalog-only until a stable public feed is available.",
-        content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
-        region="GLOBAL", source_tier="primary", default_importance=4, topic="world",
     ),
     NewsSourceEntry(
         "iaea_news",
@@ -664,7 +548,7 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
             ),
         ),
         "https://china.usembassy-china.org.cn/category/alert/feed/",
-        "美国驻华大使馆官方 Alerts RSS 候选，覆盖自然灾害、领事和安全提醒。入口曾可解析，但 2026-09-16 对 EOS 的有界采集请求持续返回 403，因此保留在目录中但不进入默认上线批次；恢复稳定访问后再启用专用安全规则。",
+        "美国驻华大使馆官方安全与领事提醒，更新不多，最长隔过五周；覆盖自然灾害、领事和安全提醒。",
         content_policy=ContentPolicy.PUBLIC_DOCUMENT.value,
         region="CN", source_tier="primary", default_importance=5, topic="security",
     ),

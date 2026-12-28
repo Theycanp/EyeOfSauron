@@ -9,10 +9,10 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from .event_clustering import (
-    cluster_events, event_report_is_context, generic_event_title, reports_conflict,
+    event_aggregate_score, event_evidence_score, event_fingerprint, generic_event_title, report_relation, reports_conflict,
 )
 from .event_identity import (
-    EventOccurrenceIdentity, identify_event_occurrence, identify_report_event, identify_semantic_event,
+    SAME_DECISION_SECONDS, EventOccurrenceIdentity, identify_event_occurrence, identify_report_event, identify_semantic_event,
 )
 from .event_similarity import (
     CorpusWeights, EventGroup, EventGrouper, GroupingPolicy, ReportVector, cosine, report_issuer, report_similarity, vectorize,
@@ -23,7 +23,6 @@ from .events import (
     EventRepository,
     PersistedEvent,
     PersistedEventReport,
-    EventWorkspaceRepository,
     event_lifecycle,
 )
 
@@ -138,6 +137,13 @@ class EventPoolProjector:
             bound = self.repository.find_event_by_occurrence(occurrence.key)
             if bound is not None:
                 return bound, 1.0
+        attributes = observation.get("attributes")
+        revises = attributes.get("revises") if isinstance(attributes, Mapping) else None
+        if type(revises) is int:
+            # The publisher corrected its own report: whatever it says now, it is the same event.
+            corrected = self.repository.event_of_observation(revises)
+            if corrected is not None:
+                return corrected, 1.0
         published_at = self._clock(int(observation.get("published_at", 0)))
         if self._grouper is not None and published_at < self._newest - self.horizon:
             # A first poll or a feed backfill can deliver months of old pages.
@@ -156,14 +162,13 @@ class EventPoolProjector:
             sample = rows if len(rows) <= 24 else [*rows[:8], *rows[-16:]]
             if any(reports_conflict(observation, row) for row in sample):
                 return False
-            return occurrence is None or all(
-                prior.key == occurrence.key for prior in self.repository.list_event_occurrences(group.key))
+            return True
 
         if semantic is not None:
             # A dated central-bank decision is recognised by identity, because
             # its reports rarely share enough wording.
             for group in sorted(grouper.groups.values(), key=lambda item: (item.first_at, item.key)):
-                if abs(group.last_at - published_at) > 6 * 3600 and abs(group.first_at - published_at) > 6 * 3600:
+                if abs(group.last_at - published_at) > SAME_DECISION_SECONDS and abs(group.first_at - published_at) > SAME_DECISION_SECONDS:
                     continue
                 if any(
                     prior is not None and semantic.compatible(prior, published_at, int(row["published_at"]))  # type: ignore[call-overload]
@@ -223,7 +228,7 @@ class EventPoolProjector:
         floor = LINK_FLOOR_IMPORTANT if strongest >= LINK_IMPORTANT else LINK_FLOOR
         found: dict[str, tuple[float, EventGroup]] = {}
         for _, vector, at in self._leading(group, 3):
-            for other in grouper.candidates(vector, at, limit=60):
+            for other in grouper.candidates(vector, at, limit=60, earlier=True):
                 if other.key == event_key or not other.rows:
                     continue
                 closeness = max(report_similarity(vector, member) for _, member, _ in other.members[-self.policy.recent_members:])
@@ -272,7 +277,7 @@ class EventPoolProjector:
         return salience, importance_from_salience(salience)
 
     def _prefer_incoming(self, event_key: str, observation: Mapping[str, Any], *, has_primary: bool) -> bool:
-        """Name the event after its clearest report, not merely its first one."""
+        """Name the event after its clearest report, and of the clear ones the newest."""
         primary = observation.get("source_tier") == "primary"
         group = self._grouper.groups.get(event_key) if self._grouper is not None else None
         if observation.get("salience") is None or group is None or not group.rows:
@@ -282,7 +287,10 @@ class EventPoolProjector:
             return (float(row.get("salience") or 0.0) + (6.0 if row.get("kind") in {"event", "data_release"} else 0.0)
                     + (3.0 if row.get("source_tier") == "primary" else 0.0))
 
-        return rank(observation) > max(rank(row) for row in group.rows) + 2.0
+        best = max(rank(row) for row in group.rows)
+        newest = max(int(str(row.get("published_at") or 0)) for row in group.rows)
+        return rank(observation) > best + 2.0 or (
+            int(observation["published_at"]) >= newest and observation.get("kind") in {"event", "data_release"} and rank(observation) >= best - 10.0)
 
     def project_pending(
         self,
@@ -300,7 +308,7 @@ class EventPoolProjector:
             raise ValueError("event projection time range is invalid")
         projected = 0
         self._now = now
-        if now - self._last_maintenance >= 60 and isinstance(self.repository, EventWorkspaceRepository):
+        if now - self._last_maintenance >= 60:
             self.repository.maintain_event_lifecycle(now=now)
             self._last_maintenance = now
         # New work is always recent; the complete archive is only re-checked now
@@ -320,21 +328,19 @@ class EventPoolProjector:
         # each batch is grouped in the order it was published.
         for observation in sorted(pending, key=lambda item: (int(item["published_at"]), int(item["id"]))):
             try:
-                clustered = cluster_events((observation,))
-                if not clustered:
-                    continue
-                incoming = clustered[0]
-                report = incoming.reports[0]
+                title, summary = str(observation["title"]).strip()[:500], str(observation.get("summary") or "").strip()[:4000]
+                source_id, tier = str(observation["source_id"]), str(observation.get("source_tier") or "secondary")
+                published_at, fingerprint = int(observation["published_at"]), event_fingerprint(observation)
                 occurrence = identify_event_occurrence(observation)
                 existing, match_score = self._match(observation, occurrence)
-                semantic = identify_semantic_event(report.title, report.summary)
+                semantic = identify_semantic_event(title, summary)
                 if occurrence is not None:
                     new_identity = hashlib.sha256(occurrence.key.encode("ascii")).hexdigest()[:24]
                 else:
-                    bucket = incoming.published_at if semantic is not None else incoming.published_at // 86400
-                    identity_seed = f"{incoming.event_id}:{bucket}"
-                    if generic_event_title(report.title):
-                        identity_seed += f":{report.observation_id}"
+                    bucket = published_at if semantic is not None else published_at // 86400
+                    identity_seed = f"{fingerprint}:{bucket}"
+                    if generic_event_title(title):
+                        identity_seed += f":{observation['id']}"
                     new_identity = hashlib.sha256(identity_seed.encode("ascii")).hexdigest()[:24]
                 if existing is None and self._retired(new_identity):
                     # The event this headline once opened was merged into another
@@ -347,97 +353,47 @@ class EventPoolProjector:
                     else []
                 )
                 prior_sources = {item.source_id for item in prior_reports}
-                has_primary = any(item.source_tier == "primary" for item in prior_reports)
-                if ((semantic is not None and semantic.relation_hint == "context")
-                        or (report.source_tier == "secondary" and event_report_is_context(observation))):
-                    relation = "context"
-                elif report.source_tier == "primary":
-                    relation = "primary"
-                elif report.source_id in prior_sources:
-                    relation = "updates"
-                elif report.source_tier == "secondary":
-                    relation = "corroborates" if has_primary else "context"
-                else:
-                    relation = "context" if prior_reports else "social"
-
+                importance, urgency, relevance = (int(observation.get(name) or default) for name, default in (
+                    ("importance", 3), ("urgency", 2), ("relevance", 3)))
+                confidence = float(observation.get("confidence") or 0.5)
+                score = event_aggregate_score(event_evidence_score(importance, urgency, relevance, confidence), 1)
+                region, topic = str(observation.get("region") or "GLOBAL").upper(), str(observation.get("topic") or "general").casefold()
                 if existing is None:
                     event = PersistedEvent(
-                        event_key=event_key,
-                        fingerprint=incoming.event_id,
-                        title=incoming.title,
-                        summary=incoming.summary,
-                        score=incoming.score,
-                        importance=incoming.importance,
-                        urgency=incoming.urgency,
-                        relevance=incoming.relevance,
-                        confidence=incoming.confidence,
-                        first_seen_at=incoming.published_at,
-                        last_seen_at=incoming.published_at,
-                        regions=incoming.regions,
-                        topics=incoming.topics,
-                        status=event_lifecycle(incoming.published_at, now),
-                        independent_source_count=1 if report.source_id else 0,
-                        created_at=now,
-                        updated_at=now,
-                    )
+                        event_key=event_key, fingerprint=fingerprint, title=title, summary=summary or title, score=score,
+                        importance=importance, urgency=urgency, relevance=relevance, confidence=confidence,
+                        first_seen_at=published_at, last_seen_at=published_at, regions=(region,), topics=(topic,),
+                        status=event_lifecycle(published_at, now), independent_source_count=1, created_at=now, updated_at=now)
                 else:
+                    has_primary = any(item.source_tier == "primary" for item in prior_reports)
                     prefer_incoming = self._prefer_incoming(event_key, observation, has_primary=has_primary)
+                    last_seen_at = max(existing.last_seen_at, published_at)
                     event = replace(
                         existing,
-                        title=incoming.title if prefer_incoming else existing.title,
-                        summary=incoming.summary if prefer_incoming else existing.summary,
-                        score=max(existing.score, incoming.score),
-                        importance=max(existing.importance, incoming.importance),
-                        urgency=max(existing.urgency, incoming.urgency),
-                        relevance=max(existing.relevance, incoming.relevance),
-                        confidence=max(existing.confidence, incoming.confidence),
-                        first_seen_at=min(existing.first_seen_at, incoming.published_at),
-                        last_seen_at=max(existing.last_seen_at, incoming.published_at),
-                        regions=tuple(sorted(set(existing.regions) | set(incoming.regions))),
-                        topics=tuple(sorted(set(existing.topics) | set(incoming.topics))),
-                        status=event_lifecycle(max(existing.last_seen_at, incoming.published_at), now),
-                        independent_source_count=len(prior_sources | {report.source_id}),
-                        updated_at=now,
-                    )
+                        title=title if prefer_incoming else existing.title,
+                        summary=(summary or title) if prefer_incoming else existing.summary,
+                        score=max(existing.score, score), importance=max(existing.importance, importance),
+                        urgency=max(existing.urgency, urgency), relevance=max(existing.relevance, relevance),
+                        confidence=max(existing.confidence, confidence),
+                        first_seen_at=min(existing.first_seen_at, published_at), last_seen_at=last_seen_at,
+                        regions=tuple(sorted({*existing.regions, region})), topics=tuple(sorted({*existing.topics, topic})),
+                        status=event_lifecycle(last_seen_at, now), independent_source_count=len(prior_sources | {source_id}), updated_at=now)
                 assessed = self._event_assessment(event_key, observation)
                 if assessed is not None:
                     event = replace(event, score=round(assessed[0] / 20.0, 4), importance=assessed[1])
-                relation_updates = []
-                if report.source_tier == "primary" and not has_primary:
-                    for prior in prior_reports:
-                        if prior.source_tier != "secondary" or prior.relation != "context":
-                            continue
-                        prior_identity = identify_semantic_event(prior.title, prior.summary)
-                        if ((prior_identity is not None and prior_identity.relation_hint == "context")
-                                or event_report_is_context({
-                                    "title": prior.title,
-                                    "summary": prior.summary,
-                                    "source_tier": prior.source_tier,
-                                })):
-                            continue
-                        relation_updates.append(replace(prior, relation="corroborates"))
                 saved = self.repository.save_event_projection(
                     event,
                     PersistedEventReport(
-                        event_key=event_key,
-                        observation_id=int(report.observation_id or observation["id"]),
-                        source_id=report.source_id,
-                        publisher=report.publisher,
-                        source_tier=report.source_tier,
-                        relation=relation,
-                        match_score=match_score if existing is not None else 1.0,
-                        is_representative=True,
-                        published_at=report.published_at,
-                        title=report.title,
-                        summary=report.summary,
-                        url=report.url,
-                        created_at=now,
+                        event_key=event_key, observation_id=int(observation["id"]), source_id=source_id,
+                        publisher=str(observation.get("publisher") or source_id), source_tier=tier,
+                        relation=report_relation(observation, prior_sources), match_score=match_score if existing is not None else 1.0,
+                        is_representative=True, published_at=published_at, title=title, summary=summary,
+                        url=str(observation.get("url") or ""), created_at=now,
                     ),
-                    relation_updates=relation_updates,
                     occurrence=occurrence,
                 )
                 if (self._grouper is not None and saved.event_key == event_key
-                        and self._clock(report.published_at) >= self._newest - self.horizon):
+                        and self._clock(published_at) >= self._newest - self.horizon):
                     self._remember(self._grouper, event_key, observation)
                     self._grouper.weights.add(extract_features(str(observation["title"])))
                 if self._grouper is not None:

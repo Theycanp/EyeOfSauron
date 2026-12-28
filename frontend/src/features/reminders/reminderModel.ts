@@ -1,17 +1,14 @@
-import type { Reminder } from '../../shared/types'
-import { browserZone, dateTimeValue } from '../../shared/utils'
+import type { Reminder, ReminderPreview } from '../../shared/types'
+import { browserZone } from '../../shared/utils'
 
-export type ReminderFilter = 'active' | 'paused' | 'completed' | 'all'
+export type ReminderFilter = 'active' | 'paused' | 'completed'
 
 export interface ReminderDraft {
   id: string
-  title: string
+  /** When and what in one line, the way one would say it. */
+  text: string
+  /** More to read when it rings; empty for most. */
   message: string
-  scheduleKind: 'once' | 'after' | 'daily'
-  runAtLocal: string
-  delayValue: number
-  delayUnit: number
-  dailyTime: string
   timezone: string
   priority: number
   enabled: boolean
@@ -20,19 +17,43 @@ export interface ReminderDraft {
   repeatMaxAttempts: number
 }
 
+/** The title every reminder of the former form had. */
+const NAMELESS = '定时提醒'
+
 export function emptyReminderDraft(): ReminderDraft {
-  return { id: '', title: '定时提醒', message: '', scheduleKind: 'once', runAtLocal: dateTimeValue(), delayValue: 30, delayUnit: 60, dailyTime: '09:00', timezone: browserZone, priority: 3, enabled: true, ackEnabled: false, repeatIntervalSeconds: 300, repeatMaxAttempts: 3 }
+  return { id: '', text: '', message: '', timezone: browserZone, priority: 3, enabled: true, ackEnabled: false, repeatIntervalSeconds: 300, repeatMaxAttempts: 3 }
+}
+
+export function reminderName({ title, message }: Pick<Reminder, 'title' | 'message'>): string {
+  return title === NAMELESS ? message.trim().split('\n')[0] || title : title
+}
+
+/** The text of a reminder where it says more than its name and its time. */
+export function reminderText(item: Pick<Reminder, 'title' | 'message' | 'schedule'>): string {
+  return [reminderName(item), item.schedule].includes(item.message.trim()) ? '' : item.message
+}
+
+/** The line that would make this reminder again. A moment is written with its date, without the weekday. */
+export function reminderLine(item: Reminder): string {
+  const when = item.schedule_kind === 'once' ? item.schedule.replace(/ 周[一二三四五六日]/, '') : item.schedule
+  return `${when} ${reminderName(item)}`
 }
 
 export function reminderDraft(item: Reminder): ReminderDraft {
-  return { id: item.id, title: item.title, message: item.message, scheduleKind: item.schedule_kind, runAtLocal: dateTimeValue(item.run_at), delayValue: 30, delayUnit: 60, dailyTime: item.daily_time || '09:00', timezone: item.timezone || browserZone, priority: Number(item.priority), enabled: item.enabled, ackEnabled: Boolean(item.ack_enabled), repeatIntervalSeconds: Number(item.repeat_interval_seconds ?? 300), repeatMaxAttempts: Number(item.repeat_max_attempts || 0) }
+  return {
+    id: item.id, text: reminderLine(item), message: reminderText(item), timezone: item.timezone || browserZone, priority: Number(item.priority),
+    // A reminder that is over gets a new time in order to ring again.
+    enabled: item.enabled || Boolean(item.completed_at),
+    ackEnabled: Boolean(item.ack_enabled), repeatIntervalSeconds: Number(item.repeat_interval_seconds ?? 300), repeatMaxAttempts: Number(item.repeat_max_attempts || 0),
+  }
 }
 
-export function reminderPayload(draft: ReminderDraft): Record<string, unknown> {
-  const payload: Record<string, unknown> = { title: draft.title.trim(), message: draft.message.trim(), schedule_kind: draft.scheduleKind, timezone: draft.timezone.trim(), enabled: draft.enabled, priority: draft.priority, tags: ['alarm_clock'], ack_enabled: draft.ackEnabled, repeat_interval_seconds: draft.ackEnabled ? Math.round(draft.repeatIntervalSeconds) : null, repeat_max_attempts: draft.ackEnabled ? Math.round(draft.repeatMaxAttempts) : 0 }
-  if (draft.id) payload.id = draft.id
-  if (draft.scheduleKind === 'once') payload.run_at = Math.floor(new Date(draft.runAtLocal).getTime() / 1000)
-  else if (draft.scheduleKind === 'after') payload.delay_seconds = Math.round(draft.delayValue * draft.delayUnit)
-  else payload.daily_time = draft.dailyTime
-  return payload
+export function reminderPayload(draft: ReminderDraft, { title, rule }: Pick<ReminderPreview, 'title' | 'rule'>): Record<string, unknown> {
+  return {
+    ...(draft.id ? { id: draft.id } : {}), title, rule,
+    // Left out, the server writes the time there, which is what the phone shows under the title.
+    ...(draft.message.trim() ? { message: draft.message.trim() } : {}),
+    timezone: draft.timezone.trim(), enabled: draft.enabled, priority: draft.priority, tags: ['alarm_clock'],
+    ack_enabled: draft.ackEnabled, repeat_interval_seconds: draft.ackEnabled ? Math.round(draft.repeatIntervalSeconds) : null, repeat_max_attempts: draft.ackEnabled ? Math.round(draft.repeatMaxAttempts) : 0,
+  }
 }

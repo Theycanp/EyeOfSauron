@@ -13,6 +13,7 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _network_slots = threading.BoundedSemaphore(16)
 _local_slots = threading.BoundedSemaphore(2)
+_delivery_slots = threading.BoundedSemaphore(2)
 
 
 async def run_network_call(function: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
@@ -28,6 +29,11 @@ async def run_network_call(function: Callable[_P, _R], /, *args: _P.args, **kwar
 async def run_local_call(function: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
     """Keep local probes independent of blocked DNS and outbound calls."""
     return await _run_bounded_call(_local_slots, function, *args, **kwargs)
+
+
+async def run_delivery_call(function: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+    """Messages to the owner never wait behind sources that do not answer."""
+    return await _run_bounded_call(_delivery_slots, function, *args, **kwargs)
 
 
 async def _run_bounded_call(

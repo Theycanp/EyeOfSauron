@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 from collections import Counter
 from dataclasses import dataclass
 from importlib import resources
@@ -27,6 +28,8 @@ MIN_TRAINING_EXAMPLES = 2000
 
 def _usable(token: str) -> bool:
     return not token.startswith("n:")
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,8 +48,10 @@ class CoverageModel:
 
     def score(self, title: str) -> float:
         """Standardised log-odds, clipped to a bounded influence."""
-        raw = self.bias + sum(self.weights.get(token, 0.0)
-                              for token in set(extract_features(title).tokens) if _usable(token))
+        known = [self.weights[token] for token in set(extract_features(title).tokens) if _usable(token) and token in self.weights]
+        if not known:
+            return 0.0  # nothing learned about these words is no reason to rank them lower
+        raw = self.bias + sum(known)
         return max(-2.0, min(2.5, (raw - self.mean) / self.spread))
 
     def to_json(self) -> str:
@@ -77,6 +82,9 @@ def bundled_coverage_model() -> CoverageModel:
 def train_coverage_model(examples: Sequence[CoverageExample], *, epochs: int = 6, l2: float = 3e-4,
                          rate: float = 0.25, minimum_count: int = 6, seed: int = 20261227) -> CoverageModel | None:
     """Fit P(at least two independent publishers | title words) with AdaGrad."""
+    # Newsrooms writing in different scripts are seldom grouped without a model;
+    # "nobody else ran it" would be learned from the script, not from the news.
+    examples = [example for example in examples if len(_CJK_RE.findall(example.title)) < 6]
     if len(examples) < MIN_TRAINING_EXAMPLES:
         return None
     rows = [(tuple(sorted({token for token in extract_features(example.title).tokens if _usable(token)})),

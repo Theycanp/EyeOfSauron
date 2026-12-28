@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import unittest
-from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -9,10 +8,11 @@ from argus.config import parse_source_config, _parse_rule
 from argus.content import ContentLevel
 from argus.models import Observation
 from argus.news_catalog import NEWS_SOURCE_CATALOG
-from argus.news_rollout import plan_official_news
 from argus.official_list import OfficialListCollector
 from argus.rss import FeedError, parse_feed
 from argus.rules import RuleSet
+
+from helpers import OFFICIAL_RULE
 
 
 class OfficialSourcesTests(unittest.TestCase):
@@ -21,13 +21,6 @@ class OfficialSourcesTests(unittest.TestCase):
             "china_mof", "announcements", "cn_mof", enabled=True, user_confirmed=True,
         )
         self.source = parse_source_config(self.raw)
-
-    def test_unavailable_catalog_candidates_are_not_in_atomic_rollout(self) -> None:
-        planned, _ = plan_official_news({})
-        source_ids = {source["id"] for source in planned["sources"]}
-        self.assertNotIn("australian_prime_minister_media", source_ids)
-        self.assertNotIn("un_ocha_news", source_ids)
-        self.assertNotIn("us_embassy_china_alerts", source_ids)
 
     def test_index_only_collects_dated_allowed_articles_and_deduplicates(self) -> None:
         payload = '''<html><script>var x="<a href='./202609/t20260911_9.htm'>Script false news</a>";</script>
@@ -79,7 +72,7 @@ class OfficialSourcesTests(unittest.TestCase):
         self.assertEqual(ContentLevel.FULL_TEXT, item.content_documents[-1].level)
         self.assertIsNone(item.content_fetch)
         metadata = replace(source, settings={"content_policy": "feed_metadata_and_original_link_only"})
-        self.assertEqual([ContentLevel.EXCERPT], [doc.level for doc in parse_feed(body, metadata)[0].content_documents])
+        self.assertEqual((), parse_feed(body, metadata)[0].content_documents)
 
     def test_official_prefixes_and_timezone_are_validated(self) -> None:
         for settings in (
@@ -91,52 +84,8 @@ class OfficialSourcesTests(unittest.TestCase):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 parse_source_config({**self.raw, "settings": settings})
 
-    def test_rollout_preserves_policy_is_idempotent_and_rules_cover_every_addition(self) -> None:
-        current = {"sources": [], "rules": [], "analysis": {"enabled": False},
-                   "digest": {"enabled": True, "timezone": "Asia/Shanghai"}}
-        original = deepcopy(current)
-        planned, additions = plan_official_news(current)
-        self.assertEqual(current, original)
-        self.assertEqual(current["digest"], planned["digest"])
-        self.assertEqual(current["analysis"], planned["analysis"])
-        for raw in additions:
-            source = parse_source_config(raw)
-            self.assertTrue(source.enabled)
-            if source.region == "JP" and source.id != "japan_meteorological_agency_high_frequency":
-                self.assertEqual(4, source.default_importance)
-            if source.id == "japan_meteorological_agency_high_frequency":
-                self.assertEqual(1, source.default_importance)
-                self.assertEqual(43200, source.poll_interval_seconds)
-                self.assertEqual(
-                    "jma_global_significance",
-                    source.settings["entry_filter_profile"],
-                )
-                self.assertFalse(source.settings["notification_eligible"])
-        catalog_jma = NEWS_SOURCE_CATALOG.source_template(
-            "japan_meteorological_agency", "high_frequency", "jma_catalog"
-        )
-        self.assertEqual(43200, catalog_jma["poll_interval_seconds"])
-        self.assertFalse(catalog_jma["settings"]["notification_eligible"])
-        primary_additions = {
-            row["id"] for row in additions
-            if row.get("source_tier") == "primary"
-            and row["id"] != "japan_meteorological_agency_high_frequency"
-        }
-        self.assertEqual(primary_additions, set(planned["rules"][0]["source_ids"]))
-        self.assertNotIn(
-            "japan_meteorological_agency_high_frequency",
-            planned["rules"][0]["source_ids"],
-        )
-        _parse_rule(planned["rules"][0], 0)
-        second, added = plan_official_news(planned)
-        self.assertEqual([], added)
-        self.assertEqual(planned, second)
-        planned["sources"][0]["enabled"] = False
-        self.assertFalse(plan_official_news(planned)[0]["sources"][0]["enabled"])
-
     def test_ordinary_fiscal_news_stays_for_digest_critical_news_alerts(self) -> None:
-        planned, _ = plan_official_news({})
-        rules = RuleSet.from_config((_parse_rule(planned["rules"][0], 0),), "test")
+        rules = RuleSet.from_config((_parse_rule(OFFICIAL_RULE, 0),), "test")
         now = datetime.now(UTC)
         observation = Observation("china_mof_announcements", "财政部", "china_mof", "id", now,
                                   "财政部将向金融机构注资3600亿元", "", "https://www.mof.gov.cn/")
@@ -146,8 +95,7 @@ class OfficialSourcesTests(unittest.TestCase):
         self.assertFalse(rules.evaluate(replace(observation, title="一级应急响应演练"), int(now.timestamp())))
 
     def test_software_declaration_is_not_mistaken_for_a_declaration_of_war(self) -> None:
-        planned, _ = plan_official_news({})
-        rules = RuleSet.from_config((_parse_rule(planned["rules"][0], 0),), "test")
+        rules = RuleSet.from_config((_parse_rule(OFFICIAL_RULE, 0),), "test")
         now = datetime.now(UTC)
         base = Observation(
             "uk_government_government", "UK Government", "uk", "id", now,

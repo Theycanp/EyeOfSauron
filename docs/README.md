@@ -6,40 +6,30 @@ repository plus separately supplied secrets and production data.
 
 Start here:
 
-1. `SYSTEM.md` — product scope, end-to-end data flow, modules, and extension ports.
-2. `CONFIGURATION.md` — configuration authority, feature switches, secrets, and
-   production defaults.
-3. `DIGESTS.md` — deterministic selection, AI synthesis, Prompt versions,
-   fallback, retry, and failure escalation.
-4. `DATA.md` — SQLite ownership, schema, migrations, retention, and backup.
-5. `SOURCES.md` — source catalog policy, activation, first-run behavior, and the
-   current reviewed source set.
-6. `CONTENT.md` — 正文抓取、版权边界、失败降级、域名退避和任务诊断。
-7. `REPRODUCTION.md` — build a fresh instance from source and verify it.
-8. `OPERATIONS.md` — day-two commands, admin operation, deployment, and recovery.
-9. `EVENTS.md` — event-centric data model, clustering, report relationships, and
-   the staged migration from legacy digest clusters.
-10. `WORKFLOW.md` — the required implementation, documentation, PR, deployment,
-   and production-acceptance checklist for every substantive update.
-11. `ROADMAP.md` — current production findings, staged improvements, ownership
-    boundaries, and acceptance criteria.
-12. `WEATHER.md` — local-weather source research, forecast validation, polling,
-    notification state, operational limits, and official-warning gaps.
-13. `NOTIFICATIONS.md` — 消息分类、主题路由、后台管理、权限、迁移与回滚。
-14. `TIBO_RESETS.md` — Tibo 重置公告的信源调查、启用脚本、可靠性边界、
-    验证与后续完成确认方案。
+1. [ARCHITECTURE.md](ARCHITECTURE.md): what the system is for, how a report becomes a
+   notification, the rules that hold everywhere, and which module does what.
+2. [REQUIREMENTS.md](REQUIREMENTS.md): 历次提出的需求、现在的实现状态和实测效果。改功能前先看。
+3. [ROADMAP.md](ROADMAP.md): 还没做、值得做的事，以及考虑过但不做的事。
 
-15. `NEWS_QUALITY.md` — 新闻重要性、事件归并、推送决策、评测方法与回退。
-16. `AI_MODELS.md` — 模型选择页、备用链、失败与额度处理、同一事件判断、用量。
-17. `SOCIAL_TOPICS.md` — 社会热点：热榜来源、筛选标准、日报板块和未接入的平台。
+By subject:
 
-Reference documents:
+- [NEWS_QUALITY.md](NEWS_QUALITY.md) 重要性判断、推送决策、评测方法
+- [EVENTS.md](EVENTS.md) 事件归并、续报与时间线
+- [DIGESTS.md](DIGESTS.md) 日报
+- [SOCIAL_TOPICS.md](SOCIAL_TOPICS.md) 社会热点
+- [WEATHER.md](WEATHER.md) 天气
+- [NOTIFICATIONS.md](NOTIFICATIONS.md) 通知的分类、补发、夜间规则与主题路由
+- [AI_MODELS.md](AI_MODELS.md) 模型选择、备用链、失败与费用
+- [SOURCES.md](SOURCES.md) 来源目录、评估与启用；[PROVIDERS.md](PROVIDERS.md) 采集器接口
+- [CONTENT.md](CONTENT.md) 正文抓取与版权边界；[TIBO_RESETS.md](TIBO_RESETS.md) 重置公告订阅
 
-- `ARCHITECTURE.md` records durable design contracts and invariants.
-- `PROVIDERS.md` defines provider adapters and the reviewed catalog.
-- `RELEASES.md` defines versioning, artifacts, rollout, and rollback.
-- `COMPATIBILITY.md` records supported runtime versions.
-- `AUDIT-0.7.md` is historical audit evidence, not current configuration.
+Running it:
+
+- [CONFIGURATION.md](CONFIGURATION.md), [DATA.md](DATA.md), [OPERATIONS.md](OPERATIONS.md)
+- [RELEASES.md](RELEASES.md), [WORKFLOW.md](WORKFLOW.md), [REPRODUCTION.md](REPRODUCTION.md),
+  [COMPATIBILITY.md](COMPATIBILITY.md)
+
+`evidence/` keeps the measurements behind each large change.
 
 Secrets are intentionally absent. The authoritative production configuration is
 the active SQLite configuration revision plus `/etc/argus/config.toml`; the docs

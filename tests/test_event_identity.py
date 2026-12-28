@@ -3,9 +3,9 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from argus.event_clustering import reports_conflict
 from argus.event_identity import (
     event_occurrences_compatible, identify_event_occurrence, identify_semantic_event,
-    identify_weather_event,
 )
 
 
@@ -27,6 +27,20 @@ class EventIdentityTests(unittest.TestCase):
             **updated, "external_id": "urn:earthquake-usgs-gov:us:6000txpj",
         })))
         self.assertIsNone(event_occurrences_compatible(first_identity, None))
+
+    def test_a_corrected_earthquake_is_still_the_same_second(self) -> None:
+        def quake(network: str, at: int, **attributes: object) -> dict[str, object]:
+            return {"source_id": "usgs_earthquakes_significant_month", "external_id": f"urn:earthquake-usgs-gov:{network}:6000txpi",
+                    "published_at": at, "title": "M 7.5 - off the coast of Chile", "attributes": attributes}
+        corrected = quake("us", 1_800_000_300, first_published_at=1_800_000_000)
+        self.assertFalse(reports_conflict(corrected, quake("pt", 1_800_000_010)))
+        self.assertTrue(reports_conflict(quake("us", 1_800_000_300), quake("pt", 1_800_000_010)))
+
+    def test_another_bank_or_an_opinion_is_not_the_banks_decision(self) -> None:
+        for title in ("Hong Kong Raises Rates After Fed Hike", "Dalio Says Fed Cut Rates Too Late"):
+            self.assertIsNone(identify_semantic_event(title), title)
+        for title in ("Stocks rise after Fed raises interest rates", "ECB cuts rates, Lagarde says fight is won"):
+            self.assertIsNotNone(identify_semantic_event(title), title)
 
     def test_feed_guid_is_not_an_occurrence_id(self) -> None:
         self.assertIsNone(identify_event_occurrence({
@@ -88,45 +102,6 @@ class EventIdentityTests(unittest.TestCase):
         self.assertIsNone(identify_event_occurrence({**report, "source_id": "generic-rss"}))
         self.assertIsNone(identify_event_occurrence({**report, "source_tier": "secondary"}))
 
-    def test_jma_bulletin_variants_share_warning_identity(self) -> None:
-        first = identify_weather_event(
-            "【東京都土砂災害警報・注意報】【特別警報（土砂災害）】大島に特別警報を発表しています。",
-            source_id="japan_meteorological_agency_high_frequency",
-        )
-        second = identify_weather_event(
-            "【東京都気象特別警報報知】【特別警報（土砂災害）】東京都に特別警報を発表しました。",
-            source_id="japan_meteorological_agency_high_frequency",
-        )
-        assert first is not None and second is not None
-        self.assertEqual(first.notification_key(), second.notification_key())
-
-    def test_jma_escalation_or_area_expansion_gets_new_identity(self) -> None:
-        warning = identify_weather_event(
-            "【東京都土砂災害警報・注意報】大島に土砂災害警報を発表しています。",
-            source_id="japan_meteorological_agency_high_frequency",
-        )
-        special = identify_weather_event(
-            "【東京都気象特別警報報知】【特別警報（土砂災害）】東京都に特別警報を発表しました。",
-            source_id="japan_meteorological_agency_high_frequency",
-        )
-        assert warning is not None and special is not None
-        self.assertNotEqual(warning.notification_key(), special.notification_key())
-
-    def test_weather_identity_is_limited_to_jma_source(self) -> None:
-        self.assertIsNone(identify_weather_event("大島に特別警報", source_id="other"))
-
-    def test_jma_clearance_is_a_new_notification_state(self) -> None:
-        active = identify_weather_event(
-            "【東京都土砂災害警報・注意報】【特別警報（土砂災害）】大島に特別警報を発表しています。",
-            source_id="japan_meteorological_agency_high_frequency",
-        )
-        cleared = identify_weather_event(
-            "【東京都土砂災害警報・注意報】大島の土砂災害特別警報を解除しました。",
-            source_id="japan_meteorological_agency_high_frequency",
-        )
-        assert active is not None and cleared is not None
-        self.assertNotEqual(active.notification_key(), cleared.notification_key())
-
     def test_predictions_comparisons_and_generic_policy_are_not_decisions(self) -> None:
         for title in (
             "Fed could cut rates later this year", "Fed expected to raise rates at FOMC meeting",
@@ -155,10 +130,32 @@ class EventIdentityTests(unittest.TestCase):
         instant = 1_789_581_600
         self.assertTrue(raised.compatible(official, instant, instant + 60))
         self.assertFalse(raised.compatible(cut, instant, instant + 60))
-        self.assertFalse(raised.compatible(raised, instant, instant + 21601))
-        self.assertFalse(raised.compatible(raised, instant, instant + 86400))
+        # The preview of the morning, the decision and the next day's reports are one event.
+        self.assertTrue(raised.compatible(raised, instant, instant + 86400))
+        self.assertFalse(raised.compatible(raised, instant, instant + 40 * 3600))
         self.assertNotEqual(raised.notification_key(instant), official.notification_key(instant))
         self.assertNotEqual(raised.notification_key(instant), cut.notification_key(instant))
+
+    def test_talk_about_a_decision_is_not_the_decision(self) -> None:
+        """41 of 110 headlines recognised in 90 days were demands, polls or opinions."""
+        for title in ("Trump Demands Fed Governors Cut Rates", "BOJ to raise rates to 1.50% in December: Reuters poll", "Bank of Japan to raise rates to 31-year high",
+                      "Fed poised to cut interest rates", "Fed should cut rates, says Bessent"):
+            self.assertIsNone(identify_semantic_event(title), title)
+        self.assertIsNotNone(identify_semantic_event("BOJ Raises Rates, Capping 2026 With Most Hikes Since 1989"))
+
+    def test_two_networks_number_one_earthquake_each_for_itself(self) -> None:
+        """Ten of 51 earthquakes, the largest among them, were stored as two events."""
+        def quake(identifier: str, at: int) -> dict[str, object]:
+            return {"source_id": "usgs_earthquakes_significant_month", "external_id": f"urn:earthquake-usgs-gov:{identifier}", "title": "M 8.0 - Panama", "published_at": at}
+        self.assertFalse(reports_conflict(quake("us:7000abcd", 1000), quake("pt:26282001", 1030)))
+        self.assertTrue(reports_conflict(quake("us:7000abcd", 1000), quake("us:7000abce", 5000)))
+
+    def test_ministries_conflict_only_between_named_countries(self) -> None:
+        def item(title: str, region: str) -> dict[str, object]:
+            return {"title": title, "region": region, "published_at": 100}
+        same = item("Treasury Department sanctions Russian oil firms", "GLOBAL")
+        self.assertFalse(reports_conflict(same, same))
+        self.assertTrue(reports_conflict(item("Japan's Ministry of Finance intervenes", "JP"), item("China's Ministry of Finance issues bonds", "CN")))
 
 
 if __name__ == "__main__":

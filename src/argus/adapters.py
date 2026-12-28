@@ -5,9 +5,7 @@ import email.policy
 import imaplib
 import json
 import os
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import UTC, datetime
 from email.header import decode_header
 from typing import Any, Mapping
@@ -16,6 +14,7 @@ from .config import SourceConfig
 from .market import MarketCollector
 from .host import HostHealthCollector
 from .hot_boards import HotBoardCollector
+from .http_fetch import FetchError, fetch_url
 from .models import FeedFetchResult, Observation, SourceState
 from .providers import (
     DEFAULT_PROVIDER_REGISTRY,
@@ -24,6 +23,7 @@ from .providers import (
     ProviderRegistry,
     SourceCollector,
 )
+from .quotes import QuoteCollector
 from .rss import RssCollector
 from .official_list import OfficialListCollector
 from .util import truncate
@@ -31,11 +31,6 @@ from .util import truncate
 
 class AdapterError(RuntimeError):
     pass
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        return None
 
 
 def _header(value: str | None) -> str:
@@ -271,7 +266,8 @@ class XCollector:
         if parsed.hostname.lower() not in allowed:
             raise AdapterError("x api_base_url host is not allowed for the configured credential")
         self.max_pages = max(1, min(100, int(settings.get("max_pages_per_poll", 5))))
-        self._opener = opener or urllib.request.build_opener(_NoRedirect())
+        self._hosts = tuple(allowed)
+        self._opener = opener
 
     def fetch(self, state: SourceState) -> FeedFetchResult:
         since_id, pagination_token, max_seen_id = _x_cursor(state.cursor)
@@ -290,25 +286,14 @@ class XCollector:
             if next_token:
                 query["pagination_token"] = next_token
             url = f"{self.base_url}/users/{self.user_id}/tweets?{urllib.parse.urlencode(query)}"
-            request = urllib.request.Request(
-                url,
-                headers={
-                    "Authorization": f"Bearer {self.token}",
-                    "Accept": "application/json",
-                    "User-Agent": "Argus/0.7",
-                },
-            )
             try:
-                with self._opener.open(
-                    request, timeout=self.config.request_timeout_seconds
-                ) as response:
-                    payload = response.read(self.config.max_response_bytes + 1)
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-                raise AdapterError(f"x request failed: {type(exc).__name__}") from exc
-            if len(payload) > self.config.max_response_bytes:
-                raise AdapterError("x response exceeded configured size limit")
+                answer = fetch_url(
+                    url, self._hosts, limit=self.config.max_response_bytes, timeout=self.config.request_timeout_seconds,
+                    headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json"}, opener=self._opener)
+            except FetchError as exc:
+                raise AdapterError(f"x request failed: {exc}") from exc
             try:
-                data = json.loads(payload)
+                data = json.loads(answer.body)
             except (TypeError, ValueError) as exc:
                 raise AdapterError("x API returned invalid JSON") from exc
             if not isinstance(data, Mapping):
@@ -401,7 +386,6 @@ def _build_youtube_collector(source: SourceConfig) -> RssCollector:
         allowed_hosts=("www.youtube.com",),
         enabled=True,
         settings=source.settings or {},
-        credential_refs=source.credential_refs,
     )
     return RssCollector(rss_source)
 
@@ -412,6 +396,7 @@ _COLLECTOR_FACTORIES = {
     "youtube": _build_youtube_collector,
     "hot_board": HotBoardCollector,
     "market": MarketCollector,
+    "quotes": QuoteCollector,
     "imap": ImapCollector,
     "x": XCollector,
     "host": HostHealthCollector,

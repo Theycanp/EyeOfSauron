@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Sequence
 
 from .models import HotEntry
+from .news_assessment import extract_casualties
 from .social_topics import (
     MIN_SIGHTINGS, PROMINENT_RANK, TOPIC_WINDOW, BoardSighting, SocialTopic, SocialVerdict, same_phrase, topic_key, topic_shape,
 )
 
+from .triage import REVIEWED_SALIENCE
+
 if TYPE_CHECKING:
     from .database import Database
+
+MAX_VERDICTS = 3
+REJUDGE_AFTER = 2 * 3600
 
 
 def migrate_social(database: Database) -> None:
@@ -38,6 +45,15 @@ def migrate_social(database: Database) -> None:
         ):
             connection.execute(statement)
         connection.execute("PRAGMA user_version=32")
+
+
+def extend_social(connection: sqlite3.Connection) -> None:
+    """Schema 34: what a verdict was based on, so that a topic that grows is judged again."""
+    present = {str(row[1]) for row in connection.execute("PRAGMA table_info(hot_topics)")}
+    for name, definition in (("judged_boards", "INTEGER NOT NULL DEFAULT 0"), ("judged_detail", "INTEGER NOT NULL DEFAULT 0"),
+                             ("judged_rank", "INTEGER NOT NULL DEFAULT 0"), ("judged_times", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in present:
+            connection.execute(f"ALTER TABLE hot_topics ADD COLUMN {name} {definition}")
 
 
 class SQLiteSocial:
@@ -100,10 +116,34 @@ class SQLiteSocial:
         ) for row in rows]
 
     def list_unjudged(self, *, since: int, limit: int) -> list[SocialTopic]:
+        """New topics, and refused ones about which much more is known by now."""
         return self._topics(self.connection.execute(
-            "SELECT t.* FROM hot_topics t WHERE t.state='new' AND t.last_seen_at>=? AND EXISTS (SELECT 1 FROM hot_topic_boards b "
-            "WHERE b.topic_id=t.id AND (b.sightings>=? OR b.best_rank<=?)) ORDER BY t.first_seen_at,t.id LIMIT ?",
-            (since, MIN_SIGHTINGS, PROMINENT_RANK, limit)).fetchall())
+            "SELECT t.* FROM hot_topics t WHERE t.last_seen_at>=? AND ((t.state='new' AND EXISTS (SELECT 1 FROM hot_topic_boards b "
+            "WHERE b.topic_id=t.id AND (b.sightings>=? OR b.best_rank<=?))) OR (t.state='rejected' AND t.judged_times BETWEEN 1 AND ? "
+            "AND t.judged_at<=t.last_seen_at-? AND EXISTS (SELECT 1 FROM (SELECT COUNT(DISTINCT board) AS boards,MAX(LENGTH(detail)) AS detail,"
+            "MIN(best_rank) AS best FROM hot_topic_boards b WHERE b.topic_id=t.id) g WHERE g.boards>=t.judged_boards+2 "
+            "OR g.detail>=2*t.judged_detail+40 OR (g.best<=5 AND t.judged_rank>5)))) ORDER BY t.state!='new',t.first_seen_at,t.id LIMIT ?",
+            (since, MIN_SIGHTINGS, PROMINENT_RANK, MAX_VERDICTS - 1, REJUDGE_AFTER, limit)).fetchall())
+
+    def list_provisional(self, *, since: int, limit: int) -> list[SocialTopic]:
+        """Verdicts of the keyword rule, to be replaced once a model answers."""
+        return self._topics(self.connection.execute(
+            "SELECT * FROM hot_topics WHERE state IN ('accepted','rejected') AND judged_by IS NULL AND judged_at IS NOT NULL AND judged_times<? "
+            "AND last_seen_at>=? ORDER BY last_seen_at DESC,id LIMIT ?", (MAX_VERDICTS, since, limit)).fetchall())
+
+    def report_as_news(self, topic: SocialTopic, verdict: SocialVerdict, *, now: int) -> bool:
+        """Hand a topic to the news side as one report of a kind it can weigh."""
+        boards = "、".join(sorted({item.board for item in topic.boards})[:3])
+        link = next((item.url for item in topic.boards if item.url), "")
+        assessment = {"kind": "event", "realized": True, "casualties": extract_casualties(f"{topic.title} {topic.detail}"), "reasons": ["社会热点"]}
+        with self.database.unit_of_work():
+            return self.connection.execute(
+                "INSERT OR IGNORE INTO observations(source_id,publisher,dedupe_scope,external_id,published_at,fetched_at,title,summary,url,"
+                "attributes_json,importance,urgency,relevance,confidence,region,topic,source_tier,information_type,handling,processing_state,"
+                "salience,assessment_json,triage) VALUES('hot_topics',?,'hot_topics',?,?,?,?,?,?,'{}',4,3,4,0.5,?,'society','social','report',"
+                "'digest','new',?,?,?)",
+                (f"热榜（{boards}）", str(topic.topic_id), topic.first_seen_at, now, verdict.headline_zh or topic.title, topic.detail[:600], link,
+                 "CN" if topic.region == "CN" else "GLOBAL", REVIEWED_SALIENCE, json.dumps(assessment, ensure_ascii=False), verdict.value)).rowcount == 1
 
     def list_topics(self, *, since: int, state: str = "accepted", limit: int = 200, until: int | None = None) -> list[SocialTopic]:
         """Most valued and hottest first."""
@@ -115,7 +155,9 @@ class SQLiteSocial:
     def save_verdict(self, topic_id: int, verdict: SocialVerdict, *, model: str | None, now: int) -> None:
         with self.database.unit_of_work():
             self.connection.execute(
-                "UPDATE hot_topics SET state=?,category=?,value=?,headline_zh=?,reason_zh=?,judged_by=?,judged_at=? WHERE id=? AND state!='merged'",
+                "UPDATE hot_topics SET state=?,category=?,value=?,headline_zh=?,reason_zh=?,judged_by=?,judged_at=?,judged_times=judged_times+1,"
+                "(judged_boards,judged_detail,judged_rank)=(SELECT COUNT(DISTINCT board),COALESCE(MAX(LENGTH(detail)),0),COALESCE(MIN(best_rank),0) "
+                "FROM hot_topic_boards WHERE topic_id=hot_topics.id) WHERE id=? AND state!='merged'",
                 ("accepted" if verdict.social else "rejected", verdict.category if verdict.social else None, verdict.value if verdict.social else None,
                  verdict.headline_zh, verdict.reason_zh, model, now, topic_id))
 
@@ -128,14 +170,15 @@ class SQLiteSocial:
             if target is None or source is None or target["state"] == "merged":
                 raise ValueError("topic no longer exists")
             self.connection.execute("UPDATE OR REPLACE hot_topic_boards SET topic_id=? WHERE topic_id=?", (target_id, topic_id))
-            self.connection.execute("UPDATE hot_topics SET state='merged',merged_into=? WHERE id=?", (target_id, topic_id))
+            self.connection.execute("UPDATE hot_topics SET state='merged',merged_into=?1 WHERE id=?2 OR merged_into=?2", (target_id, topic_id))
             self.connection.execute("UPDATE hot_topics SET first_seen_at=?,last_seen_at=? WHERE id=?", (
                 min(target["first_seen_at"], source["first_seen_at"]), max(target["last_seen_at"], source["last_seen_at"]), target_id))
 
     def published_topic_ids(self, *, since: int) -> frozenset[int]:
         """Topics a digest already told the reader about."""
         return frozenset(int(row[0]) for row in self.connection.execute(
-            "SELECT json_extract(item.value,'$.topic_id') FROM digest_social s JOIN digests d ON d.id=s.digest_id, json_each(s.payload_json) item "
+            "SELECT COALESCE(t.merged_into,json_extract(item.value,'$.topic_id')) FROM digest_social s JOIN digests d ON d.id=s.digest_id, "
+            "json_each(s.payload_json) item LEFT JOIN hot_topics t ON t.id=json_extract(item.value,'$.topic_id') "
             "WHERE d.period_end>=? AND d.status='published'", (since,)) if row[0] is not None)
 
     def totals(self, *, since: int) -> dict[str, int]:

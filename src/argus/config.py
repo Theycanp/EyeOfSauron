@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import difflib
 import re
 import json
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -20,6 +22,7 @@ from .regions import normalize_region
 from .notifications import NotificationPolicy, parse_notification_policy, validate_notification_topics
 
 
+LOGGER = logging.getLogger("argus")
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 _ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -39,8 +42,6 @@ class ServiceConfig:
     retention_days: int
     delivery_lease_seconds: int
     max_delivery_retry_seconds: int
-    max_delivery_attempts: int = 12
-    max_delivery_age_seconds: int = 604800
     max_source_concurrency: int = 8
     source_start_jitter_seconds: int = 15
     heartbeat_interval_seconds: int = 15
@@ -61,11 +62,6 @@ class NtfyConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class SecretRef:
-    environment_variable: str
-
-
-@dataclass(frozen=True, slots=True)
 class SourceConfig:
     id: str
     kind: str
@@ -81,7 +77,6 @@ class SourceConfig:
     allowed_hosts: tuple[str, ...] = ()
     enabled: bool = True
     settings: Mapping[str, Any] = field(default_factory=dict)
-    credential_refs: Mapping[str, SecretRef] = field(default_factory=dict)
     region: str = "GLOBAL"
     source_tier: str = "secondary"
     default_importance: int = 3
@@ -102,29 +97,17 @@ class AdminConfig:
 
 @dataclass(frozen=True, slots=True)
 class AnalysisConfig:
-    """Opt-in semantic processing and personal relevance policy."""
+    """Where models are reached and how much each region interests the owner.
+
+    Which model does what is chosen on the console, see docs/AI_MODELS.md.
+    """
 
     enabled: bool = False
-    local_enabled: bool = False
-    local_base_url: str = "http://127.0.0.1:11434/v1"
-    local_model: str = ""
-    local_model_fallbacks: tuple[str, ...] = ()
     api_enabled: bool = False
-    api_triage_enabled: bool = False
-    shadow_mode: bool = True
     api_base_url: str = ""
     api_model: str = ""
     api_model_fallbacks: tuple[str, ...] = ()
     api_key_env: str = ""
-    prompt_id: str = "triage"
-    prompt_version: int = 1
-    timeout_seconds: int = 20
-    max_input_chars: int = 12000
-    max_response_bytes: int = 65536
-    max_tokens: int = 300
-    max_items_per_run: int = 50
-    daily_api_budget: int = 2
-    send_full_text: bool = False
     region_weights: Mapping[str, int] = field(
         default_factory=lambda: {"CN": 5, "JP": 4, "US": 5, "GLOBAL": 3, "OTHER": 3}
     )
@@ -142,8 +125,6 @@ class DigestConfig:
     notify: bool = True
     public_base_url: str = ""
     api_summary: bool = True
-    prompt_id: str = "digest"
-    prompt_version: int = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,8 +242,6 @@ def _parse_service(raw: Any) -> ServiceConfig:
         retention_days=_bounded_int(data, "retention_days", "service", 1, 3650),
         delivery_lease_seconds=_bounded_int(data, "delivery_lease_seconds", "service", 10, 3600),
         max_delivery_retry_seconds=_bounded_int(data, "max_delivery_retry_seconds", "service", 30, 86400),
-        max_delivery_attempts=_bounded_int({"max_delivery_attempts": data.get("max_delivery_attempts", 12)}, "max_delivery_attempts", "service", 1, 1000),
-        max_delivery_age_seconds=_bounded_int({"max_delivery_age_seconds": data.get("max_delivery_age_seconds", 604800)}, "max_delivery_age_seconds", "service", 60, 31536000),
         max_source_concurrency=_bounded_int({"max_source_concurrency": data.get("max_source_concurrency", 8)}, "max_source_concurrency", "service", 1, 64),
         source_start_jitter_seconds=_bounded_int({"source_start_jitter_seconds": data.get("source_start_jitter_seconds", 15)}, "source_start_jitter_seconds", "service", 0, 3600),
         heartbeat_interval_seconds=_bounded_int({"heartbeat_interval_seconds": data.get("heartbeat_interval_seconds", 15)}, "heartbeat_interval_seconds", "service", 5, 300),
@@ -304,11 +283,37 @@ def _parse_ntfy(raw: Any) -> NtfyConfig:
 
 
 
+# The catalogue writes these beside the settings of every collector.
+_COMMON_SETTINGS = frozenset({
+    "catalog_entry", "catalog_feed", "content_policy", "max_content_age_seconds", "topic", "user_confirmed_official_url"})
+
+
+def _check_settings(source_id: str, kind: str, settings: Mapping[str, Any], registry: ProviderRegistry) -> None:
+    """A mistyped setting must not leave the owner believing that it works."""
+    known = {field.name for field in registry.require(kind).settings} | _COMMON_SETTINGS
+    for name in sorted(set(settings) - known):
+        close = difflib.get_close_matches(name, sorted(known), n=1)
+        raise ConfigError(f"来源 {source_id} 的设置里有不认识的项目 {name}" + (f"，是不是想写 {close[0]}？" if close else ""))
+    if kind == "host":
+        from .host import port_spec
+        for name in ("allowed_listen_ports", "required_listen_ports"):
+            for value in settings.get(name, []):
+                if port_spec(value) is None:
+                    raise ConfigError(f"来源 {source_id} 的 {name} 里“{value}”不是有效端口，应写成 443、tcp:443 或 tcp:ipv4:443")
+    elif kind == "quotes":
+        from .quotes import parse_watch
+        try:
+            parse_watch(settings.get("watch", []))
+        except ValueError as exc:
+            raise ConfigError(f"来源 {source_id}：{exc}") from exc
+
+
 def _parse_source(
     raw: Any,
     index: int,
     *,
     provider_registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
+    strict: bool = True,
 ) -> SourceConfig:
     location = f"sources[{index}]"
     data = _mapping(raw, location)
@@ -353,11 +358,16 @@ def _parse_source(
         )
     except ProviderConfigError as exc:
         raise ConfigError(str(exc)) from exc
+    if enabled:
+        try:
+            _check_settings(source_id, kind, settings, provider_registry)
+        except ConfigError as exc:
+            if strict:
+                raise
+            # Saving refuses such a setting. A service that starts must not go
+            # dark over one it has been ignoring all along.
+            LOGGER.warning("source_setting_ignored source=%s detail=%s", source_id, exc)
     normalized_settings = dict(provider_validation.settings)
-    credential_refs = {
-        key: SecretRef(environment_variable)
-        for key, environment_variable in provider_validation.credential_refs.items()
-    }
     publisher = _required(data, "publisher", str, location).strip()
     section = _required(data, "section", str, location).strip()
     dedupe_scope = _identifier(
@@ -392,7 +402,6 @@ def _parse_source(
         max_response_bytes=max_response_bytes,
         enabled=enabled,
         settings=normalized_settings,
-        credential_refs=credential_refs,
         region=region,
         source_tier=source_tier,
         default_importance=default_importance,
@@ -436,72 +445,40 @@ def _parse_admin(raw: Any) -> AdminConfig:
     return AdminConfig(enabled, bind, port, auth_env, public_base_url)
 
 
+# Settings of parts that are gone. Files and stored revisions may still hold them.
+_RETIRED_ANALYSIS = frozenset({
+    "local_enabled", "local_base_url", "local_model", "local_model_fallbacks", "api_triage_enabled", "shadow_mode", "prompt_id",
+    "prompt_version", "timeout_seconds", "max_input_chars", "max_response_bytes", "max_tokens", "max_items_per_run",
+    "daily_api_budget", "send_full_text",
+})
+
+
 def _parse_analysis(raw: Any) -> AnalysisConfig:
     if raw is None:
         return AnalysisConfig()
     data = _mapping(raw, "analysis")
-    allowed = {
-        "enabled", "local_enabled", "local_base_url", "local_model", "local_model_fallbacks", "api_enabled",
-        "api_base_url", "api_model", "api_model_fallbacks", "api_key_env", "prompt_id", "prompt_version",
-        "timeout_seconds", "max_input_chars", "max_response_bytes", "max_tokens",
-        "max_items_per_run", "daily_api_budget", "send_full_text", "region_weights",
-        "shadow_mode", "api_triage_enabled",
-    }
-    _reject_unknown(data, allowed, "analysis")
-    booleans = ("enabled", "local_enabled", "api_enabled", "api_triage_enabled", "send_full_text", "shadow_mode")
-    values = {key: data.get(key, key == "shadow_mode") for key in booleans}
-    for key, value in values.items():
-        if not isinstance(value, bool):
-            raise ConfigError(f"analysis.{key} must be bool")
-    local_base_url = data.get("local_base_url", AnalysisConfig().local_base_url)
-    api_base_url = data.get("api_base_url", "")
-    local_model = data.get("local_model", "")
-    api_model = data.get("api_model", "")
-    local_fallbacks = data.get("local_model_fallbacks", [])
-    api_fallbacks = data.get("api_model_fallbacks", [])
-    api_key_env = data.get("api_key_env", "")
-    for key, value in (("local_base_url", local_base_url), ("api_base_url", api_base_url),
-                       ("local_model", local_model), ("api_model", api_model),
-                       ("api_key_env", api_key_env)):
+    _reject_unknown(data, {"enabled", "api_enabled", "api_base_url", "api_model", "api_model_fallbacks", "api_key_env",
+                           "region_weights"} | _RETIRED_ANALYSIS, "analysis")
+    enabled, api_enabled = data.get("enabled", False), data.get("api_enabled", False)
+    if not isinstance(enabled, bool) or not isinstance(api_enabled, bool):
+        raise ConfigError("analysis.enabled and analysis.api_enabled must be bool")
+    api_base_url, api_model, api_key_env = data.get("api_base_url", ""), data.get("api_model", ""), data.get("api_key_env", "")
+    for key, value in (("api_base_url", api_base_url), ("api_model", api_model), ("api_key_env", api_key_env)):
         if not isinstance(value, str) or len(value) > 256:
             raise ConfigError(f"analysis.{key} is invalid")
-    def _models(value: Any, key: str) -> tuple[str, ...]:
-        if not isinstance(value, list) or len(value) > 8 or not all(isinstance(item, str) for item in value):
-            raise ConfigError(f"analysis.{key} must be an array of at most 8 strings")
-        result: list[str] = []
-        for item in value:
-            model = item.strip()
-            if not model or len(model) > 128 or any(ord(char) < 32 for char in model):
-                raise ConfigError(f"analysis.{key} contains an invalid model")
-            if model not in result:
-                result.append(model)
-        return tuple(result)
-    local_model_fallbacks = _models(local_fallbacks, "local_model_fallbacks")
-    api_model_fallbacks = _models(api_fallbacks, "api_model_fallbacks")
-    for endpoint in (local_base_url, api_base_url):
-        parsed_endpoint = urlsplit(endpoint)
-        if parsed_endpoint.username or parsed_endpoint.password or parsed_endpoint.query or parsed_endpoint.fragment:
-            raise ConfigError("analysis endpoint cannot include credentials, query or fragment")
-    if values["local_enabled"]:
-        parsed = urlsplit(local_base_url)
-        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-            raise ConfigError("analysis.local_base_url must be loopback HTTP")
-        if not local_model.strip():
-            raise ConfigError("analysis.local_model is required when local analysis is enabled")
-    if values["api_enabled"]:
+    fallbacks = data.get("api_model_fallbacks", [])
+    if not isinstance(fallbacks, list) or len(fallbacks) > 8 or not all(isinstance(item, str) for item in fallbacks):
+        raise ConfigError("analysis.api_model_fallbacks must be an array of at most 8 strings")
+    models = tuple(dict.fromkeys(item.strip() for item in fallbacks))
+    if any(not model or len(model) > 128 or any(ord(char) < 32 for char in model) for model in models):
+        raise ConfigError("analysis.api_model_fallbacks contains an invalid model")
+    endpoint = urlsplit(api_base_url)
+    if endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+        raise ConfigError("analysis endpoint cannot include credentials, query or fragment")
+    if api_enabled:
         api_base_url = _https_url(api_base_url, "analysis.api_base_url")
         if not api_model.strip() or not _ENV_RE.fullmatch(api_key_env):
             raise ConfigError("analysis API model and key environment variable are required")
-    prompt_id = data.get("prompt_id", "triage")
-    if not isinstance(prompt_id, str) or not _ID_RE.fullmatch(prompt_id):
-        raise ConfigError("analysis.prompt_id is invalid")
-    prompt_version = _bounded_int({"prompt_version": data.get("prompt_version", 1)}, "prompt_version", "analysis", 1, 10000)
-    timeout_seconds = _bounded_int({"timeout_seconds": data.get("timeout_seconds", 20)}, "timeout_seconds", "analysis", 1, 120)
-    max_input_chars = _bounded_int({"max_input_chars": data.get("max_input_chars", 12000)}, "max_input_chars", "analysis", 512, 100000)
-    max_response_bytes = _bounded_int({"max_response_bytes": data.get("max_response_bytes", 65536)}, "max_response_bytes", "analysis", 1024, 4 * 1024 * 1024)
-    max_tokens = _bounded_int({"max_tokens": data.get("max_tokens", 300)}, "max_tokens", "analysis", 1, 4096)
-    max_items_per_run = _bounded_int({"max_items_per_run": data.get("max_items_per_run", 50)}, "max_items_per_run", "analysis", 1, 500)
-    daily_api_budget = _bounded_int({"daily_api_budget": data.get("daily_api_budget", 2)}, "daily_api_budget", "analysis", 0, 1000)
     weights = data.get("region_weights", {"CN": 5, "JP": 4, "US": 5, "GLOBAL": 3, "OTHER": 3})
     if not isinstance(weights, Mapping):
         raise ConfigError("analysis.region_weights has invalid regions")
@@ -517,22 +494,8 @@ def _parse_analysis(raw: Any) -> AnalysisConfig:
             {region: raw_weight}, region, "analysis.region_weights", 1, 5
         )
     return AnalysisConfig(
-        **values,
-        local_base_url=local_base_url,
-        local_model=local_model.strip(),
-        local_model_fallbacks=local_model_fallbacks,
-        api_base_url=api_base_url,
-        api_model=api_model.strip(),
-        api_model_fallbacks=api_model_fallbacks,
-        api_key_env=api_key_env,
-        prompt_id=prompt_id,
-        prompt_version=prompt_version,
-        timeout_seconds=timeout_seconds,
-        max_input_chars=max_input_chars,
-        max_response_bytes=max_response_bytes,
-        max_tokens=max_tokens,
-        max_items_per_run=max_items_per_run,
-        daily_api_budget=daily_api_budget,
+        enabled=enabled, api_enabled=api_enabled, api_base_url=api_base_url, api_model=api_model.strip(),
+        api_model_fallbacks=models, api_key_env=api_key_env,
         region_weights=normalized_weights,
     )
 
@@ -544,7 +507,7 @@ def _parse_digest(raw: Any) -> DigestConfig:
     _reject_unknown(
         data,
         {"enabled", "timezone", "daily_time", "item_limit", "observation_limit", "notify", "public_base_url",
-         "api_summary", "prompt_id", "prompt_version"},
+         "api_summary", "prompt_id", "prompt_version"},  # the last two are retired
         "digest",
     )
     enabled = data.get("enabled", False)
@@ -552,9 +515,6 @@ def _parse_digest(raw: Any) -> DigestConfig:
     api_summary = data.get("api_summary", True)
     if not isinstance(api_summary, bool):
         raise ConfigError("digest.api_summary must be bool")
-    prompt_id = data.get("prompt_id", "digest")
-    if not isinstance(prompt_id, str) or not _ID_RE.fullmatch(prompt_id):
-        raise ConfigError("digest.prompt_id is invalid")
     if not isinstance(enabled, bool) or not isinstance(notify, bool):
         raise ConfigError("digest.enabled and digest.notify must be bool")
     timezone = data.get("timezone", "Asia/Shanghai")
@@ -584,8 +544,6 @@ def _parse_digest(raw: Any) -> DigestConfig:
         notify=notify,
         public_base_url=public_base_url,
         api_summary=api_summary,
-        prompt_id=prompt_id,
-        prompt_version=_bounded_int({"prompt_version": data.get("prompt_version", 4)}, "prompt_version", "digest", 1, 10000),
     )
 
 
@@ -718,7 +676,7 @@ def load_config(
         if "notifications" in managed:
             notifications_raw = managed["notifications"]
     sources = tuple(
-        _parse_source(source, index, provider_registry=provider_registry)
+        _parse_source(source, index, provider_registry=provider_registry, strict=False)
         for index, source in enumerate(source_rows)
     )
     rules = tuple(_parse_rule(rule, index) for index, rule in enumerate(rule_rows))

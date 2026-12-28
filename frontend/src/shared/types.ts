@@ -1,10 +1,11 @@
 export type JsonRecord = Record<string, unknown>
 
 export type SourceKind = 'rss' | 'official_list' | 'youtube' | 'x' | 'market' | 'imap' | 'host' | 'hot_board'
-export type IncidentStatus = 'open' | 'recovered' | 'recorded'
 export type Tone = 'positive' | 'warning' | 'negative' | 'info' | 'neutral'
 export type AdminJobStatus = 'queued' | 'running' | 'succeeded' | 'completed' | 'failed' | 'cancelled' | 'expired'
 export type OutboxStatus = 'pending' | 'sending' | 'delivered' | 'dead' | 'cancelled'
+export type Verdict = 'push' | 'no_push'
+export type Certainty = 'confirmed' | 'claimed' | 'disputed'
 export type AdminRole = 'admin' | 'operator' | 'viewer'
 
 export interface WeatherSubscription {
@@ -31,6 +32,7 @@ export interface WeatherAlertSettings {
 
 export interface WeatherDay {
   date: string
+  starts_at: number
   weekday: string
   condition: string
   low: number
@@ -58,6 +60,7 @@ export interface WeatherSnapshot {
   issued_at: number
   generated_at: number
   date: string
+  weather_date: string
   sources: string[]
   current: {
     observed_at: number; temperature: number; text: string; precipitation: number | null; humidity: number | null
@@ -138,34 +141,6 @@ export interface WeatherProviderPolicy extends JsonRecord {
 export interface WeatherProviderPoliciesResponse {
   subscription_id: string
   policies: WeatherProviderPolicy[]
-}
-
-export interface EventFactDiagnosticBucket extends JsonRecord {
-  extractor_version: number
-  status: 'pending' | 'leased' | 'retry' | 'completed' | 'dead'
-  count: number
-  oldest_updated_at?: number | null
-  newest_updated_at?: number | null
-}
-
-export interface EventFactDiagnostics extends JsonRecord {
-  extractor_version: number | null
-  as_of: number
-  jobs: EventFactDiagnosticBucket[]
-  completed_without_claim: number
-  explanation: string
-  versions?: Array<{ extractor_version: number; history_highwater: number; created_at: number }>
-  worker_batch_limit?: number
-  worker_active_pause_seconds?: number
-  active_worker_version?: number
-  selected_version_processable?: boolean
-  completed_count?: number
-  completed_with_claim?: number
-}
-
-export interface EventFactRetryResponse extends MutationResponse {
-  changed: number
-  count: number
 }
 
 export interface WeatherHour {
@@ -307,22 +282,16 @@ export interface SourceHealth {
   }
 }
 
-export interface SourceQualityAudit {
-  id: number
-  source_id: string
-  action: string
-  actor: string
-  details: Record<string, unknown>
-  created_at: number
-}
-
 export interface Reminder extends JsonRecord {
   id: string
   title: string
   message: string
-  schedule_kind: 'once' | 'daily'
+  schedule_kind: string
   run_at?: number | null
-  daily_time?: string | null
+  /** The rule as data, in words, and the next three times it is due. */
+  rule: ReminderRule
+  schedule: string
+  next_times: number[]
   timezone?: string | null
   next_run_at?: number | null
   enabled: boolean
@@ -333,6 +302,29 @@ export interface Reminder extends JsonRecord {
   ack_enabled?: boolean
   repeat_interval_seconds?: number | null
   repeat_max_attempts?: number
+}
+
+export type ReminderRule = { kind: string } & Record<string, string | number | number[]>
+
+/** What one line such as “每周一 9 点 交周报” would become. */
+export interface ReminderPreview {
+  title: string
+  rule: ReminderRule
+  next_times: number[]
+  schedule: string
+  note: string
+}
+
+/** A reminder that rang and still waits for an answer. */
+export interface OpenOccurrence {
+  id: number
+  reminder_id: string
+  title: string
+  message: string
+  scheduled_for: number
+  repeat_count: number
+  next_repeat_at: number | null
+  snoozed_until: number | null
 }
 
 export interface ReminderOccurrence {
@@ -347,32 +339,15 @@ export interface ReminderOccurrence {
   ack_enabled: boolean
 }
 
-export interface Incident extends JsonRecord {
-  id: string | number
-  status: IncidentStatus
-  source_ids?: string[]
-  latest_alert_id?: number | null
-  latest_title?: string | null
-  latest_message?: string | null
-  latest_click_url?: string | null
-  evidence?: string[]
-  observation_count?: number
-  confidence?: number
-  last_seen_at?: number | null
-}
-
 export interface AlertDetailRecord extends JsonRecord {
   id: number
   rule_id?: string
-  observation_id?: number | null
-  incident_id?: number | null
   title: string
   message: string
   priority: number
-  confidence: number
-  evidence?: string[]
-  tags?: string[]
   source_url?: string | null
+  notification_category?: string
+  reminder_occurrence_id?: number | null
   status: OutboxStatus
   created_at: number
   delivered_at?: number | null
@@ -428,19 +403,15 @@ export interface ContentFetchState extends JsonRecord {
   dead_at?: number | null
 }
 
-export interface ContentAvailability {
-  level: Exclude<ContentLevel, 'analysis'>
-  fetch_outcome: 'not_requested' | 'available' | 'fetching' | 'retrying' | 'queued' | 'deferred' | 'unavailable' | 'blocked' | 'parser_failed' | 'unsupported'
-  has_full_text: boolean
-}
-
+/** `event` is what the event page shows; null for weather, reminders and messages about the system. */
 export interface AlertDetailResponse {
   alert: AlertDetailRecord
   observation?: ObservationDetail | null
-  incident?: Incident | null
+  incident?: { source_ids?: string[] } | null
   documents?: ContentDocument[]
   content_fetch?: ContentFetchState | null
-  content_availability?: ContentAvailability
+  event_key?: string | null
+  event?: EventDetail | null
 }
 
 export interface ManualEventDraft {
@@ -617,59 +588,14 @@ export interface DigestConfig extends JsonRecord {
   prompt_version?: number
 }
 
+/** Only what the settings page changes; everything else is sent back as it came. */
 export interface AnalysisConfig extends JsonRecord {
   enabled?: boolean
-  shadow_mode?: boolean
-  local_enabled?: boolean
-  local_base_url?: string
-  local_model?: string
-  local_model_fallbacks?: string[]
   api_enabled?: boolean
-  api_triage_enabled?: boolean
   api_base_url?: string
-  api_model?: string
-  api_model_fallbacks?: string[]
   api_key_env?: string
-  prompt_id?: string
-  prompt_version?: number
   timeout_seconds?: number
-  max_input_chars?: number
-  max_response_bytes?: number
-  max_tokens?: number
-  max_items_per_run?: number
-  daily_api_budget?: number
-  send_full_text?: boolean
   region_weights?: Record<string, number>
-}
-
-export interface PromptTemplate extends JsonRecord {
-  prompt_id: string
-  version: number
-  system_text: string
-  created_at?: number | null
-  actor?: string | null
-}
-
-export interface PromptResponse {
-  prompts?: PromptTemplate[]
-}
-
-export interface DigestSummary extends JsonRecord {
-  digest_key: string
-  version: number
-  period_start: number
-  period_end: number
-  timezone: string
-  title: string
-  summary: string
-  generation_kind: string
-  status: 'published' | 'draft' | 'superseded'
-  created_at: number
-  published_at?: number | null
-  item_count: number
-  source_count: number
-  social_count?: number
-  web_path?: string
 }
 
 export interface SocialTopic {
@@ -741,7 +667,19 @@ export interface DigestRun {
   can_retry_now: boolean
 }
 
+/** What the review said about an entry when the digest was made. */
+export interface DigestNote {
+  original: string
+  reason: string
+  /** What has happened since the owner last read about it, and the headline he read then. */
+  news: string
+  told: string
+  certainty: Certainty
+  section: 'news' | 'technology'
+}
+
 export interface DigestItem extends JsonRecord {
+  note?: DigestNote | null
   cluster_key: string
   section?: 'news' | 'technology'
   /** Stable event identity when the event-centric digest projection is enabled. */
@@ -763,12 +701,6 @@ export interface DigestItem extends JsonRecord {
   source_tiers?: ('primary' | 'secondary' | 'social')[]
   reports?: DigestReport[]
   handling?: 'digest' | 'immediate'
-  facts?: {
-    as_of: number
-    truncated: boolean
-    claims: Array<{ claim_key: string; text: string; status: 'active' | 'superseded' | 'disputed'; supersedes_claim_key?: string | null }>
-    evidence: Array<{ claim_key: string; report_id: number; stance: 'supports' | 'refutes' | 'context'; note: string }>
-  } | null
 }
 
 export interface DigestReport extends JsonRecord {
@@ -828,11 +760,8 @@ export interface NewsEvent extends JsonRecord {
   handling?: 'digest' | 'immediate'
   created_at?: number
   updated_at?: number
-  workspace?: EventWorkspaceState
   insight?: EventInsight | null
 }
-
-export type EventVerdict = 'important' | 'unimportant' | 'should_push' | 'should_not_push'
 
 export interface EventInsight {
   outcome: 'push' | 'hold' | 'suppress' | null
@@ -842,7 +771,7 @@ export interface EventInsight {
   ai_importance: number | null
   headline_zh: string | null
   reason_zh: string | null
-  feedback: EventVerdict | null
+  feedback?: string | null
 }
 
 export interface AttentionSettings {
@@ -857,10 +786,12 @@ export interface AttentionSettings {
   gated_rules: string[]
 }
 
-export type AiTask = 'review' | 'link' | 'social' | 'digest'
+export type AiTask = 'triage' | 'review' | 'link' | 'social' | 'digest'
 export type AiErrorKind = 'quota' | 'auth' | 'rate' | 'missing' | 'network' | 'server' | 'output'
 
 export interface AiSettings {
+  /** Absent before v0.33. */
+  triage_headlines?: boolean
   review_pushes: boolean
   review_digest: boolean
   link_events: boolean
@@ -877,6 +808,8 @@ export interface AiTrial {
   link_right?: number
   link_total?: number
   cost_usd?: number
+  /** An overview of an invented day, in the form of a digest summary. */
+  digest_sample?: string
   error_kind?: AiErrorKind
   error?: string
 }
@@ -906,7 +839,7 @@ export interface AiSnapshot {
   families: Array<{ value: string; family: string; current: string | null }>
   tasks: Record<AiTask, { default: string[]; resolved: string[] }>
   gateway: { failures: number; blocked_until: number; kind: AiErrorKind | null; error: string | null; last_ok_at: number | null; last_failed_at: number | null }
-  usage: Array<{ budget_day: string; purpose: 'push' | 'digest' | 'link' | 'social' | 'summary' | 'trial'; model: string; calls: number; items: number; failed: number; input_tokens: number; output_tokens: number; average_ms: number | null }>
+  usage: Array<{ budget_day: string; purpose: 'triage' | 'push' | 'digest' | 'link' | 'social' | 'summary' | 'trial'; model: string; calls: number; items: number; failed: number; input_tokens: number; output_tokens: number; average_ms: number | null }>
   links: { checked: number; same: number }
   waiting_review: number
 }
@@ -926,6 +859,7 @@ export interface AttentionDecision {
   reason_zh: string | null
   last_push_at: number | null
   decided_at: number
+  verdict?: string | null
 }
 
 export interface AttentionSnapshot {
@@ -934,143 +868,13 @@ export interface AttentionSnapshot {
   window_hours: number
   decisions: AttentionDecision[]
   totals: Partial<Record<'push' | 'hold' | 'suppress', number>>
-  feedback: Partial<Record<EventVerdict, number>>
   learned: { trained_at: number; examples: number; vocabulary: number; rising: string[] } | null
   unassessed: number
-}
-
-export interface EventWorkspaceState {
-  read: boolean
-  followed: boolean
-  ignored: boolean
-  digest_choice: 'auto' | 'include' | 'exclude'
-  digest_reason?: string
-}
-
-export interface EventMatchEvidence {
-  score: number
-  title_similarity: number
-  shared_entities: string[]
-  shared_numbers: string[]
-  time_distance_hours: number
-  semantic_identity: boolean
-  generic_title: boolean
-  possible_numeric_conflict: boolean
-}
-
-export interface EventReviewDetail {
-  event_key: string
-  requested_key: string
-  reports: Array<NewsEventReport & { evidence: EventMatchEvidence }>
-  reports_truncated: boolean
-  audit: Array<{ id: number; action: string; actor: string; reason: string; created_at: number }>
-  state: EventWorkspaceState
-  claims?: Array<{
-    claim_key: string
-    text: string
-    status: 'active' | 'superseded' | 'disputed'
-    confidence: number
-    supersedes_claim_key?: string | null
-  }>
-  claim_evidence?: Array<{
-    claim_key: string
-    report_id: number
-    stance: 'supports' | 'refutes' | 'context'
-    note: string
-  }>
-  timeline?: Array<{
-    timeline_id: number
-    occurred_at: number
-    kind: string
-    text: string
-    report_id?: number | null
-  }>
-  notifications?: Array<{
-    id: number
-    observation_id: number
-    title: string
-    status: string
-    created_at: number
-    delivered_at?: number | null
-  }>
-  history_truncated?: Record<string, boolean>
-}
-
-export interface EventRepairRequest {
-  action: 'merge' | 'split'
-  event_keys: string[]
-  observation_ids?: number[]
-}
-
-export interface EventRepairPreview extends EventRepairRequest {
-  revision: string
-  reports: NewsEventReport[]
-  warning: string
-  comparisons: Array<EventMatchEvidence & { observation_id: number }>
-}
-
-export interface EventQuality {
-  event_count: number
-  report_count: number
-  single_publisher_events: number
-  multi_publisher_events: number
-  generic_title_events: number
-  sample_truncated: boolean
-  interpretation: string
-  repeated_titles: Array<{ title: string; events: number }>
-  labels?: EventQualityLabel[]
-  window_since?: number
-  window_until?: number
-  label_window_basis?: 'review_created_at'
-  label_sample_limit?: number
-  label_sample_may_be_truncated?: boolean
-  label_metrics?: {
-    sample_count: number
-    by_label: Record<string, number>
-    merge_precision_like: { value: number | null; numerator: number; denominator: number }
-    merge_recall_like: { value: number | null; numerator: number; denominator: number }
-    conflict_rate: { value: number | null; numerator: number; denominator: number }
-    duplicate_support_count: number
-    interpretation: string
-  }
-}
-
-export type EventQualityLabelKind = 'correct_merge' | 'false_merge' | 'missed_merge' | 'duplicate_support' | 'conflict'
-export interface EventQualityLabel extends JsonRecord {
-  event_key: string
-  label: EventQualityLabelKind
-  reason: string
-  actor: string
-  created_at: number
 }
 
 export interface NewsEventResponse {
   events?: NewsEvent[]
   pagination?: PaginationMeta & { has_more?: boolean }
-}
-
-export interface SourceQualityProfile extends JsonRecord {
-  source_id: string
-  weight: number
-  automatic_weight?: number
-  score: number
-  effective_samples: number
-  positive_count: number
-  negative_count: number
-  neutral_count: number
-  first_feedback_at?: number | null
-  last_feedback_at?: number | null
-  evidence_span_days: number
-  eligible: boolean
-  manual_override?: number | null
-  override_reason?: string | null
-  updated_at?: number | null
-  policy?: JsonRecord
-}
-
-export interface SourceQualityResponse {
-  profiles?: SourceQualityProfile[]
-  logic?: JsonRecord
 }
 
 export interface DigestCoverage extends JsonRecord {
@@ -1080,25 +884,22 @@ export interface DigestCoverage extends JsonRecord {
   last_attempt_at?: number | null
   last_success_at?: number | null
   consecutive_failures?: number
-  reminder_id?: string | null
-  reminder_occurrence_id?: number | null
-  reminder_occurrence?: {
-    acknowledged_at?: number | null
-    repeat_count?: number
-    next_repeat_at?: number | null
-    scheduled_for?: number
-  } | null
 }
 
-export interface DigestDetail extends DigestSummary {
+export interface DigestDetail extends JsonRecord {
+  digest_key: string
+  version: number
+  period_start: number
+  period_end: number
+  title: string
+  summary: string
+  generation_kind: string
+  item_count: number
+  source_count: number
+  social_count?: number
   items?: DigestItem[]
   social?: SocialTopic[]
   coverage?: DigestCoverage[]
-}
-
-export interface DigestListResponse {
-  digests?: DigestSummary[]
-  pagination?: PaginationMeta
 }
 
 export interface DigestDetailResponse {
@@ -1107,12 +908,8 @@ export interface DigestDetailResponse {
 
 export interface ReminderResponse {
   reminders?: Reminder[]
+  open?: OpenOccurrence[]
   server_time?: number
-  pagination?: PaginationMeta
-}
-
-export interface IncidentResponse {
-  incidents?: Incident[]
   pagination?: PaginationMeta
 }
 
@@ -1145,35 +942,128 @@ export interface MutationResponse extends JsonRecord {
   restart_required?: boolean
 }
 
-export interface ResourceState<T> {
-  data: T | null
-  error: string | null
-  updatedAt: number | null
-  loading: boolean
+/** Something the owner can or should act on, already written as a sentence. */
+export interface ConsoleProblem {
+  kind: string
+  text: string
+  href?: string | null
 }
 
-export type AdminResourceName = 'config' | 'reminders' | 'revisions' | 'incidents' | 'newsCatalog' | 'prompts' | 'sourceQuality'
-
-export interface AdminResources {
-  config: ResourceState<ConfigResponse>
-  reminders: ResourceState<ReminderResponse>
-  revisions: ResourceState<RevisionResponse>
-  incidents: ResourceState<IncidentResponse>
-  newsCatalog: ResourceState<NewsCatalogResponse>
-  prompts: ResourceState<PromptResponse>
-  sourceQuality: ResourceState<SourceQualityResponse>
+export interface StatusResponse {
+  version: string
+  now: number
+  engine: { state: string | null; heartbeat_age_seconds: number | null }
+  revision: number
+  problems: ConsoleProblem[]
+  counts: { sources: number; failing: number; pending: number }
+  quiet_hours: [string, string]
 }
 
-export interface HealthSummary {
-  level: 'healthy' | 'attention' | 'unknown'
+/** One notification that was sent, or is about to be. */
+export interface Message {
+  id: number
+  title: string
+  message: string
+  category: string
+  priority: number
+  status: OutboxStatus
+  created_at: number
+  delivered_at: number | null
+  event_key: string | null
+  href: string
+}
+
+export interface MessagePage {
+  items: Message[]
+  next_before: number | null
+  total: number
+}
+
+export interface TodayEvent {
+  event_key: string
   headline: string
-  detail: string
-  engineState: 'online' | 'offline' | 'unknown'
-  heartbeatAt: number | null
-  desiredRevision: number | null
-  appliedRevision: number | null
-  configPending: boolean | null
-  staleSourceIds: string[]
-  deadLetters: number
-  oldestPendingAgeSeconds: number
+  original: string
+  reason: string
+  importance: number
+  section: string
+  publishers: number
+  last_at: number
+  pushed: boolean
+}
+
+export interface TodayResponse {
+  generated_at: number
+  weather: {
+    place: string
+    title: string
+    lines: string[]
+    as_of: number
+    warnings: Array<{ title: string; level: number; ends_at: number }>
+  } | null
+  pushes: Message[]
+  events: TodayEvent[]
+  social: Array<{ key: string | number; title: string; reason: string; heat: number }>
+  markets: Array<{ name: string; price: number; change: number; unusual: boolean }>
+  digest: { digest_key: string; date: string; title: string; headlines: string[] } | null
+  reminders: Array<{ id: string; title: string; next_at: number }>
+  problems: ConsoleProblem[]
+}
+
+export interface EventDevelopment {
+  at: number
+  headline: string
+  text: string
+  change: number
+}
+
+export interface EventBrief {
+  headline: string
+  reason: string
+  certainty: Certainty
+  importance: number
+  judged_at: number
+  developments: EventDevelopment[]
+  earlier: { event_key: string; headline: string; at: number } | null
+}
+
+export interface EventDetail {
+  event_key: string
+  title: string
+  brief: EventBrief | null
+  reports: Array<{ publisher: string; title: string; url: string; published_at: number; official: boolean }>
+  pushed: Array<{ id: number; title: string; at: number }>
+  section: string
+  verdict: Verdict | null
+}
+
+export interface DigestSummary {
+  digest_key: string
+  date: string
+  title: string
+  headlines: string[]
+  generated_at: number
+}
+
+export interface DigestPage {
+  items: DigestSummary[]
+  next_before: string | null
+  total: number
+}
+
+/** What one source contributed in the last days. */
+export interface SourceContribution {
+  source_id: string
+  name: string
+  enabled: boolean
+  collected: number
+  notable: number
+  digest: number
+  pushed: number
+  last_item_at: number | null
+  failing_since: number | null
+}
+
+export interface SourceReport {
+  days: number
+  items: SourceContribution[]
 }

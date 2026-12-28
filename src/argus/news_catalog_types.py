@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -25,7 +24,6 @@ class IntegrationMode(StrEnum):
     VERIFIED_RSS = "verified_rss"
     VERIFIED_OFFICIAL_LIST = "verified_official_list"
     VERIFIED_HOT_BOARD = "verified_hot_board"
-    USER_CONFIRMED_OFFICIAL_URL = "user_confirmed_official_url"
     LICENSED_PROVIDER = "licensed_provider"
 
 
