@@ -407,6 +407,18 @@ class SQLiteAttention:
             "JOIN events e ON e.id=r.event_id WHERE e.event_key=? AND r.published_at<=?", (event_key, push.pushed_at)).fetchone()[0]
         return replace(push, toll=int(toll or 0))
 
+    def story_push(self, event_keys: Sequence[str], since: int) -> RecentPush | None:
+        """The latest push about these events or one the model called the same matter, counted as one story."""
+        keys = {*event_keys, *(str(row[0]) for row in self.connection.execute(
+            "SELECT e.event_key FROM event_judgements j JOIN events e ON e.id=j.event_id JOIN event_attention a ON a.event_id=e.id "
+            "WHERE a.last_push_at>=? AND j.same_as IN (SELECT value FROM json_each(?))", (since, json.dumps(list(event_keys)))))}
+        pushes = [push for key in keys if (push := self.last_push(key)) is not None and push.pushed_at >= since]
+        if not pushes:
+            return None
+        latest = max(pushes, key=lambda push: push.pushed_at)
+        day = [push for push in pushes if push.pushed_at > latest.pushed_at - 86400]
+        return replace(latest, times=sum(push.times for push in day), salience=max(push.salience for push in pushes), toll=max(push.toll for push in pushes))
+
     def told_recently(self, since: int, *, limit: int = 24) -> list[tuple[str, int, str]]:
         """What was pushed lately, newest first, one line per event; also what a
         subscription told directly, such as a market that fell."""

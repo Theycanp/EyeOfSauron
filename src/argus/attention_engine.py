@@ -122,10 +122,11 @@ class AttentionEngine:
             settings = replace(
                 settings, push_score=min(settings.urgent_score, settings.push_score + UNREVIEWED_MARGIN),
                 corroborated_score=min(settings.urgent_score, settings.corroborated_score + UNREVIEWED_MARGIN))
-        previous = pending.previous
-        if previous is None and judgement is not None and judgement.same_as is not None:
-            # Another event, but the same story: the reader has been told.
-            previous = self.repository.last_push(judgement.same_as) or self.repository.direct_alert(judgement.same_as, now - TOLD_SECONDS)
+        # One story may have come in as several events; what the reader was told about any of them counts.
+        same = judgement.same_as if judgement is not None else None
+        previous = self.repository.story_push([pending.event_key, *([same] if same is not None else [])], now - TOLD_SECONDS) or pending.previous
+        if previous is None and same is not None:
+            previous = self.repository.last_push(same) or self.repository.direct_alert(same, now - TOLD_SECONDS)
         return decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
                                 previous_push=previous, judgement=judgement, printed_at=pending.printed_at)
 
@@ -137,8 +138,9 @@ class AttentionEngine:
         zone = self.repository.database.zone
         told = self.repository.database.briefs.told(list(events))
         candidates = [judge_candidate(key, reports, now, zone=zone, known=told.get(key)) for key, reports in events.items()]
+        # Also before a digest: that opinion is the one a push is decided by.
         messages = [ToldItem(key, datetime.fromtimestamp(at, zone).strftime("%m-%d %H:%M"), headline)
-                    for key, at, headline in self.repository.told_recently(now - TOLD_SECONDS)] if purpose == "push" else []
+                    for key, at, headline in self.repository.told_recently(now - TOLD_SECONDS)]
         newest = {key: max(report.published_at for report in reports) for key, reports in events.items()}
 
         async def ask(part: Sequence[JudgeCandidate]) -> Collection[str]:
