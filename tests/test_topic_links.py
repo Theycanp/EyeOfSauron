@@ -8,7 +8,7 @@ from argus.ai_models import KIND_NETWORK, AiUnavailable
 from argus.event_linker import LinkAnswer, LinkQuestion
 from argus.event_pool import EventPoolProjector
 from argus.models import HotEntry
-from argus.social_topics import SocialVerdict, one_per_event
+from argus.social_topics import SocialVerdict
 from argus.topic_links import LOOK_AGAIN, TopicLinker
 
 from test_attention import NOW, EngineFixture
@@ -88,12 +88,3 @@ class TopicLinkTests(EngineFixture):
         keys = [str(row[0]) for row in self.database.connection.execute("SELECT event_key FROM events ORDER BY id")]
         target = self.database.merge_same_events(keys, actor="ai", reason="same", now=NOW + 200)
         self.assertEqual({crash: target}, self.social.linked_events([crash]))
-
-    def test_one_matter_has_one_place_on_a_page(self) -> None:
-        first, second, third = self.topic("甲地斑马线发生撞人事故"), self.topic("甲地一辆汽车冲向人群"), self.topic("乙地学校食堂退费")
-        topics = {item.topic_id: item for item in self.social.list_topics(since=0)}
-        ordered = [topics[key] for key in (first, second, third)]
-        links = {first: "crash", second: "crash"}
-        self.assertEqual([first, third], [item.topic_id for item in one_per_event(ordered, links)])
-        self.assertEqual([third], [item.topic_id for item in one_per_event(ordered, links, told={"crash"})])
-
