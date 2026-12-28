@@ -95,7 +95,7 @@ class Quote:
 class AgendaEntry:
     """One line of a calendar. ``subject`` is shared by the lines of one release,
     ``title`` names this one alone. ``session`` is set where only the day, or the
-    side of the trading day, is known: before, after, unknown."""
+    side of the trading day, is known: day, before, after."""
 
     at: int
     part: str

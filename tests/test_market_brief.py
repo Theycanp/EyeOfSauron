@@ -48,7 +48,7 @@ class QueueTests(fixtures.EngineFixture):
     def judged(self, title: str, headline: str, importance: int) -> str:
         self.arrive(title, "FT", at=MORNING - 5 * 3600)
         self.projector.project_pending(now=MORNING - 5 * 3600)
-        key = str(self.database.connection.execute("SELECT e.event_key FROM events e ORDER BY e.id DESC LIMIT 1").fetchone()[0])
+        key = str(self.database.connection.execute("SELECT e.event_key FROM events e JOIN event_reports r ON r.event_id=e.id WHERE r.title=?", (title,)).fetchone()[0])
         asyncio.run(self.engine.process_once(MORNING - 5 * 3600 + 60))
         self.database.attention.save_judgements({key: EventJudgement(importance, False, headline, "影响全球债市")}, counts={}, model="m", prompt_version=1,
                                                 now=MORNING - 5 * 3600 + 60)
@@ -59,7 +59,7 @@ class QueueTests(fixtures.EngineFixture):
 
     def test_grave_news_that_was_not_pushed_is_told_once_and_silently(self) -> None:
         self.judged("Treasury yields jump to 19-year high after weak bond auction", "美债收益率升至19年新高", 4)
-        self.judged("Nikkei closes little changed as yen steadies", "日经收盘变化不大", 3)
+        self.judged("Bank of Japan leaves interest rates unchanged as expected", "日经要闻一则", 3)
         self.assertFalse(queue_market_brief(self.database, "eos-news", MORNING - 900), "too early")
         self.assertTrue(queue_market_brief(self.database, "eos-news", MORNING))
         self.assertFalse(queue_market_brief(self.database, "eos-news", MORNING + 600))

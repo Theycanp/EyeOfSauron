@@ -32,8 +32,9 @@ CALM_SECONDS = 600
 START_SECONDS = 600
 # A finished or failed job of the system is no emergency and often heals itself.
 FAILED_JOB_SECONDS = 1800
-# Share of the last five minutes lost to waiting, in percent. Backups and whole
-# test runs on this kind of machine stay below 5 for memory and 40 for the disk.
+# Share of the last five minutes lost to waiting, in percent. All tests beside four
+# replays of the news (load 4.4 on four processors) cost 0 for memory, 10 for the
+# disk and 0 for this service.
 MEMORY_STALL, DISK_STALL, OWN_STALL = 10.0, 60.0, 50.0
 STALL_SECONDS = 600
 RUNAWAY_SHARE, RUNAWAY_STEP, RUNAWAY_SECONDS = 0.9, 1800, 6 * HOUR

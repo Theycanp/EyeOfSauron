@@ -211,14 +211,18 @@ itself answers 403, so it neither allows nor forbids anything.
   or the weightiest economic ones. They are called news of the same hours, never the cause.
 
 **Agenda** (`agenda.py`, kind `agenda`) is what comes next, not news: it brings no reports and
-no events, and its failures are shown on the console only. The weekly economic calendar of
-faireconomy.media is asked every two hours with conditional requests, once each time: it
-answers 429 to a second request within minutes. Kept are releases of high impact for the
-dollar, euro, pound, yen and yuan, every decision on interest rates, and the American figures
-that move everything. Nasdaq's earnings calendar is read once a day for the coming week and
-kept for companies above 300 billion dollars; it often does not know the hour of a report,
-and then the text does not claim one. Names are Chinese through the table in
-`agenda_names.py`. The result is the preference `agenda`, replaced with every good reading.
+no events, and its failures are shown on the console only. Both parts are the public calendar
+of wallstreetcn.com, already in Chinese and by Beijing's clock. The economic calendar is asked
+every two hours. Kept are figures its editors grade 3 or higher for the large economies (4 for
+others), with what the market expects, and of the events those that move prices: decisions and
+speeches of central banks, Treasury auctions, holidays of the exchanges, tariffs and export
+controls, index changes, occasions of the giants. The dates of company reports are read once a
+day and kept for about twenty companies named in the module. Where only the day is known the
+text claims no hour. The result is the preference `agenda`, replaced with every good reading.
+
+Tried before it: the calendar of faireconomy.media (English, without auctions, China's figures
+graded low) and Nasdaq's earnings calendar (its robots.txt never answered, nor, at times, the
+service itself).
 
 Removed from the catalogue because they never worked for this collector: WHO headquarters
 (stopped in February 2026), the Australian Prime Minister (403) and UN OCHA (406).

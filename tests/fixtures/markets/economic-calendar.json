@@ -1,66 +1,261 @@
-[
- {
-  "title": "BOJ Summary of Opinions",
-  "country": "JPY",
-  "date": "2026-12-27T18:50:00-05:00",
-  "impact": "Low",
-  "forecast": "",
-  "previous": ""
- },
- {
-  "title": "Goods Trade Balance",
-  "country": "USD",
-  "date": "2026-12-28T08:30:00-05:00",
-  "impact": "Low",
-  "forecast": "-145.7B",
-  "previous": "-149.5B"
- },
- {
-  "title": "Chicago PMI",
-  "country": "USD",
-  "date": "2026-12-30T09:45:00-05:00",
-  "impact": "Low",
-  "forecast": "56.1",
-  "previous": "57.4"
- },
- {
-  "title": "FOMC Meeting Minutes",
-  "country": "USD",
-  "date": "2026-12-30T14:00:00-05:00",
-  "impact": "High",
-  "forecast": "",
-  "previous": ""
- },
- {
-  "title": "Manufacturing PMI",
-  "country": "CNY",
-  "date": "2026-12-30T20:30:00-05:00",
-  "impact": "Low",
-  "forecast": "49.3",
-  "previous": "49.4"
- },
- {
-  "title": "Non-Manufacturing PMI",
-  "country": "CNY",
-  "date": "2026-12-30T20:30:00-05:00",
-  "impact": "Low",
-  "forecast": "49.7",
-  "previous": "49.7"
- },
- {
-  "title": "Unemployment Claims",
-  "country": "USD",
-  "date": "2026-12-31T08:30:00-05:00",
-  "impact": "Low",
-  "forecast": "189K",
-  "previous": "181K"
- },
- {
-  "title": "Bank Holiday",
-  "country": "USD",
-  "date": "2027-01-01T08:00:00-05:00",
-  "impact": "Holiday",
-  "forecast": "",
-  "previous": ""
+{
+ "code": 20000,
+ "message": "OK",
+ "data": {
+  "items": [
+   {
+    "public_date": 1798464600,
+    "country": "美国",
+    "title": "11月零售库存环比",
+    "unit": "%",
+    "importance": 2,
+    "actual": "",
+    "forecast": "0.5",
+    "previous": "0.8",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1798480800,
+    "country": "美国",
+    "title": "美国财政部拍卖690亿美元2年期、700亿美元5年期国债",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798506000,
+    "country": "中国",
+    "title": "摩尔线程MUSA开发者大会（MDC 2026）在北京举行",
+    "unit": "",
+    "importance": 4,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798516920,
+    "country": "中国",
+    "title": "商务部对部分腿式机器人相关物项实施出口管制",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798567200,
+    "country": "美国",
+    "title": "美国财政部拍卖440亿美元7年期国债",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798657200,
+    "country": "美国",
+    "title": "美联储公布12月会议纪要",
+    "unit": "",
+    "importance": 4,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798671600,
+    "country": "韩国",
+    "title": "CPI同比",
+    "unit": "%",
+    "importance": 3,
+    "actual": "",
+    "forecast": "2.7",
+    "previous": "2.8",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1798680600,
+    "country": "中国",
+    "title": "官方制造业PMI",
+    "unit": "",
+    "importance": 4,
+    "actual": "",
+    "forecast": "",
+    "previous": "49.4",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1798723800,
+    "country": "美国",
+    "title": "首次申请失业救济人数(万人)",
+    "unit": "万人",
+    "importance": 3,
+    "actual": "",
+    "forecast": "19",
+    "previous": "18.1",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1798732800,
+    "country": "美国",
+    "title": "德州仪器再次向客户发出涨价通知，2027年1月1日起执行新价格",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798732800,
+    "country": "美国",
+    "title": "特朗普表示将签署《2026年出口管制现代化法案》，10天签署期限至1月1日",
+    "unit": "",
+    "importance": 4,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798732800,
+    "country": "美国",
+    "title": "跨年休市：A股1月1日至3日休市、港股、美日韩1月1日休市",
+    "unit": "",
+    "importance": 4,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798732800,
+    "country": "中国",
+    "title": "车芯大厂恩智浦调价函，2027年1月起涨价",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798732800,
+    "country": "中国",
+    "title": "医疗保障法2027年1月1日起施行",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798761600,
+    "country": "韩国",
+    "title": "出口同比",
+    "unit": "%",
+    "importance": 3,
+    "actual": "",
+    "forecast": "89",
+    "previous": "100.2",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1798776120,
+    "country": "美国",
+    "title": "亚马逊将从2027年起推出移动Alexa智能设备",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798995600,
+    "country": "美国",
+    "title": "美国第120届国会开幕，民主党公布头100小时议程",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1798995600,
+    "country": "美国",
+    "title": "美国第120届国会宣誓就职（美东1月3日正午）",
+    "unit": "",
+    "importance": 4,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1799027100,
+    "country": "中国",
+    "title": "RatingDog制造业PMI",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "51.6",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1799053200,
+    "country": "欧元区",
+    "title": "制造业PMI",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "52.1",
+    "previous": "52.1",
+    "calendar_type": "FD"
+   },
+   {
+    "public_date": 1799107200,
+    "country": "美国",
+    "title": "马萨诸塞州Sutton镇表决数据中心禁令，美银称之为AI行业的“全民公投”",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1799118000,
+    "country": "韩国",
+    "title": "三星举行CES 2027展前发布会“The First Look”",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   },
+   {
+    "public_date": 1799121720,
+    "country": "中国",
+    "title": "鸿海12月营收数据公布",
+    "unit": "",
+    "importance": 3,
+    "actual": "",
+    "forecast": "",
+    "previous": "",
+    "calendar_type": "FE"
+   }
+  ]
  }
-]
+}

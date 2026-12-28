@@ -6,7 +6,7 @@ import json
 import tempfile
 import unittest
 import urllib.error
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
@@ -18,7 +18,6 @@ from argus.adapters import build_collector
 from argus.agenda import (
     CALENDAR, EARNINGS, MAX_ENTRIES, AgendaCollector, agenda_lines, agenda_source, market_line, read_calendar, read_earnings, releases, save_agenda, upcoming,
 )
-from argus.agenda_names import figure, name_company, name_release
 from argus.config import ConfigError, parse_source_config
 from argus.database import Database
 from argus.http_fetch import FetchError
@@ -28,8 +27,7 @@ from argus.rules import RuleSet
 
 FIXTURES = Path(__file__).parent / "fixtures" / "markets"
 CALENDAR_BODY = (FIXTURES / "economic-calendar.json").read_bytes()
-EARNINGS_BODY = (FIXTURES / "earnings-2027-01-27.json").read_bytes()
-NO_EARNINGS = b'{"data":{"asOf":"Sat, Jan 2, 2027","headers":null,"rows":null},"message":null,"status":{"rCode":200}}'
+EARNINGS_BODY = (FIXTURES / "earnings.json").read_bytes()
 BEIJING = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 12, 28, 5, 10, tzinfo=UTC)
 AT = int(NOW.timestamp())
@@ -40,14 +38,18 @@ def at(text: str) -> int:
     return int(datetime.fromisoformat(text).replace(tzinfo=BEIJING).timestamp())
 
 
-def release(title: str, when: str, *, country: str = "USD", impact: str = "High", forecast: str = "", previous: str = "") -> dict[str, str]:
+def line(title: str, when: str, *, country: str = "美国", grade: int = 4, kind: str = "FD", forecast: str = "", previous: str = "", unit: str = "%") -> dict[str, Any]:
     """A row as the calendar writes it."""
-    return {"title": title, "country": country, "date": datetime.fromtimestamp(at(when), ZoneInfo("America/New_York")).isoformat(),
-            "impact": impact, "forecast": forecast, "previous": previous}
+    return {"title": title, "country": country, "public_date": at(when), "importance": grade, "calendar_type": kind, "unit": unit,
+            "actual": "", "forecast": forecast, "previous": previous}
 
 
-def rows(*entries: dict[str, str]) -> tuple[AgendaEntry, ...]:
-    return read_calendar(json.dumps(entries).encode())
+def rows(*entries: dict[str, Any]) -> tuple[AgendaEntry, ...]:
+    return read_calendar(json.dumps({"data": {"items": entries}}).encode())
+
+
+def company(name: str, when: str, *, session: str = "", weight: int = 4, place: int = 0) -> AgendaEntry:
+    return AgendaEntry(at(when), EARNINGS, f"{name}财报", name, weight=weight, place=place, session=session)
 
 
 class Service:
@@ -60,17 +62,12 @@ class Service:
 
     def open(self, request: Any, timeout: float) -> BytesIO:
         self.requests.append(request)
-        for host, status in self.refuse.items():
-            if host in request.full_url:
+        for word, status in self.refuse.items():
+            if word in request.full_url:
                 raise urllib.error.HTTPError(request.full_url, status, "", Message(), None)
-        if "faireconomy" in request.full_url:
-            if request.get_header("If-none-match") == 'W/"one"':
-                raise urllib.error.HTTPError(request.full_url, 304, "", Message(), None)
-            response = BytesIO(self.calendar)
-        else:
-            response = BytesIO(EARNINGS_BODY if "2026-12-30" in request.full_url else NO_EARNINGS)
+        response = BytesIO(self.calendar if "macrodatas" in request.full_url else EARNINGS_BODY if "country=US" in request.full_url
+                           else json.dumps({"data": {"fields": ["code"], "items": []}}).encode())
         response.headers = Message()  # type: ignore[attr-defined]
-        response.headers["ETag"] = 'W/"one"'  # type: ignore[attr-defined]
         return response
 
     def asked(self) -> list[str]:
@@ -92,40 +89,27 @@ class DatabaseCase(unittest.TestCase):
 
 class ReadingTests(unittest.TestCase):
     def test_only_what_moves_markets_is_kept(self) -> None:
-        self.assertEqual(["美联储会议纪要"], [entry.title for entry in read_calendar(CALENDAR_BODY)])
+        titles = [entry.title for entry in read_calendar(CALENDAR_BODY)]
+        self.assertLessEqual({"美国财政部拍卖440亿美元7年期国债", "美联储公布12月会议纪要", "中国官方制造业PMI", "跨年休市：A股1月1日至3日休市、港股、美日韩1月1日休市"}, set(titles))
+        self.assertFalse([title for title in titles if "库存" in title or "Alexa" in title or "机器人开发者" in title or "MDC" in title], titles)
         kept = rows(
-            release("Retail Sales m/m", "2027-01-14 21:30"), release("Retail Sales m/m", "2027-01-14 21:30", country="CAD"),
-            release("Cash Rate", "2027-02-02 11:30", country="AUD", impact="Medium"), release("CPI m/m", "2027-01-13 21:30", impact="Low"),
-            release("CPI m/m", "2027-01-13 15:00", impact="Low", country="GBP"), release("FOMC Member Barkin Speaks", "2027-01-13 23:00", impact="Low"),
-            release("Final GDP q/q", "2027-01-28 21:30", impact="Medium"), release("Main Refinancing Rate", "2027-01-21 21:15", country="EUR", impact="Low"),
-            release("Bank Holiday", "2027-01-01 21:00", impact="Holiday"))
-        self.assertEqual(["美国零售销售月率", "澳大利亚央行利率决议", "美国 CPI 月率", "美国 GDP 终值季率", "欧洲央行利率决议"], [entry.title for entry in kept])
-        for broken in (b"[]", b"{}", b"<html>"):
-            with self.subTest(body=broken), self.assertRaises(ValueError):
+            line("11月CPI同比", "2027-01-13 21:30"), line("出口同比", "2027-01-01 08:00", country="韩国", grade=3), line("CPI同比", "2027-01-05 08:00", country="韩国"),
+            line("11月零售库存环比", "2027-01-05 21:30", grade=2), line("特斯拉年度股东大会", "2027-01-06 05:00", kind="FE"),
+            line("英伟达将参加瑞银活动", "2027-01-06 12:02", kind="FE", grade=3), line("小米发布会", "2027-01-06 19:00", kind="FE"),
+            line("12月议息会议前，美联储静默期开始", "2027-01-06 00:00", kind="FE"))
+        self.assertEqual(["美国11月CPI同比", "韩国CPI同比", "特斯拉年度股东大会"], [entry.title for entry in kept])
+        for broken in (b'{"data":{"items":[]}}', b"[]", b"<html>"):
+            with self.subTest(body=broken), self.assertRaises((ValueError, KeyError, TypeError)):
                 read_calendar(broken)
 
     def test_only_the_largest_companies_report_here(self) -> None:
-        entries = read_earnings(EARNINGS_BODY, date(2027, 1, 27))
-        self.assertEqual([("微软", "unknown"), ("Meta", "unknown"), ("特斯拉", "unknown"), ("阿斯麦", "before")],
-                         [(entry.subject, entry.session) for entry in entries])
-        self.assertEqual(datetime(2027, 1, 27, 13, 0, tzinfo=UTC).timestamp(), entries[3].at)
-        # Two kinds of Alphabet shares are one report, and an answer without rows is an ordinary Saturday.
-        self.assertEqual(["谷歌", "微软", "SK 海力士"], [entry.subject for entry in read_earnings((FIXTURES / "earnings-2026-10-28.json").read_bytes(), date(2026, 10, 28))])
-        self.assertEqual((), read_earnings(NO_EARNINGS, date(2027, 1, 2)))
+        entries = {entry.subject: entry for entry in read_earnings(EARNINGS_BODY)}
+        self.assertLessEqual({"谷歌", "微软", "亚马逊", "苹果"}, set(entries))
+        self.assertFalse({"英特尔", "辉瑞制药", "Coinbase"} & set(entries))
+        self.assertEqual((at("2026-10-29 04:01"), ""), (entries["谷歌"].at, entries["谷歌"].session))
+        self.assertEqual((at("2026-10-30 05:00"), "after"), (entries["亚马逊"].at, entries["亚马逊"].session), "the day is Beijing's, the close New York's")
         with self.assertRaises((KeyError, TypeError)):
-            read_earnings(b'{"data": null}', date(2027, 1, 2))
-
-    def test_names_and_figures_are_chinese(self) -> None:
-        for country, title, expected in (
-                ("USD", "Core CPI m/m", "美国核心 CPI 月率"), ("JPY", "Tokyo Core CPI y/y", "日本东京核心 CPI 年率"),
-                ("USD", "Core Retail Sales m/m", "美国核心零售销售月率"), ("EUR", "German Prelim CPI m/m", "德国 CPI 初值月率"),
-                ("USD", "Unemployment Rate", "美国非农就业失业率"), ("GBP", "Unemployment Rate", "英国失业率"),
-                ("JPY", "Monetary Policy Statement", "日本央行利率决议"), ("USD", "Fed Chair Smith Speaks", "美联储主席讲话"),
-                ("CNY", "Beige Book of Something", "中国 Beige Book of Something")):
-            with self.subTest(title=title):
-                self.assertEqual(expected, name_release(country, title).title)
-        self.assertEqual(["18.9 万", "701 万", "-1457 亿", "5000", "0.3%", "49.3", ""], [figure(text) for text in ("189K", "7.01M", "-145.7B", "5K", "0.3%", "49.3", "")])
-        self.assertEqual(["英伟达", "Newcomer"], [name_company("NVDA", "NVIDIA Corporation"), name_company("NEWC", "Newcomer Holdings, Inc. ")])
+            read_earnings(b'{"data": null}')
 
 
 class CollectorTests(unittest.TestCase):
@@ -144,29 +128,29 @@ class CollectorTests(unittest.TestCase):
     def test_both_calendars_are_read_and_bring_no_reports(self) -> None:
         result = self.fetch()
         self.assertEqual((), result.observations)
-        self.assertEqual({CALENDAR: 1, EARNINGS: 4}, {name: len(entries) for name, entries in result.agenda.items()})
-        days = [url.rsplit("=", 1)[1] for url in self.service.asked()[1:]]
-        # Today in New York and the week after it, without the days nobody reports on.
-        self.assertEqual(["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-04"], days)
+        self.assertEqual({CALENDAR, EARNINGS}, set(result.agenda))
+        self.assertTrue(all(result.agenda.values()))
+        calendar, america, hongkong = self.service.asked()
+        self.assertIn(f"start={AT - 3600}&end={AT + 8 * 86400}", calendar)
+        self.assertIn("country=US", america)
+        self.assertIn("country=HK", hongkong)
 
     def test_the_calendars_are_asked_no_more_than_they_change(self) -> None:
         self.fetch()
         self.service.asked()
         self.assertTrue(self.fetch(NOW + timedelta(minutes=20)).not_modified)  # a restart
         self.assertEqual([], self.service.asked())
-        result = self.fetch(NOW + timedelta(hours=2))
-        self.assertEqual('W/"one"', self.service.requests[0].get_header("If-none-match"))
+        self.assertEqual([CALENDAR], list(self.fetch(NOW + timedelta(hours=2)).agenda))
         self.assertEqual(1, len(self.service.asked()))
-        self.assertEqual(({}, 'W/"one"'), (dict(result.agenda), result.etag))
         self.fetch(NOW + timedelta(hours=24))
-        self.assertEqual(7, len(self.service.asked()))
+        self.assertEqual(3, len(self.service.asked()))
 
     def test_one_calendar_may_fail_and_is_asked_again(self) -> None:
-        self.service.refuse = {"nasdaq": 503}
+        self.service.refuse = {"report/list": 503}
         result = self.fetch()
         self.assertEqual([CALENDAR], list(result.agenda))
         self.assertEqual(("财报日期暂时读不到",), result.warnings)
-        self.service.refuse = {"faireconomy": 429}
+        self.service.refuse = {"macrodatas": 429}
         result = self.fetch(NOW + timedelta(hours=2))
         self.assertEqual([EARNINGS], list(result.agenda))
         self.assertEqual(("经济日历暂时读不到",), result.warnings)
@@ -174,7 +158,6 @@ class CollectorTests(unittest.TestCase):
             self.fetch(NOW + timedelta(hours=4))
         self.assertEqual(429, caught.exception.status)
         self.service.refuse, self.service.calendar = {}, b"<html>maintenance</html>"
-        self.state = SourceState("market_agenda", True, None, None, None, None, 0, False, None, self.state.cursor)
         with self.assertRaises(FetchError):
             self.fetch(NOW + timedelta(hours=6))
 
@@ -194,12 +177,12 @@ class ConfigurationTests(unittest.TestCase):
 
 class StoreTests(DatabaseCase):
     def test_a_good_reading_replaces_its_own_part_only(self) -> None:
-        earnings = read_earnings(EARNINGS_BODY, date(2026, 12, 30))
-        save_agenda(self.database, {CALENDAR: read_calendar(CALENDAR_BODY), EARNINGS: earnings}, AT)
-        self.assertEqual(["阿斯麦财报", "美联储会议纪要", "微软财报", "Meta 财报", "特斯拉财报"], [entry.title for entry in upcoming(self.database, AT, 72)])
-        save_agenda(self.database, {CALENDAR: rows(release("CPI y/y", "2026-12-29 21:30"))}, AT)
-        self.assertEqual(["美国 CPI 年率", "阿斯麦财报", "微软财报", "Meta 财报", "特斯拉财报"], [entry.title for entry in upcoming(self.database, AT, 72)])
-        self.assertEqual(["美国 CPI 年率"], [entry.title for entry in upcoming(self.database, AT, 36)])
+        earnings = (company("微软", "2026-12-30 05:00", session="after"),)
+        save_agenda(self.database, {CALENDAR: rows(line("12月CPI同比", "2026-12-29 21:30")), EARNINGS: earnings}, AT)
+        self.assertEqual(["美国12月CPI同比", "微软财报"], [entry.title for entry in upcoming(self.database, AT, 72)])
+        save_agenda(self.database, {CALENDAR: rows(line("12月PPI同比", "2026-12-29 21:30"))}, AT)
+        self.assertEqual(["美国12月PPI同比", "微软财报"], [entry.title for entry in upcoming(self.database, AT, 72)])
+        self.assertEqual(["美国12月PPI同比"], [entry.title for entry in upcoming(self.database, AT, 36)])
         save_agenda(self.database, {EARNINGS: ()}, AT)
         self.assertEqual(1, len(self.database.preferences.get("agenda")))
 
@@ -216,7 +199,7 @@ class StoreTests(DatabaseCase):
         source = parse_source_config(agenda_source())
         database = self.database
         database.sync_source_runtime([(source.id, "agenda", True, 7200)], {source.id}, config_revision=1, now=0)
-        result = FeedFetchResult((), None, None, agenda={CALENDAR: read_calendar(CALENDAR_BODY)})
+        result = FeedFetchResult((), None, None, agenda={CALENDAR: rows(line("12月CPI同比", "2026-12-29 21:30"))})
         database.record_source_success(source.id, result, RuleSet.from_config((), "eos"), AT, "eos")
         self.assertEqual(1, len(upcoming(database, AT, 72)))
         for days in range(1, 9):
@@ -240,34 +223,26 @@ class StoreTests(DatabaseCase):
 class LineTests(DatabaseCase):
     def test_the_figures_of_one_minute_are_one_line(self) -> None:
         save_agenda(self.database, {CALENDAR: rows(
-            release("Core CPI m/m", "2027-01-13 21:30", forecast="0.3%", previous="0.2%"), release("CPI m/m", "2027-01-13 21:30", previous="0.1%"),
-            release("CPI y/y", "2027-01-13 21:30", forecast="3.4%", previous="3.6%"), release("Core CPI y/y", "2027-01-13 21:30", forecast="3.1%", previous="3.2%"),
-            release("Unemployment Claims", "2027-01-13 21:30", forecast="189K", previous="181K"))}, AT)
+            line("1月9日当周首次申请失业救济人数(万人)", "2027-01-13 21:30", grade=3, forecast="18.9", previous="18.1", unit="万人"),
+            line("12月CPI同比", "2027-01-13 21:30", forecast="3.4", previous="3.6"), line("12月核心CPI同比", "2027-01-13 21:30", forecast="3.1", previous="3.2"),
+            line("GDP同比", "2027-01-13 21:30", country="英国", previous="1.1"))}, AT)
         self.assertEqual([
-            "21:30 美国 CPI：同比预期 3.4%，前值 3.6%；环比前值 0.1%；核心同比预期 3.1%；核心环比预期 0.3%",
-            "21:30 美国初请失业金人数：预期 18.9 万，前值 18.1 万"], self.lines("2027-01-13 20:00", "2027-01-14 20:00"))
-
-    def test_a_decision_is_one_line_with_its_rate(self) -> None:
-        save_agenda(self.database, {CALENDAR: rows(
-            release("FOMC Statement", "2027-01-28 03:00"), release("Federal Funds Rate", "2027-01-28 03:00", forecast="4.75%", previous="5.00%"),
-            release("FOMC Press Conference", "2027-01-28 03:30"))}, AT)
-        self.assertEqual(["凌晨 03:00 美联储利率决议：预期 4.75%，前值 5.00%", "凌晨 03:30 美联储主席记者会"], self.lines("2027-01-27 20:00", "2027-01-28 20:00"))
+            "21:30 美国：12月CPI同比 预期 3.4%，前值 3.6%；12月核心CPI同比 预期 3.1%；1月9日当周首次申请失业救济人数 预期 18.9 万人", "21:30 英国：GDP同比 前值 1.1%"],
+            self.lines("2027-01-13 20:00", "2027-01-14 20:00"))
 
     def test_the_time_is_said_as_a_reader_in_the_evening_says_it(self) -> None:
-        save_agenda(self.database, {CALENDAR: rows(*(release("CPI y/y", when) for when in (
-            "2027-01-27 21:30", "2027-01-28 05:59", "2027-01-28 09:30", "2027-01-29 21:30"))), EARNINGS: read_earnings(EARNINGS_BODY, date(2027, 1, 27))}, AT)
-        self.assertEqual(["今天美股开盘前 阿斯麦公布财报", "21:30 美国 CPI", "今晚 微软、Meta、特斯拉公布财报", "凌晨 05:59 美国 CPI", "明天 09:30 美国 CPI", "周五 21:30 美国 CPI"],
-                         self.lines("2027-01-27 20:00", "2027-01-30 20:00"))
-        self.assertIn("明晚 微软、Meta、特斯拉公布财报", self.lines("2027-01-26 20:00", "2027-01-28 20:00"))
-        after = AgendaEntry(at("2027-01-28 05:05"), EARNINGS, "苹果财报", "苹果", session="after")
-        save_agenda(self.database, {CALENDAR: (), EARNINGS: (after,)}, AT)
-        self.assertEqual(["凌晨美股收盘后 苹果公布财报"], self.lines("2027-01-27 20:00", "2027-01-28 20:00"))
+        save_agenda(self.database, {CALENDAR: rows(
+            *(line("CPI同比", when) for when in ("2027-01-27 21:30", "2027-01-28 03:00", "2027-01-28 09:30", "2027-01-29 21:30")),
+            line("跨年休市", "2027-01-29 00:00", kind="FE")), EARNINGS: (company("苹果", "2027-01-28 05:00", session="after"), company("腾讯", "2027-01-28 12:00", session="day"))}, AT)
+        self.assertEqual(["21:30 美国：CPI同比", "凌晨 03:00 美国：CPI同比", "凌晨美股收盘后 苹果公布财报", "明天 09:30 美国：CPI同比", "明天 腾讯公布财报", "周五 跨年休市",
+                          "周五 21:30 美国：CPI同比"], self.lines("2027-01-27 20:00", "2027-01-30 20:00"))
+        self.assertIn("今天 跨年休市", self.lines("2027-01-29 08:00", "2027-01-29 20:00"), "the morning still says it")
 
     def test_with_more_than_fits_the_weightiest_stay_in_their_order(self) -> None:
         save_agenda(self.database, {CALENDAR: rows(
-            release("ISM Services PMI", "2027-01-27 21:00"), release("JOLTS Job Openings", "2027-01-27 22:00"), release("CPI y/y", "2027-01-27 23:00"),
-            release("Federal Funds Rate", "2027-01-28 03:00"))}, AT)
-        self.assertEqual(["23:00 美国 CPI", "凌晨 03:00 美联储利率决议"], self.lines("2027-01-27 20:00", "2027-01-28 20:00", 2))
+            line("ISM非制造业指数", "2027-01-27 21:00", grade=3), line("JOLTS职位空缺", "2027-01-27 22:00", grade=3), line("CPI同比", "2027-01-27 23:00"),
+            line("FOMC利率决策(上限)", "2027-01-28 03:00"))}, AT)
+        self.assertEqual(["23:00 美国：CPI同比", "凌晨 03:00 美国：FOMC利率决策(上限)"], self.lines("2027-01-27 20:00", "2027-01-28 20:00", 2))
         self.assertEqual([], self.lines("2027-02-27 20:00", "2027-02-28 20:00"))
 
     def test_many_companies_of_one_evening_are_counted(self) -> None:

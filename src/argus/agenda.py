@@ -1,9 +1,9 @@
-"""What comes next: releases, central banks and the reports of the largest companies.
+"""What comes next: releases, central banks, auctions and the reports of the giants.
 
-Two public calendars without a key. The economic calendar is one weekly file,
-asked about every two hours (it answers 429 to anybody more eager) and only for
-what changed. The earnings calendar has one page a day; a week of them is read
-once a day.
+The public calendar of wallstreetcn.com, in the owner's language and by his
+clock. Its editors grade every line; what counts for the markets is kept. The
+economic calendar is asked every two hours, the dates of company reports once a
+day.
 
 This is no news source. It brings no reports and nothing here becomes an event;
 the good reading replaces the one before in ``preferences``, and while a
@@ -16,11 +16,10 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from .agenda_names import figure, name_company, name_release, spaced
 from .http_fetch import FetchError, fetch_url
 from .market_watch import INDICES, lookup, price_text, signed_change
 from .models import AgendaEntry, FeedFetchResult, SourceState
@@ -31,26 +30,35 @@ if TYPE_CHECKING:
 
 PREFERENCE = "agenda"
 CALENDAR, EARNINGS = "calendar", "earnings"
-CALENDAR_HOST, EARNINGS_HOST = "nfs.faireconomy.media", "api.nasdaq.com"
+CALENDAR_HOST, EARNINGS_HOST = "api-one-wscn.awtmt.com", "api-ddc-wscn.awtmt.com"
 # A restart asks every source again; this one has been asked recently enough.
 CALENDAR_SECONDS = 3600
-EARNINGS_DAYS = 8
-LARGE_COMPANY, GIANT_COMPANY = 300e9, 1e12
+AHEAD_SECONDS = 8 * 86400
 MAX_ENTRIES = 200
 _KEEP_PAST = 86400
-_NEW_YORK = ZoneInfo("America/New_York")
+# The calendar speaks of days in Beijing.
+_BEIJING = ZoneInfo("Asia/Shanghai")
 # Prices of a day that is over say nothing about this evening.
 _TODAY_SECONDS = 16 * 3600
 _READ_RECENTLY = 6 * 3600
+_FIGURES = 4
 
-_FOLLOWED = frozenset({"USD", "EUR", "GBP", "JPY", "CNY"})
-_DECISION = re.compile(
-    r"Federal Funds Rate|FOMC Statement|Main Refinancing Rate|Monetary Policy (?:Statement|Summary)|BOJ Policy Rate|Official Bank Rate|"
-    r"Loan Prime Rate|(?:Official )?Cash Rate|Overnight Rate|SNB (?:Policy Rate|Monetary Policy Assessment)|(?:RBA|BOC|RBNZ) Rate Statement")
-_ALWAYS_US = re.compile(
-    r"(?:Core )?CPI [my]/[my]|(?:Core )?PCE Price Index [my]/[my]|Non-Farm Employment Change|Unemployment Rate|Average Hourly Earnings m/m|"
-    r"(?:Advance|Prelim|Final) GDP q/q|FOMC (?!Member).*")
-_LEADING_US = re.compile(r"(?:Core )?(?:CPI|PCE)|Non-Farm|Unemployment Rate|Average Hourly")
+_ECONOMIES = frozenset({"美国", "中国", "中国香港", "欧元区", "日本", "英国", "德国"})
+# Events are of every kind, from trade fairs to visits; these move prices.
+_MARKET_EVENT = re.compile(
+    r"拍卖.{0,40}国债|休市|提前收[市盘]|交易时[间代]|央行|美联储|FOMC|议息|货币政策|OPEC|欧佩克|财报|业绩|关税|出口管制|芯片法案|中央经济工作会议|政治局会议|"
+    r"拨款|债务上限|国民经济运行|指数.{0,20}(?:生效|调整)|印花税|互联互通|港股通|MSCI", re.IGNORECASE)
+_GIANT_EVENT = re.compile(r"英伟达|苹果(?!树|汁)|微软|谷歌|亚马逊|\bMeta\b|特斯拉|台积电|博通|腾讯|阿里巴巴", re.ASCII)
+_NO_EVENT = re.compile(r"[静禁]默期|报道[：:]|有望|或首次")
+_DECISION = re.compile(r"利率决[策议定]|政策利率|存款便利利率|议息会议|联邦基金|贷款市场报价利率")
+_LEADING = re.compile(r"(?:CPI|PCE|非农)")
+_PLACEHOLDERS = frozenset({"00:00", "12:02"})  # the day is known, the hour is not
+
+# Companies whose reports move whole markets, and a few that speak for their industry.
+_REPORTS = {
+    **dict.fromkeys(("AAPL.US", "MSFT.US", "GOOGL.US", "GOOG.US", "AMZN.US", "META.US", "NVDA.US", "TSLA.US", "TSM.US", "AVGO.US", "00700.HK", "09988.HK"), 4),
+    **dict.fromkeys(("JPM.US", "ASML.US", "AMD.US", "MU.US", "NFLX.US", "ORCL.US", "03690.HK", "01810.HK", "00005.HK", "00388.HK"), 3),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,53 +73,57 @@ class Release:
 
 # --- reading ---------------------------------------------------------------------------
 
-def _weight(currency: str, title: str) -> int:
-    if _DECISION.search(title):
-        return 5 if currency in _FOLLOWED else 3
-    if currency == "USD" and _LEADING_US.match(title):
-        return 5
-    return 4 if "GDP" in title or "FOMC" in title or "Fed Chair" in title else 3
+def _amount(row: Mapping[str, Any], name: str) -> str:
+    value, unit = str(row.get(name) or "").strip(), str(row.get("unit") or "").strip()
+    return "" if not value else f"{value}%" if unit == "%" else f"{value} {unit}".strip()
+
+
+def _moment(at: int) -> tuple[int, str]:
+    """When it happens, and ``day`` where only the date is known: such a line stands at noon."""
+    local = datetime.fromtimestamp(at, _BEIJING)
+    return (int(local.replace(hour=12, minute=0).timestamp()), "day") if f"{local:%H:%M}" in _PLACEHOLDERS else (at, "")
 
 
 def read_calendar(body: bytes) -> tuple[AgendaEntry, ...]:
-    """High impact for the five large currencies, every decision on rates, and the American figures that move everything."""
-    rows = json.loads(body)
+    """Figures and events that count for the markets, by the grade the editors gave them."""
+    rows = json.loads(body)["data"]["items"]
     if not isinstance(rows, list) or not rows:
         raise ValueError("the economic calendar is empty")
     entries = []
-    for row in rows:
-        currency, title, impact = str(row["country"]), " ".join(str(row["title"]).split()), str(row["impact"])
-        if not (impact == "High" and currency in _FOLLOWED or impact != "Holiday" and _DECISION.search(title)
-                or currency == "USD" and _ALWAYS_US.fullmatch(title)):
-            continue
-        name = name_release(currency, title)
-        entries.append(AgendaEntry(
-            int(datetime.fromisoformat(str(row["date"])).timestamp()), CALENDAR, name.title, name.subject, name.measure,
-            figure(str(row.get("forecast") or "")), figure(str(row.get("previous") or "")), _weight(currency, title), name.place))
+    for place, row in enumerate(rows):
+        grade, country, title = int(row["importance"]), str(row["country"]), " ".join(str(row["title"]).split()).rstrip("。")
+        at, session = _moment(int(row["public_date"]))
+        if row["calendar_type"] == "FD":
+            if grade < 3 or (grade == 3 and country not in _ECONOMIES):
+                continue
+            weight = 5 if _DECISION.search(title) or (country == "美国" and _LEADING.search(title)) else grade
+            measure = re.sub(r"\((?:亿|万)[^)]*\)$", "", title)  # the unit stands beside the figure
+            entries.append(AgendaEntry(at, CALENDAR, f"{country}{measure}", country, measure, _amount(row, "forecast"), _amount(row, "previous"),
+                                       weight, place - 1000 * weight, session))
+        elif grade >= 3 and not _NO_EVENT.search(title) and (_MARKET_EVENT.search(title) or (grade >= 4 and _GIANT_EVENT.search(title))):
+            text = title if len(title) <= 60 else f"{title[:59]}…"
+            entries.append(AgendaEntry(at, CALENDAR, text, text, weight=5 if _DECISION.search(title) else grade, place=place, session=session))
     return tuple(entries)
 
 
-def _amount(value: Any) -> float:
-    digits = re.sub(r"[$,\s]", "", str(value or ""))
-    return float(digits) if re.fullmatch(r"\d+(?:\.\d+)?", digits) else 0.0
+# Before the market opens, after it closes, at the stated time, or on that day.
+_SESSIONS = {"BMO": ("before", 20), "AMC": ("after", 5)}
 
 
-# When the day of a report is known but not its side: sorted behind the close, where most large companies report.
-_SESSIONS = {"time-pre-market": ("before", time(8, 0)), "time-after-hours": ("after", time(16, 5))}
-
-
-def read_earnings(body: bytes, day: date) -> tuple[AgendaEntry, ...]:
+def read_earnings(body: bytes) -> tuple[AgendaEntry, ...]:
     data = json.loads(body)["data"]
-    entries: dict[str, AgendaEntry] = {}
-    for row in data["rows"] or ():
-        value = _amount(row.get("marketCap"))
-        if value <= LARGE_COMPANY:
+    entries: dict[tuple[str, str], AgendaEntry] = {}
+    for row in (dict(zip(data["fields"], item, strict=True)) for item in data["items"]):
+        weight = _REPORTS.get(str(row["code"]))
+        if weight is None:
             continue
-        name = name_company(str(row["symbol"]), str(row["name"]))
-        session, clock = _SESSIONS.get(str(row.get("time")), ("unknown", time(16, 5)))
-        entries.setdefault(name, AgendaEntry(  # Alphabet has two shares and one report
-            int(datetime.combine(day, clock, _NEW_YORK).timestamp()), EARNINGS, spaced(name, "财报"), name,
-            weight=4 if value >= GIANT_COMPANY else 3, place=len(entries), session=session))
+        name = " ".join(str(row["company_name"]).split())
+        at, session = _moment(int(row["public_date"]))
+        if session and row["earnings_call_time"] in _SESSIONS:
+            session, hour = _SESSIONS[row["earnings_call_time"]]
+            at = int(datetime.fromtimestamp(at, _BEIJING).replace(hour=hour).timestamp())
+        entries.setdefault((name, f"{at // 86400}"), AgendaEntry(  # Alphabet has two shares and one report
+            at, EARNINGS, f"{name}财报", name, weight=weight, place=len(entries) - 1000 * weight, session=session))
     return tuple(entries.values())
 
 
@@ -123,13 +135,12 @@ class AgendaCollector:
 
     def fetch(self, state: SourceState) -> FeedFetchResult:
         moment = datetime.now(UTC)
-        now, today = int(moment.timestamp()), moment.astimezone(_NEW_YORK).date()
+        now, today = int(moment.timestamp()), moment.astimezone(_BEIJING).date().isoformat()
         try:
             saved = json.loads(state.cursor or "{}")
         except ValueError:
             saved = {}
         cursor: dict[str, Any] = saved if isinstance(saved, dict) else {}
-        etag, last_modified = state.etag, state.last_modified
         agenda: dict[str, tuple[AgendaEntry, ...]] = {}
         failures: list[tuple[str, Exception]] = []
         asked = 0
@@ -137,19 +148,17 @@ class AgendaCollector:
         if not isinstance(last_read, int) or now - last_read >= CALENDAR_SECONDS:
             asked += 1
             try:
-                headers = {name: value for name, value in (("If-None-Match", etag), ("If-Modified-Since", last_modified)) if value}
-                answer = self._get(CALENDAR_HOST, "ff_calendar_thisweek.json", headers)
-                if answer.status != 304:
-                    agenda[CALENDAR] = read_calendar(answer.body)
-                    etag, last_modified = answer.headers.get("ETag"), answer.headers.get("Last-Modified")
+                agenda[CALENDAR] = read_calendar(self._get(
+                    CALENDAR_HOST, f"apiv1/finance/macrodatas?start={now - 3600}&end={now + AHEAD_SECONDS}"))
                 cursor["calendar_at"] = now
             except (FetchError, ValueError, KeyError, TypeError) as exc:
                 failures.append(("经济日历", exc))
-        if cursor.get("earnings_on") != today.isoformat():
+        if cursor.get("earnings_on") != today:
             asked += 1
             try:
-                agenda[EARNINGS] = self._earnings(today)
-                cursor["earnings_on"] = today.isoformat()
+                agenda[EARNINGS] = tuple(entry for country in ("US", "HK") for entry in read_earnings(self._get(
+                    EARNINGS_HOST, f"finance/report/list?country={country}&start={now - 86400}&end={now + AHEAD_SECONDS}&limit=300")))
+                cursor["earnings_on"] = today
             except (FetchError, ValueError, KeyError, TypeError) as exc:
                 failures.append(("财报日期", exc))
         if failures and len(failures) == asked:
@@ -158,21 +167,13 @@ class AgendaCollector:
                 raise cause
             raise FetchError(f"agenda could not be read: {type(cause).__name__}") from cause
         return FeedFetchResult(
-            (), etag, last_modified, not_modified=not agenda, cursor=json.dumps(cursor, sort_keys=True), agenda=agenda,
+            (), None, None, not_modified=not agenda, cursor=json.dumps(cursor, sort_keys=True), agenda=agenda,
             warnings=tuple(f"{name}暂时读不到" for name, _ in failures))
 
-    def _get(self, host: str, path: str, headers: Mapping[str, str]) -> Any:
+    def _get(self, host: str, path: str) -> bytes:
         return fetch_url(
             f"https://{host}/{path}", (host,), limit=self.config.max_response_bytes, timeout=self.config.request_timeout_seconds,
-            headers={"Accept": "application/json", **headers}, opener=self._opener, resolver=self._resolver)
-
-    def _earnings(self, today: date) -> tuple[AgendaEntry, ...]:
-        """All days or none: a week with a hole in it would hide a report."""
-        entries: list[AgendaEntry] = []
-        for day in (today + timedelta(days=offset) for offset in range(EARNINGS_DAYS)):
-            if day.weekday() < 5:
-                entries += read_earnings(self._get(EARNINGS_HOST, f"api/calendar/earnings?date={day}", {}).body, day)
-        return tuple(entries)
+            headers={"Accept": "application/json"}, opener=self._opener, resolver=self._resolver).body
 
 
 # --- keeping ---------------------------------------------------------------------------
@@ -210,7 +211,7 @@ def upcoming(database: Database, now: int, hours: int) -> list[AgendaEntry]:
 
 def _figures(entry: AgendaEntry, *, first: bool) -> str:
     known = [f"{word} {value}" for word, value in (("预期", entry.forecast), ("前值", entry.previous if first or not entry.forecast else "")) if value]
-    return spaced(entry.measure, "，".join(known)) if known else ""
+    return " ".join(part for part in (entry.measure, "，".join(known)) if part)
 
 
 def releases(entries: Iterable[AgendaEntry]) -> list[Release]:
@@ -223,13 +224,14 @@ def releases(entries: Iterable[AgendaEntry]) -> list[Release]:
         lines.sort(key=lambda entry: entry.place)
         if part == EARNINGS:
             names = [entry.subject for entry in lines]
-            text = spaced("、".join(names[:5]), f"等 {len(names)} 家公布财报" if len(names) > 5 else "公布财报")
+            text = "、".join(names[:5]) + (f"等 {len(names)} 家公布财报" if len(names) > 5 else "公布财报")
         else:
             figures: list[str] = []
             for entry in lines:
                 if told := _figures(entry, first=not figures):
                     figures.append(told)
-            text = lines[0].subject + (f"：{'；'.join(figures)}" if figures else "")
+            more = f" 等 {len(figures)} 项" if len(figures) > _FIGURES else ""
+            text = lines[0].subject + (f"：{'；'.join(figures[:_FIGURES])}{more}" if figures else "")
         found.append(Release(at, text, max(entry.weight for entry in lines), lines[0].session))
     return sorted(found, key=lambda release: release.at)
 
@@ -237,13 +239,10 @@ def releases(entries: Iterable[AgendaEntry]) -> list[Release]:
 def when(release: Release, since: int, zone: ZoneInfo) -> str:
     """The time as it is said at ``since``: 21:30, 凌晨 03:00, 明天 09:30, 周四 21:30."""
     local, start = datetime.fromtimestamp(release.at, zone), datetime.fromtimestamp(since, zone)
-    if release.session == "unknown":
-        # Only the trading day is known. New York's day is an evening in Beijing.
-        local = datetime.combine(datetime.fromtimestamp(release.at, _NEW_YORK).date(), time(21, 30), zone)
     days = (local.date() - start.date()).days
     weekday = f"周{'一二三四五六日'[local.weekday()]}"
-    if release.session == "unknown":
-        return "今晚" if days <= 0 else "明晚" if days == 1 else f"{weekday}晚"
+    if release.session == "day":
+        return "今天" if days <= 0 else "明天" if days == 1 else weekday
     day = "" if days == 0 else "凌晨" if days == 1 and local.hour < 6 and start.hour >= 12 else "明天" if days == 1 else weekday
     if release.session:
         return (day or "今天") + ("美股开盘前" if release.session == "before" else "美股收盘后")
@@ -289,7 +288,7 @@ def market_line(database: Database, now: int) -> str:
 def agenda_source() -> dict[str, Any]:
     """The source as a rollout adds it. One attempt: the calendar refuses a second one."""
     return {
-        "id": "market_agenda", "kind": "agenda", "publisher": "财经日历", "section": "数据、央行与财报", "dedupe_scope": "market_agenda",
+        "id": "market_agenda", "kind": "agenda", "publisher": "财经日历", "section": "数据、央行、拍卖与财报", "dedupe_scope": "market_agenda",
         "enabled": True, "poll_interval_seconds": 7200, "request_timeout_seconds": 15, "request_attempts": 1, "retry_base_seconds": 30,
         "max_response_bytes": 1048576, "region": "GLOBAL", "source_tier": "secondary", "default_importance": 3, "settings": {},
     }
