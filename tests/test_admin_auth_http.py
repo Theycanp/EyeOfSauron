@@ -205,6 +205,17 @@ class AdminAuthHttpTests(unittest.TestCase):
                 )
                 with urllib.request.urlopen(weather_write) as response:
                     self.assertEqual("08:00", json.loads(response.read())["subscription"]["daily_time"])
+                for settings, status in (({**weather["settings"], "evening_time": "21:00"}, 200), ({"evening_time": "21:00"}, 400)):
+                    with self.subTest(settings=settings):
+                        settings_write = urllib.request.Request(
+                            f"{base_url}/api/weather/settings", data=json.dumps(settings).encode(),
+                            headers={"Cookie": cookie_values, "Content-Type": "application/json",
+                                     "Origin": base_url, "X-CSRF-Token": csrf}, method="POST")
+                        try:
+                            with urllib.request.urlopen(settings_write) as response:
+                                self.assertEqual((200, "21:00"), (status, json.loads(response.read())["settings"]["evening_time"]))
+                        except urllib.error.HTTPError as failure:
+                            self.assertEqual(status, failure.code)
                 provider_policies = urllib.request.Request(
                     f"{base_url}/api/weather/providers?subscription_id=home",
                     headers={"Cookie": cookie_values},
@@ -411,6 +422,7 @@ class AdminAuthHttpTests(unittest.TestCase):
                 self.assertEqual(403, failure.exception.code)
                 for path, payload in (
                     ("/api/weather/providers/qweather/alerts", {"enabled": True, "interval_seconds": 900, "daily_budget": 100}),
+                    ("/api/weather/settings", {"evening_time": "21:00"}),
                     ("/api/event-facts/retry", {"version": 1, "limit": 10}),
                     ("/api/event-facts/backfill", {"version": 1, "limit": 10}),
                     ("/api/content-jobs/retry", {"ids": [1], "reason": "parser upgraded"}),

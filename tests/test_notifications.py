@@ -24,7 +24,8 @@ from argus.notifications import (
 )
 from argus.persistence import RevisionConflictError
 from argus.reminders import parse_reminder
-from argus.weather import ForecastHour, WeatherForecast
+from argus.weather import WeatherNotice
+from argus.weather_rules import WeatherMemory
 
 
 TOPICS = tuple(f"eos-{category}" for category in CATEGORIES)
@@ -98,19 +99,17 @@ class NotificationTests(unittest.TestCase):
                                    "run_at": 200, "timezone": "UTC"}, 100)
         self.database.upsert_reminder(reminder, "owner", 100)
         self.database.enqueue_due_reminders(200, "eos-news")
-        subscription = self.database.get_weather_subscription()
-        at = 1790679600
-        forecast = WeatherForecast(at, 20, 2, tuple(ForecastHour(at + index * 3600, 20, 0, 0, 10) for index in range(30)))
-        self.database.record_weather_forecast(subscription, forecast, now=at, topic="eos-news", click_url="")
-        self.database.enqueue_weather_test(topic="eos-news", click_url="", now=at + 1)
-        for now in (202, 203, 204):
-            self.database.record_weather_failure(subscription, "temporary", now, topic="eos-news", click_url="")
+        weather = self.database.weather
+        weather.commit(weather.subscription(), [
+            WeatherNotice("daily", "daily:x", 0, "今天", "晴", 3),
+            WeatherNotice("outage", "outage:x", 0, "天气预报已中断", "", 3, category="system"),
+        ], WeatherMemory(), now=201, topic="eos-news", click_url="", credit="来源")
         self.database.enqueue_digest_failure_notification(digest_key="daily:2026-09-29", streak=3,
                                                          error="temporary", topic="eos-news", click_url="", now=205)
         topics = {row["rule_id"]: row["topic"] for row in self.database.list_alerts()}
         self.assertEqual("eos-reminders", topics["reminder.manual"])
-        self.assertEqual("eos-weather", topics["weather.test"])
-        self.assertEqual("eos-system", topics["weather.provider_outage"])
+        self.assertEqual("eos-weather", topics["weather.daily"])
+        self.assertEqual("eos-system", topics["weather.outage"])
         self.assertEqual("eos-system", topics["digest.ai_failure"])
 
     def test_file_config_round_trip_includes_routing_and_analysis(self) -> None:

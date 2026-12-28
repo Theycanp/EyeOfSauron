@@ -1,4 +1,4 @@
-"""Bounded Open-Meteo adapter for local weather and optional dust forecasts."""
+"""Bounded Open-Meteo adapter: many models in one request, with their recent past."""
 
 from __future__ import annotations
 
@@ -11,12 +11,24 @@ from datetime import datetime
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
-from .weather import ForecastHour, WeatherAirQuality, WeatherForecast, WeatherSubscription
+from .weather import AirQuality, WeatherSubscription, aqi_category
+from .weather_blend import ForecastMember, MemberHour
 
 
 _FORECAST_ORIGIN = "https://api.open-meteo.com"
 _GEOCODE_ORIGIN = "https://geocoding-api.open-meteo.com"
-_MAX_BODY = 512_000
+_MAX_BODY = 1_500_000
+# Independent global models. The first is the finest one with open data; the
+# regional ones a provider blends in are included in its "seamless" name.
+MODELS = ("ecmwf_ifs", "ecmwf_ifs025", "ecmwf_aifs025_single", "icon_seamless", "ukmo_seamless",
+          "cma_grapes_global", "gem_seamless", "jma_seamless", "meteofrance_seamless", "gfs_seamless")
+MINIMUM_MODELS = 3
+# Past days are compared with station readings to remove each model's error.
+PAST_DAYS = 30
+FORECAST_DAYS = 8
+_VARIABLES = ("temperature_2m", "precipitation", "wind_gusts_10m", "weather_code")
+_LIMITS = {"temperature_2m": (-90.0, 65.0), "precipitation": (0.0, 500.0),
+           "wind_gusts_10m": (0.0, 400.0), "weather_code": (0.0, 99.0)}
 _LOCAL_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 
 
@@ -39,10 +51,10 @@ def _number(value: Any) -> float | None:
 
 def _request_json(origin: str, path: str, params: Mapping[str, str]) -> dict[str, Any]:
     url = origin + path + "?" + urllib.parse.urlencode(params)
-    request = urllib.request.Request(url, headers={"User-Agent": "EyeOfSauron/0.24 (+personal weather alerts)",
+    request = urllib.request.Request(url, headers={"User-Agent": "EyeOfSauron (+personal weather alerts)",
                                                    "Accept": "application/json"})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=12) as response:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=20) as response:
             if response.status != 200:
                 raise WeatherProviderError(f"weather provider returned HTTP {response.status}")
             if not response.headers.get("Content-Type", "").lower().startswith("application/json"):
@@ -58,11 +70,21 @@ def _request_json(origin: str, path: str, params: Mapping[str, str]) -> dict[str
     return value
 
 
-def _series(value: Any, key: str, count: int) -> list[Any]:
-    series = value.get(key) if isinstance(value, dict) else None
-    if not isinstance(series, list) or len(series) != count:
-        raise WeatherProviderError(f"weather provider is missing hourly {key}")
-    return series
+def _bounded(variable: str, value: Any) -> float | None:
+    number = _number(value)
+    if number is None:
+        return None
+    low, high = _LIMITS[variable]
+    return number if low <= number <= high else None
+
+
+def _local_epoch(value: Any, zone: ZoneInfo) -> int:
+    if not isinstance(value, str) or not _LOCAL_TIME.fullmatch(value):
+        raise WeatherProviderError("weather provider hourly time is invalid")
+    try:
+        return int(datetime.fromisoformat(value).replace(tzinfo=zone).timestamp())
+    except ValueError as exc:
+        raise WeatherProviderError("weather provider hourly time is invalid") from exc
 
 
 class OpenMeteoProvider:
@@ -86,119 +108,56 @@ class OpenMeteoProvider:
             raise WeatherProviderError("weather provider timezone is invalid") from exc
         return timezone
 
-    def fetch(self, subscription: WeatherSubscription) -> WeatherForecast:
-        coordinates = {"latitude": f"{subscription.latitude:.6f}",
-                       "longitude": f"{subscription.longitude:.6f}",
-                       "timezone": subscription.timezone, "forecast_days": "3"}
+    def fetch_members(self, subscription: WeatherSubscription) -> tuple[ForecastMember, ...]:
+        """Every model's last month and next week for one place, in one request."""
         payload = _request_json(_FORECAST_ORIGIN, "/v1/forecast", {
-            **coordinates,
-            "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-            "hourly": "temperature_2m,precipitation_probability,precipitation,wind_gusts_10m,weather_code",
-            "daily": "sunrise,sunset,uv_index_max",
+            "latitude": f"{subscription.latitude:.4f}", "longitude": f"{subscription.longitude:.4f}",
+            "timezone": subscription.timezone, "past_days": str(PAST_DAYS), "forecast_days": str(FORECAST_DAYS),
+            "models": ",".join(MODELS), "hourly": ",".join(_VARIABLES),
         })
         hourly = payload.get("hourly")
-        times = hourly.get("time") if isinstance(hourly, dict) else None
-        if not isinstance(times, list) or not 1 <= len(times) <= 96:
+        raw_times = hourly.get("time") if isinstance(hourly, dict) else None
+        if not isinstance(hourly, dict) or not isinstance(raw_times, list) or not 24 <= len(raw_times) <= 24 * 60:
             raise WeatherProviderError("weather provider hourly times are invalid")
-        count = len(times)
-        temperature = _series(hourly, "temperature_2m", count)
-        precipitation = _series(hourly, "precipitation", count)
-        probability = _series(hourly, "precipitation_probability", count)
-        gusts = _series(hourly, "wind_gusts_10m", count)
-        raw_weather_codes = hourly.get("weather_code") if isinstance(hourly, dict) else None
-        # Older Open-Meteo-compatible fixtures/providers may omit the hourly
-        # weather code.  The chart can still use precipitation amounts; keep
-        # the optional enrichment nullable rather than rejecting the whole
-        # forecast.
-        weather_codes = (raw_weather_codes if isinstance(raw_weather_codes, list)
-                         and len(raw_weather_codes) == count else [None] * count)
-        hours: list[ForecastHour] = []
-        for index, raw_time in enumerate(times):
-            if not isinstance(raw_time, str) or not _LOCAL_TIME.fullmatch(raw_time):
-                raise WeatherProviderError("weather provider hourly time is invalid")
-            try:
-                at = int(datetime.fromisoformat(raw_time).replace(tzinfo=ZoneInfo(subscription.timezone)).timestamp())
-            except ValueError as exc:
-                raise WeatherProviderError("weather provider hourly time is invalid") from exc
-            hours.append(ForecastHour(
-                at=at, temperature=_number(temperature[index]),
-                precipitation=_number(precipitation[index]),
-                rain_probability=_number(probability[index]),
-                wind_gust=_number(gusts[index]),
-                weather_code=(weather_codes[index] if type(weather_codes[index]) is int else None),
-            ))
-        if any(right.at <= left.at for left, right in zip(hours, hours[1:])):
-            raise WeatherProviderError("weather provider hourly times are unordered")
-        current = payload.get("current")
-        if not isinstance(current, dict):
-            raise WeatherProviderError("weather provider current conditions are missing")
-        code = current.get("weather_code")
-        raw_current_time = current.get("time")
-        if not isinstance(raw_current_time, str) or not _LOCAL_TIME.fullmatch(raw_current_time):
-            raise WeatherProviderError("weather provider current time is missing")
-        try:
-            observed_at = int(datetime.fromisoformat(raw_current_time).replace(tzinfo=ZoneInfo(subscription.timezone)).timestamp())
-        except ValueError as exc:
-            raise WeatherProviderError("weather provider current time is invalid") from exc
-        daily = payload.get("daily")
-        sunrise = sunset = None
-        uv_index_max = None
-        if isinstance(daily, dict):
-            dates = daily.get("time")
-            sunrises, sunsets = daily.get("sunrise"), daily.get("sunset")
-            if isinstance(dates, list) and isinstance(sunrises, list) and isinstance(sunsets, list):
-                local_date = datetime.fromtimestamp(observed_at, ZoneInfo(subscription.timezone)).date().isoformat()
-                for index, value in enumerate(dates):
-                    if value == local_date and index < len(sunrises) and index < len(sunsets):
-                        try:
-                            sunrise = int(datetime.fromisoformat(str(sunrises[index])).replace(
-                                tzinfo=ZoneInfo(subscription.timezone)).timestamp())
-                            sunset = int(datetime.fromisoformat(str(sunsets[index])).replace(
-                                tzinfo=ZoneInfo(subscription.timezone)).timestamp())
-                        except (TypeError, ValueError):
-                            sunrise = sunset = None
-                        break
-            uv_dates = daily.get("time")
-            uv_values = daily.get("uv_index_max")
-            if isinstance(uv_dates, list) and isinstance(uv_values, list):
-                local_date = datetime.fromtimestamp(observed_at, ZoneInfo(subscription.timezone)).date().isoformat()
-                for index, value in enumerate(uv_dates):
-                    if value == local_date and index < len(uv_values):
-                        uv_index_max = _number(uv_values[index])
-                        break
-        return WeatherForecast(
-            observed_at=observed_at,
-            temperature=_number(current.get("temperature_2m")),
-            weather_code=code if type(code) is int else None,
-            hours=tuple(hours),
-            humidity=_number(current.get("relative_humidity_2m")),
-            wind_speed=_number(current.get("wind_speed_10m")),
-            wind_direction=_number(current.get("wind_direction_10m")),
-            sunrise=sunrise,
-            sunset=sunset,
-            uv_index_max=uv_index_max,
-        )
+        zone = subscription.zone
+        times = [_local_epoch(value, zone) for value in raw_times]
 
-    def fetch_air_quality(self, subscription: WeatherSubscription) -> WeatherAirQuality:
+        def following(column: list[Any]) -> list[Any]:
+            """Rain and gusts are published for the preceding hour; move them to where that hour begins."""
+            return [*column[1:], None]
+        members = []
+        for model in MODELS:
+            columns = []
+            for variable in _VARIABLES:
+                column = hourly.get(f"{variable}_{model}")
+                column = column if isinstance(column, list) and len(column) == len(times) else [None] * len(times)
+                columns.append(following(column) if variable in ("precipitation", "wind_gusts_10m") else column)
+            hours = tuple(
+                MemberHour(at, _bounded("temperature_2m", temperature), _bounded("precipitation", rain),
+                           _bounded("wind_gusts_10m", gust),
+                           code if type(code) is int and 0 <= code <= 99 else None)
+                for at, temperature, rain, gust, code in zip(times, *columns)
+                if _number(temperature) is not None or _number(rain) is not None)
+            if hours:
+                members.append(ForecastMember(model, hours))
+        if len(members) < MINIMUM_MODELS:
+            raise WeatherProviderError(f"weather provider returned only {len(members)} usable models")
+        return tuple(members)
+
+    def fetch_air_quality(self, subscription: WeatherSubscription) -> AirQuality:
+        """A 40 km model estimate, used only where no station-based source exists."""
         payload = _request_json("https://air-quality-api.open-meteo.com", "/v1/air-quality", {
-            "latitude": f"{subscription.latitude:.6f}",
-            "longitude": f"{subscription.longitude:.6f}",
-            "timezone": subscription.timezone,
-            "forecast_days": "1",
-            "current": "pm10,pm2_5,european_aqi,us_aqi",
+            "latitude": f"{subscription.latitude:.4f}", "longitude": f"{subscription.longitude:.4f}",
+            "timezone": subscription.timezone, "forecast_days": "1", "current": "pm10,pm2_5,us_aqi",
         })
         current = payload.get("current")
-        if not isinstance(current, dict) or not isinstance(current.get("time"), str):
-            raise WeatherProviderError("air quality current conditions are missing")
-        try:
-            observed_at = int(datetime.fromisoformat(str(current["time"])).replace(
-                tzinfo=ZoneInfo(subscription.timezone)).timestamp())
-        except ValueError as exc:
-            raise WeatherProviderError("air quality current time is invalid") from exc
-        values = [_number(current.get(key)) for key in ("pm2_5", "pm10", "european_aqi", "us_aqi")]
-        if not any(value is not None for value in values):
+        aqi = _number(current.get("us_aqi")) if isinstance(current, dict) else None
+        if not isinstance(current, dict) or aqi is None or not 0 <= aqi <= 2000:
             raise WeatherProviderError("air quality values are missing")
-        return WeatherAirQuality(observed_at, values[0], values[1], values[2], values[3])
+        return AirQuality(
+            observed_at=_local_epoch(current.get("time"), subscription.zone), aqi=round(aqi),
+            category=aqi_category(round(aqi)), pm2_5=_number(current.get("pm2_5")), pm10=_number(current.get("pm10")),
+            scale="us", source="Open-Meteo")
 
     def search_places(self, query: str) -> list[dict[str, Any]]:
         if not 2 <= len(query.strip()) <= 80:

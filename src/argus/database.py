@@ -40,12 +40,11 @@ from .sqlite_ai import SQLiteAi, migrate_ai
 from .sqlite_attention import SQLiteAttention, assessment_json, migrate_attention
 from .social_topics import DigestTopic
 from .sqlite_social import SQLiteSocial, migrate_social
-from .sqlite_weather import SQLiteWeather
+from .sqlite_weather import SQLiteWeather, migrate_weather
 from .sqlite_weather_policy import SQLiteWeatherPolicy
 from .sqlite_event_quality import SQLiteEventQuality
 from .sqlite_content_admin import SQLiteContentAdministration
 from .sqlite_event_corrections import SQLiteEventCorrections
-from .weather import OfficialWeatherAlert, WeatherAirQuality, WeatherAstronomy, WeatherForecast, WeatherNowcast, WeatherSubscription
 from .events import (
     EventEvidenceGraph,
     EventListItem,
@@ -75,7 +74,7 @@ from .util import sanitize_error, to_epoch
 from .persistence import RevisionConflictError, SQLiteUnitOfWork
 from .prompts import BUILTIN_PROMPTS, BUILTIN_PROMPT_VERSIONS, PromptTemplate, TRIAGE_V1
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 # From this many failing at once the cause is not the sources.
 WIDESPREAD_OUTAGE_SOURCES = 6
 WIDESPREAD_OUTAGE_WINDOW = 1800
@@ -1825,6 +1824,7 @@ class Database:
         migrate_attention(self)
         migrate_ai(self)
         migrate_social(self)
+        migrate_weather(self)
 
     def configure_notification_router(self, router: NotificationRouter) -> None:
         self.notification_router = router
@@ -4973,6 +4973,10 @@ class Database:
     def social(self) -> SQLiteSocial:
         return SQLiteSocial(self)
 
+    @property
+    def weather(self) -> SQLiteWeather:
+        return SQLiteWeather(self)
+
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int:
         return SQLiteEventWorkspace(self).maintain_event_lifecycle(now=now, limit=limit)
 
@@ -5449,12 +5453,6 @@ class Database:
     ) -> EventFactWorkItem | None:
         return SQLiteEventFacts(self).claim_event_fact_job(now, version=version, lease_seconds=lease_seconds)
 
-    def get_weather_subscription(self) -> WeatherSubscription:
-        return SQLiteWeather(self).get_weather_subscription()
-
-    def get_weather_status(self) -> dict[str, Any]:
-        return SQLiteWeather(self).get_weather_status()
-
     def list_content_fetch_jobs(self, source_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
         return SQLiteContentAdministration(self).list(source_id, limit=limit)
 
@@ -5497,9 +5495,9 @@ class Database:
         )
 
     def reserve_weather_provider_request(
-        self, provider: str, kind: str, *, now: int, subscription_id: str = "home",
+        self, provider: str, kind: str, *, now: int, subscription_id: str = "home", count: int = 1,
     ) -> bool:
-        return SQLiteWeatherPolicy(self).reserve(provider, kind, now=now, subscription_id=subscription_id)
+        return SQLiteWeatherPolicy(self).reserve(provider, kind, now=now, subscription_id=subscription_id, count=count)
 
     def record_weather_provider_error(
         self, provider: str, kind: str, error: BaseException | str, *, now: int,
@@ -5518,70 +5516,6 @@ class Database:
 
     def backfill_event_fact_jobs(self, *, version: int, limit: int, actor: str, now: int) -> int:
         return SQLiteEventFacts(self).backfill_event_fact_jobs(version=version, limit=limit, actor=actor, now=now)
-
-    def update_weather_subscription(
-        self, data: Mapping[str, Any], *, actor: str, now: int,
-    ) -> WeatherSubscription:
-        return SQLiteWeather(self).update_weather_subscription(data, actor=actor, now=now)
-
-    def record_weather_forecast(
-        self, subscription: WeatherSubscription, forecast: WeatherForecast,
-        *, now: int, topic: str, click_url: str,
-    ) -> int:
-        return SQLiteWeather(self).record_weather_forecast(
-            subscription, forecast, now=now, topic=topic, click_url=click_url,
-        )
-
-    def record_weather_failure(
-        self, subscription: WeatherSubscription, error: BaseException, now: int,
-        *, topic: str, click_url: str,
-    ) -> None:
-        SQLiteWeather(self).record_weather_failure(
-            subscription, error, now, topic=topic, click_url=click_url,
-        )
-
-    def record_weather_nowcast(
-        self, subscription: WeatherSubscription, nowcast: WeatherNowcast,
-        *, now: int, topic: str, click_url: str,
-    ) -> int:
-        return SQLiteWeather(self).record_weather_nowcast(
-            subscription, nowcast, now=now, topic=topic, click_url=click_url,
-        )
-
-    def record_official_weather_alerts(
-        self, subscription: WeatherSubscription, alerts: tuple[OfficialWeatherAlert, ...],
-        *, now: int, topic: str, click_url: str,
-    ) -> int:
-        return SQLiteWeather(self).record_official_weather_alerts(
-            subscription, alerts, now=now, topic=topic, click_url=click_url,
-        )
-
-    def record_qweather_failure(
-        self, subscription: WeatherSubscription, kind: str, error: BaseException, now: int,
-        *, topic: str, click_url: str,
-    ) -> None:
-        SQLiteWeather(self).record_qweather_failure(
-            subscription, kind, error, now, topic=topic, click_url=click_url,
-        )
-
-    def record_qweather_success(
-        self, subscription: WeatherSubscription, kind: str, now: int,
-        *, topic: str, click_url: str,
-    ) -> int:
-        return SQLiteWeather(self).record_qweather_success(
-            subscription, kind, now, topic=topic, click_url=click_url,
-        )
-
-    def record_weather_air_quality(self, subscription: WeatherSubscription,
-                                   air_quality: WeatherAirQuality, *, now: int) -> None:
-        SQLiteWeather(self).record_weather_air_quality(subscription, air_quality, now=now)
-
-    def record_weather_astronomy(self, subscription: WeatherSubscription,
-                                 astronomy: WeatherAstronomy, *, now: int) -> None:
-        SQLiteWeather(self).record_weather_astronomy(subscription, astronomy, now=now)
-
-    def enqueue_weather_test(self, *, topic: str, click_url: str, now: int) -> bool:
-        return SQLiteWeather(self).enqueue_weather_test(topic=topic, click_url=click_url, now=now)
 
     def complete_event_fact_job(
         self, work: EventFactWorkItem, facts: Sequence[EventFactCandidate], now: int,
@@ -6526,6 +6460,7 @@ class Database:
     ) -> tuple[int, int]:
         with self.connection:
             SQLiteWeatherPolicy(self).cleanup(cutoff)
+            SQLiteWeather(self).cleanup(int(time.time()))
             deleted_alerts = self.connection.execute(
                 "DELETE FROM alerts WHERE status = 'delivered' AND delivered_at < ?", (cutoff,)
             ).rowcount

@@ -41,12 +41,10 @@ creates another revision; it never edits history.
 - `analysis.shadow_mode`: retain model advice without changing deterministic fields.
 - individual source `enabled`: collector activation.
 - reminders, host checks, heartbeat, and MQTT/device integrations are independent.
-- local weather settings live in `weather_subscriptions` (introduced by schema
-  23), outside the
-  managed source revision. The default Shahe campus subscription starts with
-  daily forecast and change alerts enabled; the Weather page can independently
-  disable either. Forecast polling continues for the status page. Settings use
-  their own compare-and-swap revision and audit trail; see `WEATHER.md`.
+- local weather settings live in `weather_subscriptions` (place, morning message,
+  switches) and `weather_alert_settings` (evening time, minute rain, quiet hours,
+  temperature drop), outside the managed source revision. Both use their own
+  revision check and audit trail; see `WEATHER.md`.
 - Weather background provider policies (schema 28) independently control
   `enabled`, `interval_seconds` and UTC daily HTTP budget for each channel.
   They are runtime settings outside config revisions and take effect without

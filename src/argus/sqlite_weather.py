@@ -1,28 +1,102 @@
-"""SQLite implementation of the local weather persistence port."""
+"""SQLite adapter for weather: place, settings, readings, forecasts on record and messages."""
 
 from __future__ import annotations
 
 import json
-import math
 import time
 from dataclasses import asdict
-from datetime import datetime
-from typing import TYPE_CHECKING, Any, Mapping
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from .models import AlertCandidate
 from .util import sanitize_error
 from .weather import (
-    OfficialWeatherAlert, WeatherAirQuality, WeatherAstronomy,
-    WeatherError, WeatherForecast, WeatherNowcast,
-    WeatherSubscription, daily_due, nowcast_signal, parse_weather_subscription,
-    remaining_day_rain, summarize_weather, validate_forecast, validate_nowcast, weather_signals,
-    forecast_credit,
-    air_quality_text, astronomy_text, format_clock,
+    CurrentWeather, WeatherAlertSettings, WeatherError, WeatherNotice, WeatherSubscription,
+    parse_alert_settings, parse_weather_subscription,
 )
+from .weather_blend import DayOutlook, daily_extremes
+from .weather_rules import WeatherMemory, warning_stands
 
 if TYPE_CHECKING:
     from .database import Database
+
+OBSERVATION_DAYS = 400
+LOG_DAYS = 400
+# (provider, kind): enabled, seconds between requests, requests per UTC day.
+CHANNEL_DEFAULTS: dict[tuple[str, str], tuple[int, int, int]] = {
+    ("open_meteo", "forecast"): (1, 1800, 96),
+    ("open_meteo", "air_quality"): (1, 3600, 48),
+    ("qweather", "current"): (1, 600, 200),
+    ("qweather", "minutely"): (1, 300, 400),
+    ("qweather", "alerts"): (1, 300, 400),
+    ("qweather", "hourly"): (1, 3600, 48),
+    ("qweather", "daily"): (1, 10800, 24),
+    ("qweather", "air_quality"): (1, 3600, 60),
+    ("qweather", "history"): (1, 43200, 40),
+}
+_POLICY = (
+    "CREATE TABLE {name} (subscription_id TEXT NOT NULL REFERENCES weather_subscriptions(id) ON DELETE CASCADE, "
+    "provider TEXT NOT NULL CHECK(provider IN ('open_meteo','qweather')), kind TEXT NOT NULL CHECK(kind IN ({kinds})), "
+    "enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 60 AND 86400), "
+    "daily_budget INTEGER NOT NULL CHECK(daily_budget BETWEEN 1 AND 10000), configured INTEGER CHECK(configured IN (0,1)), "
+    "configuration_checked_at INTEGER, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(subscription_id,provider,kind))")
+
+
+def migrate_weather(database: Database) -> None:
+    """Schema 33: readings, forecasts on record and messages with their outcome.
+
+    The dropped tables only cached the latest provider reply. Warnings already
+    announced are carried over so that the upgrade does not repeat them.
+    """
+    connection = database.connection
+    with database.unit_of_work():
+        if int(connection.execute("PRAGMA user_version").fetchone()[0]) >= 33:
+            return
+        for statement in (
+            "CREATE TABLE IF NOT EXISTS weather_alert_settings (subscription_id TEXT PRIMARY KEY REFERENCES weather_subscriptions(id) "
+            "ON DELETE CASCADE, settings_json TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS weather_channels (subscription_id TEXT NOT NULL REFERENCES weather_subscriptions(id) ON DELETE CASCADE, "
+            "provider TEXT NOT NULL, kind TEXT NOT NULL, last_success_at INTEGER, last_failure_at INTEGER, last_error TEXT, "
+            "consecutive_failures INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(subscription_id,provider,kind))",
+            "CREATE TABLE IF NOT EXISTS weather_observations (subscription_id TEXT NOT NULL REFERENCES weather_subscriptions(id) ON DELETE CASCADE, "
+            "at INTEGER NOT NULL, observed_at INTEGER NOT NULL, temperature REAL NOT NULL, precipitation REAL, humidity REAL, wind_speed REAL, "
+            "text TEXT NOT NULL DEFAULT '', PRIMARY KEY(subscription_id,at))",
+            "CREATE TABLE IF NOT EXISTS weather_forecast_log (subscription_id TEXT NOT NULL REFERENCES weather_subscriptions(id) ON DELETE CASCADE, "
+            "target_date TEXT NOT NULL, lead_days INTEGER NOT NULL, provider TEXT NOT NULL, low REAL NOT NULL, high REAL NOT NULL, "
+            "wet_probability REAL, precipitation REAL, issued_at INTEGER NOT NULL, PRIMARY KEY(subscription_id,target_date,lead_days,provider))",
+            "CREATE TABLE IF NOT EXISTS weather_notices (id INTEGER PRIMARY KEY, subscription_id TEXT NOT NULL REFERENCES weather_subscriptions(id) "
+            "ON DELETE CASCADE, kind TEXT NOT NULL, notice_key TEXT NOT NULL, level INTEGER NOT NULL, title TEXT NOT NULL, claims_json TEXT NOT NULL, "
+            "starts_at INTEGER, ends_at INTEGER, created_at INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS weather_notices_created_idx ON weather_notices(created_at)",
+        ):
+            connection.execute(statement)
+        memory = WeatherMemory(alerts_ready=True)
+        now = int(time.time())
+        tables = {str(row[0]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for row in (connection.execute("SELECT * FROM weather_warning_messages WHERE expires_at>=?", (now - 86400,)).fetchall()
+                    if "weather_warning_messages" in tables else ()):
+            memory.alerts[str(row["warning_id"])] = {
+                "kind": "earlier", "level": int(row["level"]), "active": False,  # until the provider lists it again
+                "announced": bool(row["announced"]), "expires": int(row["expires_at"]), "title": "天气预警"}
+        connection.execute("UPDATE weather_state SET hazard_state_json=?,latest_json=NULL,last_error=NULL,consecutive_failures=0,"
+                           "outage_alerted=0,rain_state_date=NULL,rain_expected=NULL", (memory.dump(),))
+        kinds = ",".join(sorted({f"'{kind}'" for _, kind in CHANNEL_DEFAULTS}))
+        connection.execute(_POLICY.format(name="weather_provider_policy_v33", kinds=kinds))
+        # Intervals and budgets are re-based on the new channels; an operator's "off" is kept.
+        connection.executemany(
+            "INSERT INTO weather_provider_policy_v33 SELECT s.id,?,?,COALESCE((SELECT p.enabled FROM weather_provider_policy p "
+            "WHERE p.subscription_id=s.id AND p.provider=? AND p.kind=?),?),?,?,"
+            "(SELECT MAX(p.configured) FROM weather_provider_policy p WHERE p.provider=?),NULL,?,'migration' FROM weather_subscriptions s",
+            [(provider, kind, provider, kind, enabled, interval, budget, provider, now)
+             for (provider, kind), (enabled, interval, budget) in CHANNEL_DEFAULTS.items()])
+        for statement in (
+            "DROP TABLE weather_provider_policy",
+            "ALTER TABLE weather_provider_policy_v33 RENAME TO weather_provider_policy",
+            "DROP TABLE IF EXISTS weather_provider_state", "DROP TABLE IF EXISTS weather_warning_messages",
+            "DROP TABLE IF EXISTS weather_air_quality", "DROP TABLE IF EXISTS weather_astronomy",
+        ):
+            connection.execute(statement)
+        connection.execute("PRAGMA user_version=33")
 
 
 class SQLiteWeather:
@@ -30,7 +104,9 @@ class SQLiteWeather:
         self.database = database
         self.connection = database.connection
 
-    def get_weather_subscription(self) -> WeatherSubscription:
+    # Place and settings
+
+    def subscription(self) -> WeatherSubscription:
         row = self.connection.execute("SELECT * FROM weather_subscriptions WHERE id='home'").fetchone()
         if row is None:
             raise WeatherError("weather subscription is missing")
@@ -38,531 +114,302 @@ class SQLiteWeather:
             id=str(row["id"]), label=str(row["label"]), latitude=float(row["latitude"]),
             longitude=float(row["longitude"]), timezone=str(row["timezone"]),
             daily_time=str(row["daily_time"]), daily_enabled=bool(row["daily_enabled"]),
-            alerts_enabled=bool(row["alerts_enabled"]), revision=int(row["revision"]),
-        )
+            alerts_enabled=bool(row["alerts_enabled"]), revision=int(row["revision"]))
 
-    def get_weather_status(self) -> dict[str, Any]:
-        subscription = self.get_weather_subscription()
-        row = self.connection.execute(
-            "SELECT * FROM weather_state WHERE subscription_id=?", (subscription.id,)
-        ).fetchone()
-        assert row is not None
-        providers = self.connection.execute(
-            "SELECT kind,last_success_at,last_error,consecutive_failures FROM weather_provider_state "
-            "WHERE subscription_id=?", (subscription.id,),
-        ).fetchall()
-        air_row = self.connection.execute(
-            "SELECT observed_at,pm2_5,pm10,european_aqi,us_aqi FROM weather_air_quality "
-            "WHERE subscription_id=?", (subscription.id,),
-        ).fetchone()
-        sky_row = self.connection.execute(
-            "SELECT local_date,sunrise,sunset,moonrise,moonset,moon_phase,moon_illumination,"
-            "solar_elevation,solar_azimuth,solar_noon_elevation,solar_noon_at,updated_at "
-            "FROM weather_astronomy WHERE subscription_id=?",
-            (subscription.id,),
-        ).fetchone()
-        latest = json.loads(row["latest_json"]) if row["latest_json"] else None
-        if isinstance(latest, dict):
-            window_date_at = latest.get("window_start_at", latest.get("observed_at"))
-            forecast_date = (datetime.fromtimestamp(latest.get("observed_at"), ZoneInfo(subscription.timezone))
-                             .strftime("%Y%m%d") if isinstance(latest.get("observed_at"), int) else None)
-            current_at = int(time.time())
-            latest["is_today"] = (window_date_at <= current_at < latest["window_end_at"]
-                                  if isinstance(window_date_at, int) and isinstance(latest.get("window_end_at"), int)
-                                  else forecast_date == datetime.fromtimestamp(
-                                      current_at, ZoneInfo(subscription.timezone)).strftime("%Y%m%d"))
-            latest["air_quality"] = (dict(air_row) if air_row
-                                     and 0 <= int(time.time()) - int(air_row["observed_at"]) <= 6 * 3600 else None)
-            latest["astronomy"] = (dict(sky_row) if sky_row and sky_row["local_date"] == forecast_date
-                                    else None)
-            if isinstance(latest["astronomy"], dict):
-                latest["astronomy"]["date"] = latest["astronomy"].pop("local_date")
-        return {
-            "subscription": asdict(subscription),
-            "latest": latest,
-            "last_success_at": row["last_success_at"],
-            "last_daily_date": row["last_daily_date"],
-            "last_error": row["last_error"],
-            "consecutive_failures": int(row["consecutive_failures"]),
-            "rain_expected": bool(row["rain_expected"]) if row["rain_expected"] is not None else None,
-            "qweather": {str(item["kind"]): {
-                "last_success_at": item["last_success_at"], "last_error": item["last_error"],
-                "consecutive_failures": int(item["consecutive_failures"]),
-            } for item in providers},
-        }
-
-    def update_weather_subscription(
-        self, data: Mapping[str, Any], *, actor: str, now: int,
-    ) -> WeatherSubscription:
+    def update_subscription(self, data: Mapping[str, Any], *, actor: str, now: int) -> WeatherSubscription:
         if not actor or len(actor) > 128 or now < 0:
             raise WeatherError("weather audit metadata is invalid")
         with self.database.unit_of_work():
-            previous = self.get_weather_subscription()
+            previous = self.subscription()
             updated = parse_weather_subscription(data, previous)
-            changed_location = (previous.latitude, previous.longitude, previous.timezone) != (
-                updated.latitude, updated.longitude, updated.timezone)
             changed = self.connection.execute(
                 "UPDATE weather_subscriptions SET label=?,latitude=?,longitude=?,timezone=?,daily_time=?,"
-                "daily_enabled=?,alerts_enabled=?,revision=?,updated_at=?,updated_by=? "
-                "WHERE id=? AND revision=?",
-                (updated.label, updated.latitude, updated.longitude, updated.timezone,
-                 updated.daily_time, int(updated.daily_enabled), int(updated.alerts_enabled),
-                 updated.revision, now, actor, updated.id, previous.revision),
-            )
+                "daily_enabled=?,alerts_enabled=?,revision=?,updated_at=?,updated_by=? WHERE id=? AND revision=?",
+                (updated.label, updated.latitude, updated.longitude, updated.timezone, updated.daily_time,
+                 int(updated.daily_enabled), int(updated.alerts_enabled), updated.revision, now, actor,
+                 updated.id, previous.revision))
             if changed.rowcount != 1:
                 raise WeatherError("weather settings changed; reload before saving")
-            if changed_location:
+            if (previous.latitude, previous.longitude, previous.timezone) != (
+                    updated.latitude, updated.longitude, updated.timezone):
+                # Readings and promises belong to a place.
                 self.connection.execute(
-                    "UPDATE weather_state SET last_daily_date=NULL,hazard_state_json='{}',latest_json=NULL,"
-                    "last_success_at=NULL,last_error=NULL,consecutive_failures=0,outage_alerted=0,"
-                    "rain_state_date=NULL,rain_expected=NULL "
-                    "WHERE subscription_id=?", (updated.id,),
-                )
-                self.connection.execute(
-                    "UPDATE weather_provider_state SET state_json='{}',last_success_at=NULL,last_error=NULL,"
-                    "consecutive_failures=0,outage_alerted=0 WHERE subscription_id=?", (updated.id,),
-                )
-                self.connection.execute(
-                    "DELETE FROM weather_warning_messages WHERE subscription_id=?", (updated.id,),
-                )
-                self.connection.execute("DELETE FROM weather_air_quality WHERE subscription_id=?", (updated.id,))
-                self.connection.execute("DELETE FROM weather_astronomy WHERE subscription_id=?", (updated.id,))
+                    "UPDATE weather_state SET last_daily_date=NULL,hazard_state_json='{}',latest_json=NULL,last_success_at=NULL "
+                    "WHERE subscription_id=?", (updated.id,))
+                for table in ("weather_observations", "weather_forecast_log", "weather_notices", "weather_channels"):
+                    self.connection.execute(f"DELETE FROM {table} WHERE subscription_id=?", (updated.id,))
             self.connection.execute(
-                "INSERT INTO weather_subscription_audit(revision,actor,settings_json,created_at) "
-                "VALUES(?,?,?,?)",
-                (updated.revision, actor, json.dumps(asdict(updated), ensure_ascii=False), now),
-            )
+                "INSERT INTO weather_subscription_audit(revision,actor,settings_json,created_at) VALUES(?,?,?,?)",
+                (updated.revision, actor, json.dumps(asdict(updated), ensure_ascii=False), now))
         return updated
 
-    def record_weather_forecast(
-        self, subscription: WeatherSubscription, forecast: WeatherForecast,
-        *, now: int, topic: str, click_url: str,
-    ) -> int:
-        if now < 0 or not topic or len(topic) > 200:
-            raise WeatherError("weather delivery metadata is invalid")
-        validate_forecast(forecast, now)
-        daily_message, summary = summarize_weather(subscription, forecast, now)
-        signals = weather_signals(forecast, now)
-        queued = 0
+    def settings(self, subscription_id: str = "home") -> WeatherAlertSettings:
+        row = self.connection.execute(
+            "SELECT settings_json FROM weather_alert_settings WHERE subscription_id=?", (subscription_id,)).fetchone()
+        return WeatherAlertSettings(**json.loads(row[0])) if row else WeatherAlertSettings()
+
+    def update_settings(self, data: Mapping[str, Any], *, actor: str, now: int) -> WeatherAlertSettings:
+        if not actor or len(actor) > 128 or now < 0:
+            raise WeatherError("weather audit metadata is invalid")
         with self.database.unit_of_work():
-            current = self.get_weather_subscription()
-            if current.revision != subscription.revision:
-                return 0
-            state = self.connection.execute(
-                "SELECT * FROM weather_state WHERE subscription_id=?", (subscription.id,)
-            ).fetchone()
-            assert state is not None
-            day = daily_due(subscription, state["last_daily_date"], now)
-            if day is not None:
-                sky_row = self.connection.execute(
-                    "SELECT moonrise,moonset,moon_phase,moon_illumination,solar_noon_elevation,solar_noon_at "
-                    "FROM weather_astronomy WHERE subscription_id=? AND local_date=?",
-                    (subscription.id, day.replace("-", "")),
-                ).fetchone()
-                daily_message += "\n" + astronomy_text(dict(sky_row) if sky_row else None, subscription.timezone, compact=True)
-                air_row = self.connection.execute(
-                    "SELECT observed_at,pm2_5,pm10,european_aqi,us_aqi FROM weather_air_quality "
-                    "WHERE subscription_id=?", (subscription.id,),
-                ).fetchone()
-                if air_row and 0 <= now - int(air_row["observed_at"]) <= 6 * 3600:
-                    daily_message += "\n" + air_quality_text(WeatherAirQuality(**dict(air_row)), compact=True)
-                else:
-                    daily_message += "\n空气质量暂无数据"
-                queued += int(self.database._insert_alert(AlertCandidate(
-                    rule_id="weather.daily", category="weather", dedupe_key=f"weather:{subscription.id}:daily:{day}",
-                    title=f"今日天气 · {subscription.label}", message=daily_message + "\n" + forecast_credit(forecast.provider),
-                    priority=3, tags=("sunny",), click_url=click_url, topic=topic,
-                    confidence=0.7, evidence=(f"{forecast.provider} forecast; not an official warning",),
-                ), None, now))
-            prior: dict[str, Any] = json.loads(state["hazard_state_json"])
-            active = {signal.kind: signal for signal in signals}
-            local_date = datetime.fromtimestamp(now, ZoneInfo(subscription.timezone)).date().isoformat()
-            remaining_rain, rain_probability = remaining_day_rain(subscription, forecast, now)
-            previous_rain = (bool(state["rain_expected"]) if state["rain_state_date"] == local_date
-                             and state["rain_expected"] is not None else None)
-            rain_expected = remaining_rain >= 1 and rain_probability >= 60
-            if previous_rain is True and remaining_rain >= 0.3 and rain_probability >= 35:
-                rain_expected = True
-            if (subscription.alerts_enabled and previous_rain is False and rain_expected
-                    and "rain" not in active):
-                queued += int(self.database._insert_alert(AlertCandidate(
-                    rule_id="weather.rain_change", category="weather",
-                    dedupe_key=f"weather:{subscription.id}:rain-change:{local_date}",
-                    title=f"今日预报转为有雨 · {subscription.label}",
-                    message=(f"最新逐小时预报显示今日剩余时间可能降雨约 {remaining_rain:.1f} mm，"
-                             f"最高概率 {rain_probability:.0f}%。持续有雨不会重复提醒。\n"
-                             f"数据：{forecast.provider} 模型预报，非官方气象预警。\n"
-                             + forecast_credit(forecast.provider)),
-                    priority=3, tags=("umbrella",), click_url=click_url, topic=topic,
-                    confidence=0.65,
-                ), None, now))
-            next_state: dict[str, Any] = {
-                kind: {**value, "active": False}
-                for kind, value in prior.items() if isinstance(value, dict)
-            }
-            for kind, signal in active.items():
-                old = prior.get(kind, {})
-                last_alert = int(old.get("last_alert_at", 0))
-                old_priority = int(old.get("priority", 0))
-                should_alert = subscription.alerts_enabled and (
-                    (not old.get("active") and now - last_alert >= 6 * 3600)
-                    or (bool(old.get("active")) and signal.priority > old_priority)
-                )
-                if should_alert:
-                    queued += int(self.database._insert_alert(AlertCandidate(
-                        rule_id=f"weather.{kind}", category="weather",
-                        dedupe_key=f"weather:{subscription.id}:{kind}:{signal.priority}:{now // (6 * 3600)}",
-                        title=f"{signal.title} · {subscription.label}",
-                        message=signal.message + f"\n数据：{forecast.provider} 模型预报，非官方气象预警。\n"
-                        + forecast_credit(forecast.provider),
-                        priority=signal.priority, tags=("warning",), click_url=click_url,
-                        topic=topic, confidence=0.65,
-                        evidence=(f"{forecast.provider} forecast; not an official warning",),
-                    ), None, now))
-                next_state[kind] = {
-                    "active": bool(subscription.alerts_enabled),
-                    "priority": max(old_priority, signal.priority) if old.get("active") else signal.priority,
-                    "last_alert_at": now if should_alert else last_alert,
-                }
-            if state["outage_alerted"]:
-                queued += int(self.database._insert_alert(AlertCandidate(
-                    rule_id="weather.provider_recovered", category="system",
-                    dedupe_key=f"weather:{subscription.id}:provider-recovered:{now // 3600}",
-                    title=f"天气数据恢复 · {subscription.label}", message=f"{subscription.label} 的天气预报获取已恢复。",
-                    priority=3, tags=("white_check_mark",), click_url=click_url, topic=topic,
-                    confidence=1.0,
-                ), None, now))
+            subscription = self.subscription()
+            updated = parse_alert_settings(data, self.settings(subscription.id))
+            payload = json.dumps(asdict(updated), ensure_ascii=False)
             self.connection.execute(
-                "UPDATE weather_state SET last_daily_date=COALESCE(?,last_daily_date),"
-                "hazard_state_json=?,latest_json=?,last_success_at=?,last_error=NULL,"
-                "consecutive_failures=0,outage_alerted=0,rain_state_date=?,rain_expected=? "
+                "INSERT INTO weather_alert_settings(subscription_id,settings_json,updated_at,updated_by) VALUES(?,?,?,?) "
+                "ON CONFLICT(subscription_id) DO UPDATE SET settings_json=excluded.settings_json,updated_at=excluded.updated_at,"
+                "updated_by=excluded.updated_by", (subscription.id, payload, now, actor))
+            self.connection.execute(
+                "INSERT INTO weather_subscription_audit(revision,actor,settings_json,created_at) VALUES(?,?,?,?)",
+                (subscription.revision, actor, payload, now))
+        return updated
+
+    # Provider health
+
+    def channel_succeeded(self, subscription: WeatherSubscription, provider: str, kind: str, now: int) -> None:
+        with self.database.unit_of_work():
+            self.connection.execute(
+                "INSERT INTO weather_channels(subscription_id,provider,kind,last_success_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(subscription_id,provider,kind) DO UPDATE SET last_success_at=excluded.last_success_at,last_error=NULL,"
+                "consecutive_failures=0", (subscription.id, provider, kind, now))
+
+    def channel_failed(self, subscription: WeatherSubscription, provider: str, kind: str,
+                       error: BaseException | str, now: int) -> None:
+        with self.database.unit_of_work():
+            self.connection.execute(
+                "INSERT INTO weather_channels(subscription_id,provider,kind,last_failure_at,last_error,consecutive_failures) VALUES(?,?,?,?,?,1) "
+                "ON CONFLICT(subscription_id,provider,kind) DO UPDATE SET last_failure_at=excluded.last_failure_at,"
+                "last_error=excluded.last_error,consecutive_failures=consecutive_failures+1",
+                (subscription.id, provider, kind, now, sanitize_error(error)[:300]))
+
+    def channels(self, subscription_id: str = "home") -> list[dict[str, Any]]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT provider,kind,last_success_at,last_failure_at,last_error,consecutive_failures FROM weather_channels "
+            "WHERE subscription_id=? ORDER BY provider,kind", (subscription_id,))]
+
+    # Readings
+
+    def record_observations(self, subscription: WeatherSubscription, readings: Iterable[CurrentWeather]) -> None:
+        """Keep one reading an hour: the one closest to the hour, with the most rain reported around it."""
+        with self.database.unit_of_work():
+            if self.subscription().revision != subscription.revision:
+                return
+            for item in readings:
+                hour = (item.observed_at + 1800) // 3600 * 3600
+                self.connection.execute(
+                    "INSERT INTO weather_observations(subscription_id,at,observed_at,temperature,precipitation,humidity,wind_speed,text) "
+                    "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(subscription_id,at) DO UPDATE SET "
+                    "temperature=CASE WHEN ABS(excluded.observed_at-at)<=ABS(observed_at-at) THEN excluded.temperature ELSE temperature END,"
+                    "humidity=CASE WHEN ABS(excluded.observed_at-at)<=ABS(observed_at-at) THEN excluded.humidity ELSE humidity END,"
+                    "wind_speed=MAX(COALESCE(wind_speed,0),COALESCE(excluded.wind_speed,0)),"
+                    "text=CASE WHEN ABS(excluded.observed_at-at)<=ABS(observed_at-at) THEN excluded.text ELSE text END,"
+                    "precipitation=CASE WHEN precipitation IS NULL THEN excluded.precipitation WHEN excluded.precipitation IS NULL "
+                    "THEN precipitation ELSE MAX(precipitation,excluded.precipitation) END,"
+                    "observed_at=CASE WHEN ABS(excluded.observed_at-at)<=ABS(observed_at-at) THEN excluded.observed_at ELSE observed_at END",
+                    (subscription.id, hour, item.observed_at, item.temperature, item.precipitation, item.humidity,
+                     item.wind_speed, item.text))
+
+    def temperatures(self, subscription_id: str, since: int) -> dict[int, float]:
+        return {int(row[0]): float(row[1]) for row in self.connection.execute(
+            "SELECT at,temperature FROM weather_observations WHERE subscription_id=? AND at>=?", (subscription_id, since))}
+
+    def days_missing_readings(self, subscription: WeatherSubscription, now: int, days: int = 10) -> list[date]:
+        zone = subscription.zone
+        today = datetime.fromtimestamp(now, zone).date()
+        since = int(datetime.combine(today - timedelta(days), datetime.min.time(), zone).timestamp())
+        counts: dict[date, int] = {}
+        for at in self.temperatures(subscription.id, since):
+            day = datetime.fromtimestamp(at, zone).date()
+            counts[day] = counts.get(day, 0) + 1
+        return [day for offset in range(1, days + 1) if counts.get(day := today - timedelta(offset), 0) < 22]
+
+    # Decisions
+
+    def memory(self, subscription_id: str = "home") -> WeatherMemory:
+        row = self.connection.execute(
+            "SELECT hazard_state_json FROM weather_state WHERE subscription_id=?", (subscription_id,)).fetchone()
+        return WeatherMemory.load(row[0] if row else None)
+
+    def last_daily_date(self, subscription_id: str = "home") -> str:
+        row = self.connection.execute(
+            "SELECT last_daily_date FROM weather_state WHERE subscription_id=?", (subscription_id,)).fetchone()
+        return str(row[0] or "") if row else ""
+
+    def commit(self, subscription: WeatherSubscription, notices: Sequence[WeatherNotice], memory: WeatherMemory, *,
+               now: int, topic: str, click_url: str, credit: str, snapshot: Mapping[str, Any] | None = None,
+               daily_date: str | None = None) -> int:
+        """Queue messages and what they imply in one transaction; a stale place writes nothing."""
+        queued = 0
+        # Another place on the same day gets its own messages.
+        place = f"{subscription.id}@{subscription.latitude:.3f},{subscription.longitude:.3f}"
+        with self.database.unit_of_work():
+            if self.subscription().revision != subscription.revision:
+                return 0
+            for notice in notices:
+                message = notice.message if notice.category == "system" else f"{notice.message}\n{credit}"
+                sent = self.database._insert_alert(AlertCandidate(
+                    rule_id=f"weather.{notice.kind}", category=notice.category,
+                    dedupe_key=f"weather:{place}:{notice.key}", title=notice.title[:200], message=message,
+                    priority=notice.priority, tags=notice.tags, click_url=click_url, topic=topic,
+                    confidence=1.0 if notice.kind == "official" else 0.7), None, now)
+                queued += int(sent)
+                if sent and notice.category == "weather":
+                    self.connection.execute(
+                        "INSERT INTO weather_notices(subscription_id,kind,notice_key,level,title,claims_json,starts_at,ends_at,created_at) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                        (subscription.id, notice.kind, notice.key, notice.level, notice.title,
+                         json.dumps(notice.claims, ensure_ascii=False), notice.starts_at, notice.ends_at, now))
+            self.connection.execute(
+                "UPDATE weather_state SET hazard_state_json=?,last_daily_date=COALESCE(?,last_daily_date),"
+                "latest_json=COALESCE(?,latest_json),last_success_at=CASE WHEN ? IS NULL THEN last_success_at ELSE ? END "
                 "WHERE subscription_id=?",
-                (day, json.dumps(next_state), json.dumps(summary, ensure_ascii=False),
-                 now, local_date, int(rain_expected), subscription.id),
-            )
+                (memory.dump(), daily_date, None if snapshot is None else json.dumps(snapshot, ensure_ascii=False),
+                 None if snapshot is None else now, now, subscription.id))
         return queued
 
-    def record_weather_air_quality(self, subscription: WeatherSubscription,
-                                   air_quality: WeatherAirQuality, *, now: int) -> None:
-        values = (air_quality.pm2_5, air_quality.pm10, air_quality.european_aqi, air_quality.us_aqi)
-        if (now < 0 or not now - 7200 <= air_quality.observed_at <= now + 900
-                or any(value is not None and (not isinstance(value, (int, float))
-                    or not math.isfinite(value) or value < 0)
-                          for value in values)):
-            raise WeatherError("air quality values are invalid")
+    def log_forecast(self, subscription: WeatherSubscription, provider: str, days: Sequence[DayOutlook],
+                     today: date, now: int) -> None:
+        """Put tomorrow and the two days after on record, to be judged against the readings."""
+        rows = []
+        for day in days:
+            lead = (date.fromisoformat(day.date) - today).days
+            if 1 <= lead <= 3:
+                rows.append((subscription.id, day.date, lead, provider, day.low, day.high, day.wet_probability,
+                             day.precipitation, now))
         with self.database.unit_of_work():
-            if self.get_weather_subscription().revision != subscription.revision:
+            if self.subscription().revision != subscription.revision:
                 return
-            self.connection.execute(
-                "INSERT INTO weather_air_quality(subscription_id,observed_at,pm2_5,pm10,european_aqi,us_aqi) "
-                "VALUES(?,?,?,?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET "
-                "observed_at=excluded.observed_at,pm2_5=excluded.pm2_5,pm10=excluded.pm10,"
-                "european_aqi=excluded.european_aqi,us_aqi=excluded.us_aqi",
-                (subscription.id, air_quality.observed_at, *values),
-            )
+            self.connection.executemany(
+                "INSERT OR IGNORE INTO weather_forecast_log(subscription_id,target_date,lead_days,provider,low,high,wet_probability,"
+                "precipitation,issued_at) VALUES(?,?,?,?,?,?,?,?,?)", rows)
 
-    def record_weather_astronomy(self, subscription: WeatherSubscription,
-                                 astronomy: WeatherAstronomy, *, now: int) -> None:
-        if now < 0 or len(astronomy.date) != 8:
-            raise WeatherError("astronomy data is invalid")
-        with self.database.unit_of_work():
-            if self.get_weather_subscription().revision != subscription.revision:
-                return
-            self.connection.execute(
-                "INSERT INTO weather_astronomy(subscription_id,local_date,sunrise,sunset,moonrise,moonset,"
-                "moon_phase,moon_illumination,solar_elevation,solar_azimuth,solar_noon_elevation,solar_noon_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET "
-                "local_date=excluded.local_date,sunrise=excluded.sunrise,sunset=excluded.sunset,"
-                "moonrise=excluded.moonrise,moonset=excluded.moonset,moon_phase=excluded.moon_phase,"
-                "moon_illumination=excluded.moon_illumination,solar_elevation=excluded.solar_elevation,"
-                "solar_azimuth=excluded.solar_azimuth,solar_noon_elevation=excluded.solar_noon_elevation,"
-                "solar_noon_at=excluded.solar_noon_at,updated_at=excluded.updated_at",
-                (subscription.id, astronomy.date, astronomy.sunrise, astronomy.sunset,
-                 astronomy.moonrise, astronomy.moonset, astronomy.moon_phase,
-                 astronomy.moon_illumination, astronomy.solar_elevation,
-                 astronomy.solar_azimuth, astronomy.solar_noon_elevation, astronomy.solar_noon_at, now),
-            )
+    def logged_ranges(self, subscription_id: str, provider: str, since: date, lead: int = 1) -> dict[date, tuple[float, float]]:
+        return {date.fromisoformat(str(row[0])): (float(row[1]), float(row[2])) for row in self.connection.execute(
+            "SELECT target_date,low,high FROM weather_forecast_log WHERE subscription_id=? AND provider=? AND lead_days=? AND target_date>=?",
+            (subscription_id, provider, lead, since.isoformat()))}
 
-    def enqueue_weather_test(self, *, topic: str, click_url: str, now: int) -> bool:
-        """Queue a clearly labelled snapshot without changing forecast state."""
+    def accuracy(self, subscription: WeatherSubscription, now: int, days: int = 30) -> dict[str, Any]:
+        """How yesterday's promises turned out, for the last ``days`` complete days."""
+        zone = subscription.zone
+        today = datetime.fromtimestamp(now, zone).date()
+        start = today - timedelta(days)
+        since = int(datetime.combine(start - timedelta(1), datetime.min.time(), zone).timestamp())
+        rows = self.connection.execute(
+            "SELECT at,temperature,precipitation FROM weather_observations WHERE subscription_id=? AND at>=?",
+            (subscription.id, since)).fetchall()
+        measured = daily_extremes(((int(row["at"]), float(row["temperature"])) for row in rows), zone)
+        rain: dict[date, float] = {}
+        for row in rows:
+            if row["precipitation"] is not None:
+                day = datetime.fromtimestamp(int(row["at"]) - 1, zone).date()
+                rain[day] = rain.get(day, 0.0) + float(row["precipitation"])
+        table: dict[tuple[str, int], dict[str, Any]] = {}
+        for row in self.connection.execute(
+                "SELECT * FROM weather_forecast_log WHERE subscription_id=? AND target_date>=? AND target_date<?",
+                (subscription.id, start.isoformat(), today.isoformat())):
+            day = date.fromisoformat(str(row["target_date"]))
+            if day not in measured:
+                continue
+            entry = table.setdefault((str(row["provider"]), int(row["lead_days"])), {
+                "days": 0, "low": 0.0, "high": 0.0, "rain_hit": 0, "rain_missed": 0, "rain_false": 0})
+            entry["days"] += 1
+            entry["low"] += abs(float(row["low"]) - measured[day][0])
+            entry["high"] += abs(float(row["high"]) - measured[day][1])
+            if row["wet_probability"] is not None and day in rain:
+                expected, wet = float(row["wet_probability"]) >= 50, rain[day] >= 0.1
+                name = "rain_hit" if expected and wet else "rain_missed" if wet else "rain_false" if expected else ""
+                if name:
+                    entry[name] += 1
+        return {"since": start.isoformat(), "measured_days": sum(day >= start for day in measured),
+                "providers": [{"provider": provider, "lead_days": lead, **entry,
+                               "low": round(entry["low"] / entry["days"], 1), "high": round(entry["high"] / entry["days"], 1)}
+                              for (provider, lead), entry in sorted(table.items())]}
+
+    def recent_notices(self, subscription: WeatherSubscription, now: int, limit: int = 40) -> list[dict[str, Any]]:
+        """Recent messages; rain and cold ones say whether they came true once that is known."""
+        zone = subscription.zone
+        rows = self.connection.execute(
+            "SELECT * FROM weather_notices WHERE subscription_id=? AND kind!='daily' ORDER BY id DESC LIMIT ?",
+            (subscription.id, limit)).fetchall()
+        if not rows:
+            return []
+        since = min(int(row["created_at"]) for row in rows) - 3 * 86400
+        readings = self.connection.execute(
+            "SELECT at,temperature,precipitation FROM weather_observations WHERE subscription_id=? AND at>=?",
+            (subscription.id, since)).fetchall()
+        measured = daily_extremes(((int(row["at"]), float(row["temperature"])) for row in readings), zone)
+        result = []
+        for row in rows:
+            claims = json.loads(row["claims_json"])
+            outcome = None
+            if row["kind"] in ("nowcast", "evening", "today", "early") and claims:
+                verdicts = [verdict for claim in claims
+                            if (verdict := _verdict(claim, row, readings, measured, zone, now)) is not None]
+                outcome = None if not verdicts else "true" if all(verdicts) else "partly" if any(verdicts) else "false"
+            result.append({key: row[key] for key in ("id", "kind", "level", "title", "created_at", "starts_at", "ends_at")}
+                          | {"outcome": outcome})
+        return result
+
+    def status(self, now: int | None = None) -> dict[str, Any]:
+        now = int(time.time()) if now is None else now
+        subscription = self.subscription()
+        row = self.connection.execute(
+            "SELECT latest_json,last_success_at,last_daily_date FROM weather_state WHERE subscription_id=?",
+            (subscription.id,)).fetchone()
+        memory = self.memory(subscription.id)
+        return {
+            "subscription": asdict(subscription), "settings": asdict(self.settings(subscription.id)),
+            "latest": json.loads(row["latest_json"]) if row and row["latest_json"] else None,
+            "last_success_at": row["last_success_at"] if row else None,
+            "last_daily_date": row["last_daily_date"] if row else None,
+            "channels": self.channels(subscription.id),
+            "accuracy": self.accuracy(subscription, now),
+            "notices": self.recent_notices(subscription, now),
+            "warnings": [{"title": entry.get("title", "天气预警"), "level": entry["level"], "expires_at": entry["expires"]}
+                         for entry in memory.alerts.values() if warning_stands(entry, now)],
+        }
+
+    def enqueue_test(self, *, topic: str, click_url: str, now: int) -> bool:
+        """Send the current morning message as a labelled test, without touching any state."""
         if not topic or now < 0:
             raise WeatherError("weather test metadata is invalid")
         with self.database.unit_of_work():
-            subscription = self.get_weather_subscription()
-            latest = self.get_weather_status()["latest"]
-            if not isinstance(latest, dict):
-                raise WeatherError("no weather snapshot is available yet")
-            observed_at = latest.get("observed_at")
-            if (not isinstance(observed_at, int) or not -900 <= now - observed_at <= 2 * 3600
-                    or datetime.fromtimestamp(observed_at, ZoneInfo(subscription.timezone)).date()
-                    != datetime.fromtimestamp(now, ZoneInfo(subscription.timezone)).date()):
+            subscription = self.subscription()
+            row = self.connection.execute(
+                "SELECT latest_json,last_success_at FROM weather_state WHERE subscription_id=?", (subscription.id,)).fetchone()
+            preview = json.loads(row["latest_json"]).get("preview") if row and row["latest_json"] else None
+            if not isinstance(preview, dict) or now - int(row["last_success_at"] or 0) > 3 * 3600:
                 raise WeatherError("no fresh weather snapshot is available for today")
-            message = "[测试通知] 今日天气快照\n"
-            message += f"地点：{subscription.label}\n"
-            window_start = latest.get("window_start_at")
-            window_scope = ("06:00至次日06:00可用时段" if isinstance(window_start, int)
-                            and datetime.fromtimestamp(window_start, ZoneInfo(subscription.timezone)).hour == 6
-                            else "00:00至次日06:00可用时段" if isinstance(window_start, int) else "今日")
-            rain_scope = "从现在至时段结束06:00预计" if isinstance(window_start, int) else "预计"
-            message += (f"天气：{latest.get('condition', '暂无')}，当前 {latest.get('temperature_now', '—')}℃，"
-                        f"{window_scope} {latest.get('low', '—')}~{latest.get('high', '—')}℃\n")
-            message += (f"{rain_scope}降水 {latest.get('rain_mm', '—')} mm，最高概率 {latest.get('rain_probability', '—')}%，"
-                        f"阵风 {latest.get('wind_gust_kmh', '—')} km/h\n")
-            message += (f"湿度 {latest.get('humidity', '—')}%，风 {latest.get('wind_speed_kmh', '—')} km/h "
-                        f"{latest.get('wind_direction_name', '—')}\n")
-            aq = latest.get("air_quality")
-            message += (air_quality_text(WeatherAirQuality(**aq)) if isinstance(aq, dict)
-                        else "空气质量暂无数据") + "\n"
-            message += (f"日出 {format_clock(latest.get('sunrise'), subscription.timezone)}，"
-                        f"日落 {format_clock(latest.get('sunset'), subscription.timezone)}\n")
-            uv = latest.get("uv_index_max")
-            message += (f"今日最高紫外线指数 {float(uv):.1f}\n"
-                        if isinstance(uv, (int, float)) else "今日最高紫外线指数暂无数据\n")
-            message += astronomy_text(latest.get("astronomy"), subscription.timezone) + "\n"
-            calendar = latest.get("calendar")
-            if isinstance(calendar, dict):
-                message += f"阳历 {datetime.fromtimestamp(now, ZoneInfo(subscription.timezone)).date().isoformat()}，{calendar.get('lunar', '')}。{calendar.get('festivals', '')}\n"
-            message += "这是测试通知，不代表官方气象预警。"
-            inserted = self.database._insert_alert(AlertCandidate(
+            return bool(self.database._insert_alert(AlertCandidate(
                 rule_id="weather.test", category="weather", dedupe_key=f"weather:{subscription.id}:test:{now}",
-                title=f"天气测试通知 · {subscription.label}", message=message,
-                priority=3, tags=("test", "cloud"), click_url=click_url, topic=topic,
-                confidence=1.0, evidence=("operator-requested weather snapshot",),
-            ), None, now)
-            return bool(inserted)
+                title=f"[测试] {preview['title']}", message=f"{preview['message']}\n这是测试通知。", priority=3,
+                tags=("test_tube",), click_url=click_url, topic=topic, confidence=1.0), None, now))
 
-    def record_weather_failure(
-        self, subscription: WeatherSubscription, error: BaseException, now: int,
-        *, topic: str, click_url: str,
-    ) -> None:
-        with self.database.unit_of_work():
-            current = self.get_weather_subscription()
-            if current.revision != subscription.revision:
-                return
-            row = self.connection.execute(
-                "SELECT consecutive_failures,outage_alerted,last_success_at FROM weather_state "
-                "WHERE subscription_id=?", (subscription.id,),
-            ).fetchone()
-            assert row is not None
-            failures = int(row["consecutive_failures"]) + 1
-            alerted = bool(row["outage_alerted"])
-            if failures >= 3 and not alerted:
-                self.database._insert_alert(AlertCandidate(
-                    rule_id="weather.provider_outage", category="system",
-                    dedupe_key=f"weather:{subscription.id}:provider-outage:{subscription.revision}:{row['last_success_at'] or 0}",
-                    title=f"本地天气数据连续获取失败 · {subscription.label}",
-                    message=f"{subscription.label} 已连续 {failures} 次无法获取天气预报。天气提醒可能延迟，请检查后台。",
-                    priority=4, tags=("warning",), click_url=click_url, topic=topic, confidence=1.0,
-                ), None, now)
-                alerted = True
-            self.connection.execute(
-                "UPDATE weather_state SET last_error=?,consecutive_failures=?,outage_alerted=? "
-                "WHERE subscription_id=?",
-                (sanitize_error(error)[:300], failures, int(alerted), subscription.id),
-            )
+    def cleanup(self, now: int) -> None:
+        self.connection.execute("DELETE FROM weather_observations WHERE at<?", (now - OBSERVATION_DAYS * 86400,))
+        self.connection.execute("DELETE FROM weather_notices WHERE created_at<?", (now - LOG_DAYS * 86400,))
+        self.connection.execute("DELETE FROM weather_forecast_log WHERE issued_at<?", (now - LOG_DAYS * 86400,))
 
-    def _qweather_success(self, subscription: WeatherSubscription, kind: str,
-                          now: int, topic: str, click_url: str) -> int:
-        row = self.connection.execute(
-            "SELECT outage_alerted FROM weather_provider_state WHERE subscription_id=? AND kind=?",
-            (subscription.id, kind),
-        ).fetchone()
-        assert row is not None
-        queued = 0
-        if row["outage_alerted"]:
-            queued = int(self.database._insert_alert(AlertCandidate(
-                rule_id="weather.qweather_recovered", category="system",
-                dedupe_key=f"weather:{subscription.id}:qweather:{kind}:recovered:{now // 3600}",
-                title=f"和风天气数据恢复 · {subscription.label}", message=f"{subscription.label} 的{kind}数据获取已恢复。",
-                priority=3, tags=("white_check_mark",), click_url=click_url,
-                topic=topic, confidence=1.0,
-            ), None, now))
-        self.connection.execute(
-            "UPDATE weather_provider_state SET last_success_at=?,last_error=NULL,"
-            "consecutive_failures=0,outage_alerted=0 WHERE subscription_id=? AND kind=?",
-            (now, subscription.id, kind),
-        )
-        return queued
 
-    def record_weather_nowcast(
-        self, subscription: WeatherSubscription, nowcast: WeatherNowcast,
-        *, now: int, topic: str, click_url: str,
-    ) -> int:
-        validate_nowcast(nowcast, now)
-        signal = nowcast_signal(nowcast, now)
-        with self.database.unit_of_work():
-            if self.get_weather_subscription().revision != subscription.revision:
-                return 0
-            row = self.connection.execute(
-                "SELECT state_json FROM weather_provider_state WHERE subscription_id=? AND kind='minutely'",
-                (subscription.id,),
-            ).fetchone()
-            assert row is not None
-            state: dict[str, Any] = json.loads(row["state_json"])
-            last_alert = int(state.get("last_alert_at", 0))
-            last_signal = int(state.get("last_signal_at", 0))
-            active = bool(state.get("active")) and now - last_signal < 1800
-            queued = self._qweather_success(subscription, "minutely", now, topic, click_url)
-            if signal is None:
-                state["active"] = active
-            else:
-                phase, start = signal
-                phase_changed = active and state.get("phase") != phase
-                should_alert = subscription.alerts_enabled and (
-                    phase_changed or (not active and now - last_alert >= 4 * 3600)
-                )
-                if should_alert:
-                    label = "降雪" if phase == "snow" else "降雨"
-                    minutes = max(0, round((start - now) / 300) * 5)
-                    queued += int(self.database._insert_alert(AlertCandidate(
-                        rule_id="weather.nowcast", category="weather",
-                        dedupe_key=f"weather:{subscription.id}:nowcast:{phase}:{now // (4 * 3600)}",
-                        title=f"短时{label}预报 · {subscription.label}",
-                        message=(f"和风天气临近预报显示未来两小时有{label}，最早约 {minutes} 分钟后开始。"
-                                 "开始时间仍可能变化；此为预报，不代表实测。\n"
-                                 "数据：QWeather https://developer.qweather.com/attribution.html"),
-                        priority=4 if phase == "snow" else 3, tags=("cloud_with_rain",),
-                        click_url=click_url, topic=topic, confidence=0.7,
-                    ), None, now))
-                    state["last_alert_at"] = now
-                state.update({"active": True, "phase": phase, "last_signal_at": now})
-            self.connection.execute(
-                "UPDATE weather_provider_state SET state_json=? WHERE subscription_id=? AND kind='minutely'",
-                (json.dumps(state), subscription.id),
-            )
-        return queued
-
-    def record_official_weather_alerts(
-        self, subscription: WeatherSubscription, alerts: tuple[OfficialWeatherAlert, ...],
-        *, now: int, topic: str, click_url: str,
-    ) -> int:
-        if len(alerts) > 100:
-            raise WeatherError("too many official weather alerts")
-        queued = 0
-        with self.database.unit_of_work():
-            if self.get_weather_subscription().revision != subscription.revision:
-                return 0
-            row = self.connection.execute(
-                "SELECT state_json FROM weather_provider_state WHERE subscription_id=? AND kind='alerts'",
-                (subscription.id,),
-            ).fetchone()
-            assert row is not None
-            state: dict[str, Any] = json.loads(row["state_json"])
-            initialized = bool(state.get("initialized"))
-            queued += self._qweather_success(subscription, "alerts", now, topic, click_url)
-            for alert in sorted(alerts, key=lambda value: (value.issued_at, value.alert_id)):
-                if (not alert.alert_id or len(alert.alert_id) > 128
-                        or alert.issued_at > now + 900
-                        or (alert.message_type != "cancel" and alert.expires_at <= now)
-                        or (alert.message_type == "cancel" and alert.issued_at < now - 21600)):
-                    continue
-                seen = self.connection.execute(
-                    "SELECT 1 FROM weather_warning_messages WHERE subscription_id=? AND warning_id=?",
-                    (subscription.id, alert.alert_id),
-                ).fetchone()
-                if seen:
-                    continue
-                ancestors = []
-                for previous_id in alert.supersedes:
-                    previous = self.connection.execute(
-                        "SELECT root_id,priority,level,announced FROM weather_warning_messages "
-                        "WHERE subscription_id=? AND warning_id=?", (subscription.id, previous_id),
-                    ).fetchone()
-                    if previous:
-                        ancestors.append(previous)
-                prior = max(ancestors, key=lambda value: (int(value["announced"]), int(value["level"]))) if ancestors else None
-                root_id = str(prior["root_id"]) if prior else alert.alert_id
-                previous_priority = int(prior["priority"]) if prior else 0
-                previous_level = int(prior["level"]) if prior else 0
-                previous_announced = bool(prior["announced"]) if prior else False
-                priority = max({"extreme": 5, "severe": 5, "moderate": 4}.get(alert.severity, 2),
-                               {"red": 5, "orange": 5, "yellow": 4}.get(alert.color, 2))
-                level = max({"extreme": 4, "severe": 3, "moderate": 2}.get(alert.severity, 1),
-                            {"red": 4, "orange": 3, "yellow": 2, "blue": 1}.get(alert.color, 0))
-                cancelled = alert.message_type == "cancel"
-                should_alert = subscription.alerts_enabled and (
-                    (cancelled and previous_announced)
-                    or (not cancelled and priority >= 4 and (
-                        (prior is None and (initialized or (priority == 5 and now - alert.issued_at <= 21600)))
-                        or (prior is not None and (level > previous_level or
-                            (not previous_announced and now - alert.issued_at <= 3600)))
-                    ))
-                )
-                if should_alert:
-                    message = (f"{alert.sender or '气象机构'}：{alert.description[:500]}\n"
-                               + (f"防御建议：{alert.instruction[:300]}\n" if alert.instruction else "")
-                               +
-                               "经 QWeather 转发；数据可能延迟，请以发布机构最新公告为准。\n"
-                               "https://developer.qweather.com/attribution.html")
-                    queued += int(self.database._insert_alert(AlertCandidate(
-                        rule_id="weather.official_warning", category="weather",
-                        dedupe_key=f"weather:{subscription.id}:official:{alert.alert_id}",
-                        title=("官方天气预警取消 · " if cancelled else "官方天气预警 · ")
-                              + (alert.headline or alert.kind or "天气") + f" · {subscription.label}",
-                        message=message, priority=3 if cancelled else priority,
-                        tags=("warning",), click_url=click_url, topic=topic, confidence=1.0,
-                        evidence=(f"QWeather relayed alert {alert.alert_id}",),
-                    ), None, now))
-                self.connection.execute(
-                    "INSERT INTO weather_warning_messages(subscription_id,warning_id,root_id,priority,level,"
-                    "announced,message_type,seen_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (subscription.id, alert.alert_id, root_id, max(priority, previous_priority),
-                     max(level, previous_level),
-                     int(should_alert or (previous_announced and not cancelled)),
-                     alert.message_type, now, alert.expires_at),
-                )
-            self.connection.execute(
-                "UPDATE weather_provider_state SET state_json=? WHERE subscription_id=? AND kind='alerts'",
-                (json.dumps({"initialized": True}), subscription.id),
-            )
-            self.connection.execute(
-                "DELETE FROM weather_warning_messages WHERE subscription_id=? AND expires_at<?",
-                (subscription.id, now - 30 * 86400),
-            )
-        return queued
-
-    def record_qweather_failure(self, subscription: WeatherSubscription, kind: str,
-                                error: BaseException, now: int, *, topic: str, click_url: str) -> None:
-        if kind not in {"minutely", "alerts", "astronomy"}:
-            raise WeatherError("unknown QWeather operation")
-        with self.database.unit_of_work():
-            if self.get_weather_subscription().revision != subscription.revision:
-                return
-            self.connection.execute(
-                "INSERT OR IGNORE INTO weather_provider_state(subscription_id,kind) VALUES(?,?)",
-                (subscription.id, kind),
-            )
-            row = self.connection.execute(
-                "SELECT consecutive_failures,outage_alerted,last_success_at FROM weather_provider_state "
-                "WHERE subscription_id=? AND kind=?", (subscription.id, kind),
-            ).fetchone()
-            assert row is not None
-            failures = int(row["consecutive_failures"]) + 1
-            alerted = bool(row["outage_alerted"])
-            if failures >= 3 and not alerted:
-                self.database._insert_alert(AlertCandidate(
-                    rule_id="weather.qweather_outage", category="system",
-                    dedupe_key=f"weather:{subscription.id}:qweather:{kind}:outage:{row['last_success_at'] or 0}",
-                    title=f"和风天气数据连续获取失败 · {subscription.label}",
-                    message=f"{subscription.label} 的{kind}接口已连续 {failures} 次失败；相应天气提醒可能延迟。",
-                    priority=4, tags=("warning",), click_url=click_url, topic=topic, confidence=1.0,
-                ), None, now)
-                alerted = True
-            self.connection.execute(
-                "UPDATE weather_provider_state SET last_error=?,consecutive_failures=?,outage_alerted=? "
-                "WHERE subscription_id=? AND kind=?",
-                (sanitize_error(error)[:300], failures, int(alerted), subscription.id, kind),
-            )
-
-    def record_qweather_success(self, subscription: WeatherSubscription, kind: str, now: int,
-                                *, topic: str, click_url: str) -> int:
-        if kind not in {"minutely", "alerts", "astronomy"}:
-            raise WeatherError("unknown QWeather operation")
-        with self.database.unit_of_work():
-            if self.get_weather_subscription().revision != subscription.revision:
-                return 0
-            self.connection.execute(
-                "INSERT OR IGNORE INTO weather_provider_state(subscription_id,kind) VALUES(?,?)",
-                (subscription.id, kind),
-            )
-            return self._qweather_success(subscription, kind, now, topic, click_url)
+def _verdict(claim: str, row: Any, readings: Sequence[Any], measured: Mapping[date, tuple[float, float]],
+             zone: Any, now: int) -> bool | None:
+    """Whether a rain, snow or cold claim came true; other kinds have no local instrument."""
+    kind, _, day_text = claim.partition(":")
+    day = date.fromisoformat(day_text)
+    if kind in ("rain", "snow"):
+        if row["kind"] == "nowcast":
+            start, end = int(row["starts_at"]) - 1800, int(row["starts_at"]) + 3 * 3600
+        else:
+            midnight = int(datetime.combine(day, datetime.min.time(), zone).timestamp())
+            start, end = max(midnight, int(row["created_at"])), midnight + 86400
+        if now < end + 3600:
+            return None
+        # A reading reports the rain of the hour before it.
+        amounts = [float(item["precipitation"]) for item in readings
+                   if start < int(item["at"]) <= end and item["precipitation"] is not None]
+        return any(amount > 0 for amount in amounts) if amounts else None
+    if kind == "cold" and day in measured and day < datetime.fromtimestamp(now, zone).date():
+        drops = [max(measured[earlier][0] - measured[day][0], measured[earlier][1] - measured[day][1])
+                 for back in (1, 2) if (earlier := day - timedelta(back)) in measured]
+        return max(drops) >= 4 if drops else None
+    return None

@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
 from argus.database import Database
-from test_weather import DAY, forecast
 
 
 class WeatherPolicyRuntimeTests(unittest.TestCase):
@@ -57,30 +55,21 @@ class WeatherPolicyRuntimeTests(unittest.TestCase):
                 self.assertFalse(database.reserve_weather_provider_request("qweather", "hourly", now=now))
                 database.record_weather_provider_availability("qweather", configured=True, now=now)
                 hourly = next(row for row in database.list_weather_provider_policies() if row["kind"] == "hourly")
-                self.assertEqual("conditional_standby", hourly["status"])
+                self.assertEqual("enabled", hourly["status"])
                 self.assertEqual("ok", database.connection.execute("PRAGMA quick_check").fetchone()[0])
             finally:
                 database.close()
-    def test_forecast_product_switch_preserves_daily_and_rain_episode_dedupe(self) -> None:
+
+    def test_a_call_of_two_requests_needs_room_for_both(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database = Database(Path(directory) / "state.db")
             try:
-                subscription = database.get_weather_subscription()
-                now = DAY + 10 * 3600
-                def record(value, at):
-                    database.record_weather_forecast(subscription, value, now=at, topic="eos", click_url="")
-                record(forecast(now), now)
-                record(replace(forecast(now + 3600, rain=1.2, probability=70), provider="QWeather",
-                               conditions_basis="hourly_forecast"), now + 3600)
-                database.close()
-                database = Database(Path(directory) / "state.db")
-                record(forecast(now + 7200, rain=1.2, probability=70), now + 7200)
-                rules = [row[0] for row in database.connection.execute("SELECT rule_id FROM alerts ORDER BY id")]
-                self.assertEqual(["weather.daily", "weather.rain_change"], rules)
-                message = database.connection.execute("SELECT message FROM alerts WHERE rule_id='weather.rain_change'").fetchone()[0]
-                self.assertIn("QWeather", message)
-                self.assertNotIn("Open-Meteo", message)
-                self.assertEqual("Open-Meteo", database.get_weather_status()["latest"]["provider"])
+                now = int(datetime.now(UTC).timestamp())
+                database.update_weather_provider_policy("qweather", "air_quality", enabled=True, interval_seconds=3600,
+                                                        daily_budget=3, actor="test", now=now)
+                self.assertTrue(database.reserve_weather_provider_request("qweather", "air_quality", now=now, count=2))
+                self.assertFalse(database.reserve_weather_provider_request("qweather", "air_quality", now=now, count=2))
+                self.assertTrue(database.reserve_weather_provider_request("qweather", "air_quality", now=now))
             finally:
                 database.close()
 

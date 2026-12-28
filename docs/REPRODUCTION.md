@@ -67,29 +67,17 @@ For schema 23 and later, verify the local-weather subscription's coordinates,
 a fresh validated Open-Meteo poll, and the weather page's read/write permissions.
 For QWeather, provision a separate Ed25519 private key readable only by the
 service group, configure the five environment variables in `WEATHER.md` through
-`/etc/argus/qweather.env`, and verify minute, warning and astronomy timestamps.
+`/etc/argus/qweather.env`, and verify that every channel on the Weather page succeeds.
 The admin unit also loads this optional file for QWeather GeoAPI city/district
 naming. Verify an authenticated administrator's `/api/weather/place-resolution`
 response contains a readable name and valid timezone; anonymous/viewer access
 must return 401/403. The selected coordinates must not be replaced by the
 provider's city-center coordinates. See `WEATHER.md` for lookup limits/fallback.
-For schema 26, confirm a current air-quality estimate and local-date-matched
-sun/moon data appear on the Weather page; missing optional data must not block
-the forecast or official warnings. The `lunardate` runtime dependency is pinned
+For schema 33, confirm ten days of readings after the first minutes, a present reading,
+the coming week and the Chinese air-quality index on the Weather page; the morning
+message must leave at its set minute once. The `lunardate` runtime dependency is pinned
 in `requirements/runtime.txt`. A new
 installation must obtain its own credentials; no provider key is bundled.
-For 0.29.5 and later, the isolated service regressions cover local midnight,
-exhausted astronomy budget followed by UTC reset, disabled channels and failure
-backoff. Confirm that the Weather page labels channel times as `上次查询`, and
-that a fresh same-date astronomy snapshot supplies moon details without resending
-the day's previously delivered weather report.
-For schema 25/26, confirm the distinct approximate solar-noon angle and timestamp
-are present after a successful QWeather astronomy poll, while the admin also
-shows the independently sampled current angle. Missing noon data must not block
-sun/moon details or the weather forecast. Also verify that a forecast first
-succeeding after the configured daily time still creates that local day's single
-daily alert, and that astronomy provider failure/recovery counters are visible
-independently from minute precipitation and official-warning counters.
 No weather alarm needs to be sent to production for this check; the transition
 and dedupe scenarios are covered in the isolated tests documented in `WEATHER.md`.
 

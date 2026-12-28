@@ -33,6 +33,7 @@ import type {
   EventRepairRequest,
   EventRepairPreview,
   EventQuality,
+  WeatherAlertSettings,
   WeatherPlace,
   WeatherPlaceResolution,
   WeatherProvider,
@@ -237,6 +238,9 @@ export class AdminApi {
   }
   saveWeather(subscription: Omit<WeatherSubscription, 'id'>): Promise<{ subscription: WeatherSubscription }> {
     return this.request('/api/weather', { method: 'POST', body: JSON.stringify(subscription) })
+  }
+  saveWeatherSettings(settings: WeatherAlertSettings): Promise<{ settings: WeatherAlertSettings }> {
+    return this.request('/api/weather/settings', { method: 'POST', body: JSON.stringify(settings) })
   }
   revisions(): Promise<RevisionResponse> { return this.request('/api/revisions') }
   incidents(): Promise<IncidentResponse> { return this.request('/api/incidents') }

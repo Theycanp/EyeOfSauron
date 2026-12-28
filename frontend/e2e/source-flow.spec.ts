@@ -1,14 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
+import { weatherStatus } from '../src/features/weather/weatherFixture'
 
-async function mockAdminApi(page: Page, weatherMode: 'rain' | 'dry' | 'snow' | 'partial' = 'rain') {
+async function mockAdminApi(page: Page, weatherMode: 'rain' | 'dry' | 'snow' = 'rain') {
   let authenticated = false
   let weatherHasForecast = true
   let weatherRefreshPending = false
-  let weatherSubscription = {
-    id: 'home', label: '北京邮电大学沙河校区', latitude: 40.1561163,
-    longitude: 116.2835626, timezone: 'Asia/Shanghai', daily_time: '07:00',
-    daily_enabled: true, alerts_enabled: true, revision: 1,
-  }
+  let weatherSubscription = { ...weatherStatus().subscription, label: '北京邮电大学沙河校区' }
+  let weatherSettings = weatherStatus().settings
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     const now = Math.floor(Date.now() / 1000)
@@ -44,6 +42,11 @@ async function mockAdminApi(page: Page, weatherMode: 'rain' | 'dry' | 'snow' | '
       await route.fulfill({ json: { label: '北京市 · 昌平', timezone: 'Asia/Shanghai', provider: 'QWeather', precision: 'administrative' } })
       return
     }
+    if (path === '/api/weather/settings') {
+      weatherSettings = { ...weatherSettings, ...route.request().postDataJSON() as object, revision: weatherSettings.revision + 1 }
+      await route.fulfill({ json: { settings: weatherSettings, restart_required: false } })
+      return
+    }
     if (path === '/api/weather') {
       if (route.request().method() === 'POST') {
         const submitted = route.request().postDataJSON() as Partial<typeof weatherSubscription>
@@ -52,37 +55,11 @@ async function mockAdminApi(page: Page, weatherMode: 'rain' | 'dry' | 'snow' | '
         weatherRefreshPending = true
         await route.fulfill({ json: { subscription: weatherSubscription, restart_required: false } })
       } else {
-        const localDayStart = now - ((now + 8 * 3600 - 6 * 3600 + 86400) % 86400)
         if (!weatherHasForecast && !weatherRefreshPending) weatherHasForecast = true
         else if (weatherRefreshPending) weatherRefreshPending = false
-        await route.fulfill({ json: { subscription: weatherSubscription, latest: weatherHasForecast ? {
-          condition: weatherMode === 'snow' ? '小雪' : weatherMode === 'dry' ? '晴' : '多云', low: 13, high: 23, rain_mm: weatherMode === 'dry' ? 0 : 1.6, rain_probability: weatherMode === 'dry' ? 0 : 65,
-          uv_index_max: 5.4,
-          window_start_at: localDayStart, window_end_at: localDayStart + 24 * 3600,
-          window_complete: weatherMode !== 'partial',
-          forecast_hours: Array.from({ length: 24 }, (_, index) => ({ at: localDayStart + index * 3600,
-            temperature: Number((18 + 5 * Math.sin(index / 24 * 2 * Math.PI)).toFixed(1)),
-            precipitation: weatherMode === 'dry' ? 0 : index < 4 ? 0.4 : 0,
-            rain_probability: weatherMode === 'dry' ? 0 : index < 4 ? 65 : 10,
-            weather_code: weatherMode === 'dry' ? 0 : index < 4 ? weatherMode === 'snow' ? 71 : 61 : 2,
-          })).filter((_, index) => weatherMode !== 'partial' || (index >= 7 && index !== 12)),
-          wind_gust_kmh: 32, temperature_now: 20, humidity: 58,
-          wind_speed_kmh: 12, wind_direction_name: '东南',
-          sunrise: 1790373600, sunset: 1790416800,
-          air_quality: { observed_at: now, pm2_5: 12, pm10: 20, european_aqi: 27, us_aqi: 39 },
-          astronomy: { date: '20260926', sunrise: 1790373600, sunset: 1790416800,
-            moonrise: 1790413200, moonset: 1790370000, moon_phase: '盈凸月',
-            moon_illumination: 95, solar_elevation: 42.5, solar_azimuth: 230, updated_at: now },
-          calendar: { lunar: '农历2026年8月16日', festivals: '' },
-          observed_at: now, is_today: true,
-        } : null,
-          last_success_at: weatherHasForecast ? now + 1 : null, last_daily_date: null, last_error: null,
-          consecutive_failures: 0, rain_expected: null,
-          qweather: {
-            minutely: { last_success_at: now, last_error: null, consecutive_failures: 0 },
-            alerts: { last_success_at: now, last_error: null, consecutive_failures: 0 },
-            astronomy: { last_success_at: now, last_error: null, consecutive_failures: 0 },
-          } } })
+        const value = weatherStatus(weatherMode, now)
+        await route.fulfill({ json: { ...value, subscription: weatherSubscription, settings: weatherSettings,
+          latest: weatherHasForecast ? value.latest : null, last_success_at: weatherHasForecast ? now + 1 : null } })
       }
       return
     }
@@ -289,7 +266,7 @@ test('weather budgets and fact retries fit desktop and mobile', async ({ page },
   const menu = page.getByRole('button', { name: '打开导航' })
   if (await menu.isVisible()) await menu.click()
   await page.getByRole('button', { name: '天气', exact: true }).click()
-  await page.getByRole('button', { name: '天气来源与预算', exact: true }).click()
+  await page.getByRole('button', { name: '数据来源与请求上限', exact: true }).click()
   await expect(page.getByText('今日已用 12 / 288')).toBeVisible()
   await expect(page.getByText('预算日期 2026-09-27（UTC）')).toBeVisible()
   await expect(page.getByText('尚无请求 · 查询失败')).toBeVisible()
@@ -650,24 +627,25 @@ test('weather location and schedule are usable on desktop and mobile', async ({ 
   if (await menu.isVisible()) await menu.click()
   await page.getByRole('button', { name: '天气', exact: true }).click()
   await expect(page.getByRole('heading', { name: '本地天气' })).toBeVisible()
-  await expect(page.getByRole('region', { name: '今日天气详情' })).toContainText('欧洲 AQI 27')
-  await expect(page.getByRole('region', { name: '今日天气详情' })).toContainText('月升 / 月落')
-  await expect(page.getByLabel('和风天气状态')).toContainText('上次查询')
-  await expect(page.getByRole('region', { name: '今日天气详情' })).toContainText('太阳角度')
-  await expect(page.getByRole('region', { name: '今日天气详情' })).toContainText('方位 230.0°')
-  await expect(page.getByRole('region', { name: '今日天气详情' })).toContainText('农历2026年8月16日')
+  const details = page.getByRole('region', { name: '空气、日月与历法' })
+  await expect(details).toContainText('优 · AQI 32')
+  await expect(details).toContainText('月升 / 月落')
+  await expect(details).toContainText('农历2026年11月20日')
+  await expect(page.getByRole('region', { name: '未来几天' }).getByRole('listitem')).toHaveCount(7)
+  await expect(page.getByRole('region', { name: '准确度与提醒记录' })).toContainText('EOS 合成预报')
+  await page.getByLabel('晚间提醒时间').fill('21:00')
+  await page.getByRole('button', { name: '保存提醒设置' }).click()
+  await expect(page.getByLabel('晚间提醒时间')).toHaveValue('21:00')
   await page.getByLabel('搜索城市或地区').fill('天安门')
   await page.getByRole('button', { name: '搜索地点' }).click()
   await page.getByRole('option', { name: /北京市天安门/ }).click()
   await expect(page.getByLabel('地点名称')).toHaveValue('北京市天安门')
-  await page.getByLabel('每天推送时间').fill('08:00')
+  await page.getByLabel('每天早报时间').fill('08:00')
   await page.getByRole('button', { name: '保存天气订阅' }).click()
   await expect(page.getByText('天气订阅已保存，正在立即获取新地点天气…')).toBeVisible()
   await expect(page.getByText('天气订阅已更新，已载入最新数据。')).toBeVisible({ timeout: 10_000 })
   await expect(page.getByRole('heading', { name: '本地天气 · 北京市天安门' })).toBeVisible()
-  await expect(page.getByRole('region', { name: /^(今日与明晨|昨日至今晨)雨雪预报$/ })).toBeVisible()
-  await expect(page.getByText(/^(今天 06:00—明天 06:00|昨天 06:00—今天 06:00)$/)).toBeVisible()
-  await expect(page.getByText('时段高低温')).toBeVisible()
+  await expect(page.getByText('未来 48 小时', { exact: true })).toBeVisible()
   const marker = page.locator('.weather-map .leaflet-marker-icon')
   await expect.poll(() => marker.evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
   await expect(page.locator('.weather-map .leaflet-tile').first()).toHaveAttribute('src', /^https:\/\/tile\.openstreetmap\.org\//)
@@ -682,7 +660,7 @@ test('weather location and schedule are usable on desktop and mobile', async ({ 
   await page.screenshot({ path: testInfo.outputPath('weather.png'), fullPage: true })
 })
 
-for (const mode of ['dry', 'snow', 'partial'] as const) {
+for (const mode of ['dry', 'snow'] as const) {
   test(`weather ${mode} forecast is readable and interactive`, async ({ page }, testInfo) => {
     await mockAdminApi(page, mode)
     await login(page)
@@ -693,11 +671,10 @@ for (const mode of ['dry', 'snow', 'partial'] as const) {
     const slider = page.getByRole('slider', { name: '选择预报小时' })
     await slider.focus()
     await slider.press('Home')
-    await expect(page.getByLabel('选中小时天气')).toContainText(mode === 'snow' ? '雪 0.4 mm/h' : '无降水量预报')
-    await slider.press('End')
-    await expect(page.getByLabel('选中小时天气')).toContainText('05:00')
-    if (mode === 'partial') await expect(page.getByText('可用时段高低温')).toBeVisible()
-    if (mode === 'dry') await expect(page.getByText('可用小时暂无降水预报')).toBeVisible()
+    for (let step = 0; step < 7; step += 1) await slider.press('ArrowRight')
+    await expect(page.getByLabel('选中小时天气')).toContainText(mode === 'snow' ? '雪 1.2 mm/h' : '无降水')
+    if (mode === 'dry') await expect(page.getByText('未来 48 小时无明显降水')).toBeVisible()
+    if (mode === 'snow') await expect(page.getByRole('list', { name: '今天需要注意' })).toContainText('有中雪')
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', await page.locator('body').evaluate(node => node.clientWidth))
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.screenshot({ path: testInfo.outputPath(`weather-${mode}.png`), fullPage: true })
