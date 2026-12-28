@@ -10,6 +10,7 @@ health_gate=${ARGUS_HEALTH_GATE:-/opt/eyeofsauron/current/scripts/operations/hea
 install_root=${EOS_INSTALL_ROOT:-/opt/eyeofsauron}
 state_directory=${ARGUS_STATE_DIRECTORY:-/var/lib/argus}
 service_user=${ARGUS_SERVICE_USER:-argus}
+console_url=${ARGUS_CONSOLE_URL-http://127.0.0.1:18080/}
 # Tests name a harmless replacement and then need no root.
 systemctl_command=${ARGUS_WATCHDOG_SYSTEMCTL:-systemctl}
 
@@ -52,6 +53,26 @@ record_restart() {
   printf '{"at": %s, "reason": "%s"}\n' "$(date +%s)" "$1" | "${writer[@]}" ||
     echo "argus watchdog could not record the restart" >&2
 }
+
+# The console is a process of its own. One that hangs still looks active to systemd.
+check_console() {
+  [[ -n "$console_url" ]] && "$systemctl_command" is-active --quiet argus-admin || return 0
+  local misses=0 file="$runtime_directory/console-failures"
+  if curl -fsS -m 10 -o /dev/null "$console_url" 2>/dev/null; then
+    printf '0\n' >"$file"
+    return 0
+  fi
+  [[ ! -r "$file" ]] || read -r misses <"$file" || misses=0
+  [[ "$misses" =~ ^[0-9]+$ ]] || misses=0
+  misses=$((misses + 1))
+  echo "argus-admin does not answer ${misses}/${failure_limit}" >&2
+  if ((misses >= failure_limit)); then
+    misses=0
+    "$systemctl_command" restart argus-admin || true
+  fi
+  printf '%s\n' "$misses" >"$file"
+}
+check_console
 
 result=0
 report=$(check 0) || result=$?

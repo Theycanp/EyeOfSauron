@@ -349,8 +349,13 @@ class DigestBuilder:
         if not by_source:
             return None
         event, sources = item.event, tuple(sorted(by_source))
+        summary = event.summary
+        if not summary.strip() or summary == event.title:
+            # The report that names the event may be a bare headline while another one says more.
+            summary = next((report.summary for report in sorted(reports, key=lambda one: -one.published_at)
+                            if report.summary.strip() and report.summary != report.title), summary)
         return DigestCluster(
-            cluster_key=event.event_key, title=event.title, summary=event.summary, score=event.score, importance=event.importance,
+            cluster_key=event.event_key, title=event.title, summary=summary[:4000], score=event.score, importance=event.importance,
             urgency=event.urgency, relevance=event.relevance, confidence=event.confidence, published_at=event.last_seen_at,
             regions=event.regions, topics=event.topics, source_ids=sources,
             observation_ids=tuple(sorted(report.observation_id for report in reports)),

@@ -38,7 +38,8 @@ exit "$code"''')
 [[ "$1" != is-active || ! -e "{self.root}/stopped" ]]''')
         self.environment = {
             **os.environ, "EOS_INSTALL_ROOT": str(self.root), "ARGUS_WATCHDOG_RUNTIME_DIR": str(self.root / "run"),
-            "ARGUS_HEALTH_GATE": str(gate), "ARGUS_WATCHDOG_SYSTEMCTL": str(systemctl), "ARGUS_STATE_DIRECTORY": str(self.state)}
+            "ARGUS_HEALTH_GATE": str(gate), "ARGUS_WATCHDOG_SYSTEMCTL": str(systemctl), "ARGUS_STATE_DIRECTORY": str(self.state),
+            "ARGUS_CONSOLE_URL": ""}
 
     def run_watchdog(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["bash", str(ROOT / "scripts/operations/watchdog.sh")], capture_output=True, text=True,
@@ -67,6 +68,18 @@ exit "$code"''')
         self.assertEqual([1, 1, 1], [self.run_watchdog().returncode for _ in range(3)])
         lines = (self.state / "watchdog-restarts.jsonl").read_text().splitlines()
         self.assertEqual((50, "stopped"), (len(lines), json.loads(lines[-1])["reason"]))
+
+    def test_a_console_that_does_not_answer_is_restarted_alone(self) -> None:
+        self.answers.write_text("0\n")
+        page = self.root / "page"
+        self.environment["ARGUS_CONSOLE_URL"] = page.as_uri()
+        for _ in range(3):
+            self.assertEqual(0, self.run_watchdog().returncode)
+        self.assertEqual("restart argus-admin", self.commands()[-1])
+        page.write_text("ok")
+        for _ in range(4):
+            self.assertEqual("", self.run_watchdog().stderr)
+        self.assertEqual(1, self.commands().count("restart argus-admin"))
 
     def test_unknown_state_is_no_reason_to_restart(self) -> None:
         self.answers.write_text("3\n")

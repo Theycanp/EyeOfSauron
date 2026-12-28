@@ -66,6 +66,18 @@ class DigestReviewTests(unittest.TestCase):
             self.assertEqual(1, len(draft.social))
             self.database.save_digest(draft)
 
+    def test_a_bare_headline_borrows_the_text_of_another_report(self) -> None:
+        item = Observation(
+            source_id="cna", publisher="CNA", dedupe_scope="cna", external_id="2", published_at=datetime.fromtimestamp(EVENING - 7100, UTC),
+            title="Bank of Japan raises rates to 31-year high", summary="The policy rate goes to 1.25 percent, the governor said.", url="https://x.test/2",
+            attributes={"source_kind": "rss", "source_tier": "secondary"})
+        self.database.record_source_success("cna", FeedFetchResult((item,), None, None), RuleSet(()), EVENING - 7000, "eos")
+        self.database.record_source_success("cna", FeedFetchResult((item,), None, None), RuleSet(()), EVENING - 6900, "eos")
+        scheduler = DigestScheduler(DigestConfig(enabled=True, daily_time="20:00", timezone="Asia/Shanghai"), self.database, topic="eos")
+        document = asyncio.run(scheduler.process_once_async(EVENING))
+        assert document is not None
+        self.assertEqual("The policy rate goes to 1.25 percent, the governor said.", document.items[0].summary)
+
 
 class DigestSelectionTests(unittest.TestCase):
     @staticmethod

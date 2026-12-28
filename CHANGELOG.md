@@ -26,6 +26,8 @@ collected in `docs/REQUIREMENTS.md` and compared with what the system really did
   and what was missed.
 - Public dangers at the top of hot lists are weighed for a push.
 - Lianhe Zaobao, Global Times online and Sina Technology, read from their public lists.
+- A fast model reads the whole list of events twice an hour and names what may be one and
+  the same; a second one confirms each pair. Hot topics are tidied the same way.
 - Unusual moves of ten indices, currencies and commodities, without any key.
 - Reminders in one line of Chinese, with weekly, monthly, yearly, working-day and lunar
   rules; “received” and “later” buttons in the notification.
@@ -47,6 +49,7 @@ collected in `docs/REQUIREMENTS.md` and compared with what the system really did
   return as new; official notices carry their first paragraph.
 - Page texts are kept for three weeks unless cited; the database shrinks by about half.
 - One runner for all loops, one bounded way to fetch, one table of console routes.
+- The watchdog also restarts a console that no longer answers.
 - A network outage no longer makes the watchdog restart a healthy engine; a release must
   stay healthy for a minute.
 - Weather days run from 06:00 to 06:00 again, with the chart lines, rain labels, humidity
@@ -58,6 +61,10 @@ collected in `docs/REQUIREMENTS.md` and compared with what the system really did
 - Forward-looking words anywhere made a fact a forecast; “WHO” was read as a question;
   tolls between 1,900 and 2,100 counted as none; an attack at a concert was entertainment.
 - One central-bank decision became several events, one earthquake two.
+- Notices of a ministry were grouped by their formulas instead of their subject, and the
+  load of the server appeared among the news.
+- A turn within half an hour of a push was swallowed; an old toll repeated a day later was
+  taken for a new one; a merge forgot what a digest had printed and the reader had said.
 - Deleting a source removed rules other sources used. A slow place lookup froze the
   console; a busy database gave no answer; the login lock never grew. A source definition
   could send any credential to any host.
