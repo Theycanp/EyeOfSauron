@@ -15,7 +15,7 @@ from .weather import (
     parse_alert_settings, parse_weather_subscription,
 )
 from .weather_blend import DayOutlook, daily_extremes
-from .weather_rules import WeatherMemory
+from .weather_rules import WeatherMemory, warning_stands
 
 if TYPE_CHECKING:
     from .database import Database
@@ -76,7 +76,7 @@ def migrate_weather(database: Database) -> None:
         for row in (connection.execute("SELECT * FROM weather_warning_messages WHERE expires_at>=?", (now - 86400,)).fetchall()
                     if "weather_warning_messages" in tables else ()):
             memory.alerts[str(row["warning_id"])] = {
-                "kind": "earlier", "level": int(row["level"]), "active": row["message_type"] != "cancel",
+                "kind": "earlier", "level": int(row["level"]), "active": False,  # until the provider lists it again
                 "announced": bool(row["announced"]), "expires": int(row["expires_at"]), "title": "天气预警"}
         connection.execute("UPDATE weather_state SET hazard_state_json=?,latest_json=NULL,last_error=NULL,consecutive_failures=0,"
                            "outage_alerted=0,rain_state_date=NULL,rain_expected=NULL", (memory.dump(),))
@@ -366,7 +366,7 @@ class SQLiteWeather:
             "accuracy": self.accuracy(subscription, now),
             "notices": self.recent_notices(subscription, now),
             "warnings": [{"title": entry.get("title", "天气预警"), "level": entry["level"], "expires_at": entry["expires"]}
-                         for entry in memory.alerts.values() if entry.get("active") and int(entry["expires"]) > now],
+                         for entry in memory.alerts.values() if warning_stands(entry, now)],
         }
 
     def enqueue_test(self, *, topic: str, click_url: str, now: int) -> bool:

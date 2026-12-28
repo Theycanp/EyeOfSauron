@@ -525,11 +525,16 @@ def _in_force(entry: Mapping[str, Any], now: int) -> bool:
     return bool(entry.get("active")) and int(entry.get("expires", 0)) > now
 
 
+def warning_stands(entry: Mapping[str, Any], now: int) -> bool:
+    """In force and still on the provider's list; one that vanished without a word has probably ended."""
+    return _in_force(entry, now) and bool(entry.get("listed", True))
+
+
 def official_covers(memory: WeatherMemory, now: int) -> dict[str, int]:
     """Kinds of weather the user has been officially warned of, with the level (yellow is 2)."""
     result: dict[str, int] = {}
     for entry in memory.alerts.values():
-        if entry.get("announced") and _in_force(entry, now):
+        if entry.get("announced") and warning_stands(entry, now):
             result[str(entry["kind"])] = max(result.get(str(entry["kind"]), 0), int(entry["level"]))
     return result
 
@@ -538,13 +543,16 @@ def official_notices(alerts: Sequence[OfficialWeatherAlert], memory: WeatherMemo
                      place: str, zone: ZoneInfo, now: int) -> list[WeatherNotice]:
     """Pass official warnings on: new ones, upgrades and the end, but not the same thing from two offices."""
     notices: list[WeatherNotice] = []
+    listed = {alert.alert_id for alert in alerts}
+    for identifier, entry in memory.alerts.items():
+        entry["listed"] = identifier in listed
     for alert in sorted(alerts, key=lambda item: (item.issued_at, item.alert_id)):
         cancelled = alert.message_type == "cancel"
         known_entry = memory.alerts.get(alert.alert_id)
         if known_entry is not None and known_entry["kind"] == "earlier":
             # Carried over from before schema 33, which did not keep what the warning was about.
             level = official_level(alert)
-            known_entry.update(kind=official_kind(alert), name=_warning_name(alert),
+            known_entry.update(kind=official_kind(alert), name=_warning_name(alert), active=not cancelled,
                                title=f"{_warning_name(alert)}{COLOURS[level]}预警")
         if (not alert.alert_id or alert.alert_id in memory.alerts or alert.issued_at > now + 900
                 or (not cancelled and alert.expires_at <= now) or (cancelled and alert.issued_at < now - 6 * HOUR)):
@@ -556,7 +564,7 @@ def official_notices(alerts: Sequence[OfficialWeatherAlert], memory: WeatherMemo
             entry["active"] = False
         # City and district warn of the same thing under the same name; lightning is not a rainstorm.
         same = [entry for entry in memory.alerts.values() if entry.get("name") == name]
-        others = [entry for entry in same if _in_force(entry, now)]
+        others = [entry for entry in same if warning_stands(entry, now)]
         covered = max((int(entry["level"]) for entry in others if entry.get("announced")), default=0)
         told = any(entry.get("announced") and not entry.get("ended") and int(entry["expires"]) > now - 6 * HOUR
                    for entry in [*prior, *same])
@@ -579,7 +587,7 @@ def official_notices(alerts: Sequence[OfficialWeatherAlert], memory: WeatherMemo
         elif level < known and not covered:
             announce, title = True, f"{name}预警降为{COLOURS[level]} · {place}"
         memory.alerts[alert.alert_id] = {
-            "kind": official_kind(alert), "name": name, "level": level, "active": not cancelled,
+            "kind": official_kind(alert), "name": name, "level": level, "active": not cancelled, "listed": True,
             "announced": not cancelled and (announce or max(known, covered) >= level),
             "expires": max(alert.expires_at, now if cancelled else 0), "title": f"{name}{COLOURS[level]}预警"}
         if not announce:

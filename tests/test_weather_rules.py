@@ -328,10 +328,11 @@ class OfficialTests(unittest.TestCase):
 
     def test_same_warning_from_city_and_district_is_told_once_until_both_end(self) -> None:
         memory, now = self.ready(), at(0, 10)
-        self.assertEqual(1, len(self.send(memory, now, warning("city", now, sender="北京市气象台"))))
-        self.assertEqual([], self.send(memory, now + 1200, warning("district", now + 1200)))
+        city, district = warning("city", now, sender="北京市气象台"), warning("district", now + 1200)
+        self.assertEqual(1, len(self.send(memory, now, city)))
+        self.assertEqual([], self.send(memory, now + 1200, city, district))
         self.assertEqual({"wind": 2}, official_covers(memory, now + 1200))
-        self.assertEqual([], self.send(memory, now + HOUR, warning("x", now + HOUR, message="cancel", supersedes=("city",))))
+        self.assertEqual([], self.send(memory, now + HOUR, district, warning("x", now + HOUR, message="cancel", supersedes=("city",))))
         self.assertEqual({"wind": 2}, official_covers(memory, now + HOUR))
         end = self.send(memory, now + 2 * HOUR, warning("y", now + 2 * HOUR, message="cancel", supersedes=("district",)))
         self.assertEqual(["大风预警已解除 · 昌平"], [notice.title for notice in end])
@@ -340,7 +341,7 @@ class OfficialTests(unittest.TestCase):
     def test_lightning_and_rainstorm_are_different_warnings(self) -> None:
         memory, now = self.ready(), at(0, 14)
         self.send(memory, now, warning("a", now, kind="雷电黄色预警"))
-        sent = self.send(memory, now + 1800, warning("b", now + 1800, kind="暴雨黄色预警"))
+        sent = self.send(memory, now + 1800, warning("a", now, kind="雷电黄色预警"), warning("b", now + 1800, kind="暴雨黄色预警"))
         self.assertEqual(["暴雨黄色预警 · 昌平"], [notice.title for notice in sent])
         self.assertEqual({"thunder": 2, "rain": 2}, official_covers(memory, now + 1800))
 
@@ -372,13 +373,13 @@ class OfficialTests(unittest.TestCase):
         memory, now = self.ready(), at(0, 10)
         self.send(memory, now, warning("a", now))
         self.assertEqual([], self.send(memory, now + 300))
-        self.assertEqual({"wind": 2}, official_covers(memory, now + 300))
+        self.assertEqual({}, official_covers(memory, now + 300))
         self.assertEqual([], self.send(memory, now + 600, warning("a", now)))
 
     def test_warning_carried_over_from_the_old_version_gets_its_name(self) -> None:
         now = at(0, 10)
         memory = WeatherMemory(alerts_ready=True, alerts={"w": {
-            "kind": "earlier", "level": 2, "active": True, "announced": True, "expires": now + HOUR, "title": "天气预警"}})
+            "kind": "earlier", "level": 2, "active": False, "announced": True, "expires": now + HOUR, "title": "天气预警"}})
         self.assertEqual([], self.send(memory, now, warning("w", now - HOUR)))
         self.assertEqual("大风黄色预警", memory.alerts["w"]["title"])
         self.assertEqual({"wind": 2}, official_covers(memory, now))
