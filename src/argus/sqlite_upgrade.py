@@ -21,6 +21,13 @@ def empty_retired_tables(connection: sqlite3.Connection) -> None:
         connection.execute(f"DELETE FROM {table}")
 
 
+def release_machine_events(connection: sqlite3.Connection) -> None:
+    """The load of the server used to be an event, and a line in the digest."""
+    machine = "SELECT r.event_id FROM event_reports r JOIN source_runtime s ON s.source_id=r.source_id WHERE s.kind='host'"
+    connection.execute(f"UPDATE events SET status='closed' WHERE id IN ({machine})")
+    connection.execute("DELETE FROM event_reports WHERE source_id IN (SELECT source_id FROM source_runtime WHERE kind='host')")
+
+
 def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_ai import extend_ai
     from .sqlite_briefs import create_brief_tables
@@ -34,7 +41,7 @@ def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_social import extend_social
 
     return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai, extend_social, create_operations_tables, extend_reminders,
-            create_ingest_tables, create_content_url_index, create_market_tables, empty_retired_tables)
+            create_ingest_tables, create_content_url_index, create_market_tables, empty_retired_tables, release_machine_events)
 
 
 def upgrade_34(database: Database) -> None:

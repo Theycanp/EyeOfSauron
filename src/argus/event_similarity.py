@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -82,10 +83,16 @@ def _norm(values: Mapping[str, float]) -> float:
     return math.sqrt(sum(value * value for value in values.values()))
 
 
+# What every notice of a ministry says, whatever it is about. The words are rare
+# in the news as a whole, so two unrelated notices would look alike.
+_FORMULA_RE = re.compile(
+    "(?:中共中央|国务院)(?:办公厅)?|(?:新闻|新聞)?(?:发言人|發言人)|答记者问|答記者問|有关(?:情况|问题)|关于(?:印发|同意|进一步|做好)?|的(?:通知|批复|公告)$")
+
+
 def vectorize(title: str, summary: str, weights: CorpusWeights, *, issuer: str = "") -> ReportVector:
     """Weight one report. ``issuer`` names an official source that its own
     headlines usually leave out ("Monetary policy decisions")."""
-    features = extract_features(title)
+    features = extract_features(_FORMULA_RE.sub(" ", title))
     head = {token: weights.weight(token) for token in features.tokens}
     for token in extract_features(issuer).names if issuer else ():
         head.setdefault(token, weights.weight(token))

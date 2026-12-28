@@ -2707,7 +2707,9 @@ class Database(ReminderStore, OutboxStore, IngestStore, ContentStore, Operations
             raise ValueError("event projection time range is invalid")
         if since is not None and until is not None and until <= since:
             raise ValueError("event projection time range is invalid")
-        clauses = ["er.id IS NULL", "o.handling IN ('digest', 'immediate')"]
+        # The state of this machine is a message, never an event of the day.
+        clauses = ["er.id IS NULL", "o.handling IN ('digest', 'immediate')",
+                   "o.source_id NOT IN (SELECT source_id FROM source_runtime WHERE kind='host')"]
         params: list[Any] = []
         if since is not None:
             clauses.append("o.published_at >= ?")

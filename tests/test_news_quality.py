@@ -203,6 +203,17 @@ class GroupingTests(unittest.TestCase):
         self.assertGreater(report_similarity(news, issued), report_similarity(news, bare))
 
 
+class OfficialNoticeTests(unittest.TestCase):
+    def test_the_wording_of_notices_says_nothing_about_their_subject(self) -> None:
+        def alike(one: str, other: str) -> float:
+            weights = CorpusWeights()
+            return report_similarity(vectorize(one, "", weights), vectorize(other, "", weights))
+        question = "商务部新闻发言人就对美两起贸易壁垒调查有关情况答记者问"
+        self.assertLess(alike("商务部新闻发言人就美拟签署《2026年出口管制现代化法案》答记者问", question), 0.1)
+        self.assertLess(alike("国务院办公厅关于印发体育强国建设纲要的通知", "国务院办公厅关于印发国家残疾预防行动计划的通知"), 0.1)
+        self.assertGreater(alike(question, "中国商务部：将适时公布对美两起贸易壁垒调查结论"), 0.5)
+
+
 class CoverageModelTests(unittest.TestCase):
     def examples(self) -> list[CoverageExample]:
         shared = [CoverageExample(f"Parliament ousts minister number{index}", 3) for index in range(1100)]

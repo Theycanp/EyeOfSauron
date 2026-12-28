@@ -268,6 +268,11 @@ class EventLinker:
         if handled:
             self.repository.set_state(GROWN, json.dumps(left), now_epoch() if now is None else now)
 
+    async def compare_all(self, now: int) -> None:
+        """Before a digest: whatever still stands twice is asked about once more."""
+        self.repository.set_state(TABLE_READ, "0", now)
+        await self.process_once(now)
+
     async def process_once(self, now: int | None = None) -> int:
         now = now_epoch() if now is None else now
         if self.judge is None or not self.repository.database.ai.load_settings()[0].link_events:

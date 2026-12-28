@@ -162,7 +162,7 @@ class ArgusService:
             # One projector owns the live grouping; digest preparation only
             # asks it to catch up.
             digest_scheduler.builder.projector = self.event_pool
-            digest_scheduler.event_reviewer = self.attention.review_digest_window
+            digest_scheduler.event_reviewer = self._review_day
             digest_scheduler.item_reviewer = self.attention.review_digest_events
             digest_scheduler.collected = self._sources_asked
         self.content_fetcher = content_fetcher
@@ -486,6 +486,10 @@ class ArgusService:
                 )
 
         await self.loops.run("digest", write, pause=60.0)
+
+    async def _review_day(self, since: int, until: int, now: int) -> None:
+        await self.attention.review_digest_window(since, until, now)
+        await self.event_linker.compare_all(now)
 
     async def _maintenance_loop(self) -> None:
         async def clean() -> None:

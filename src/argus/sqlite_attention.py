@@ -207,16 +207,17 @@ class SQLiteAttention:
             "WHERE target.event_key=? ORDER BY a.event_id DESC LIMIT ?", (event_key, limit)))]
 
     def list_leading_events(self, *, since: int, limit: int) -> list[tuple[str, tuple[str, ...], int]]:
-        """The weightiest live events, best first, with up to three of their headlines."""
+        """The weightiest live events, best first, with up to three headlines; Chinese ones, which compare best, first."""
         result = []
         for row in self.connection.execute(
-                "SELECT e.id,e.event_key,e.title,(SELECT COUNT(*) FROM event_reports r WHERE r.event_id=e.id) AS reports FROM events e "
+                "SELECT e.id,e.event_key,e.title,j.headline_zh,(SELECT COUNT(*) FROM event_reports r WHERE r.event_id=e.id) AS reports "
+                "FROM events e LEFT JOIN event_judgements j ON j.event_id=e.id "
                 "WHERE e.last_seen_at>=? AND e.status!='closed' ORDER BY e.score DESC,e.id DESC LIMIT ?", (since, limit)).fetchall():
             if not row["reports"]:
                 continue
             titles = [str(item[0]) for item in self.connection.execute(
                 "SELECT title FROM event_reports WHERE event_id=? ORDER BY published_at DESC,id DESC LIMIT 4", (row["id"],))]
-            result.append((str(row["event_key"]), tuple(dict.fromkeys([str(row["title"]), *titles]))[:3], int(row["reports"])))
+            result.append((str(row["event_key"]), tuple(dict.fromkeys(filter(None, [row["headline_zh"], str(row["title"]), *titles])))[:3], int(row["reports"])))
         return result
 
     def event_report_high_water(self) -> int:

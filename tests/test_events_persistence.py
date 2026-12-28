@@ -233,6 +233,13 @@ class EventPersistenceTests(unittest.TestCase):
         self.assertEqual(1, len(self.database.list_event_reports(existing.event_key)))
         self.assertEqual(1, len(self.database.list_unassigned_event_observations(limit=1)))
 
+    def test_the_state_of_this_machine_is_not_an_event(self) -> None:
+        count = len(self.database.list_unassigned_event_observations(limit=9))
+        self.database.sync_source_runtime([("source-a", "host", True, 60)], {"source-a"}, config_revision=1, now=0)
+        own = self.database.connection.execute("SELECT COUNT(*) FROM observations WHERE source_id='source-a'").fetchone()[0]
+        self.assertGreater(own, 0)
+        self.assertEqual(count - own, len(self.database.list_unassigned_event_observations(limit=9)))
+
     def test_event_projection_repeated_assignment_does_not_create_orphan(self) -> None:
         projector = EventPoolProjector(self.database)
         self.assertEqual(1, projector.project_pending(now=200, limit=50))
