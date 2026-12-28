@@ -5,6 +5,8 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-28
+
 What the owner asked for on 28 December: the markets, only the most important; a busy
 server is no alarm; urgent messages ring at night.
 

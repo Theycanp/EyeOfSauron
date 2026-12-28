@@ -78,6 +78,10 @@ class TriageTests(fixtures.EngineFixture):
         found = {str(row[0]): str(row[1]) for row in self.database.connection.execute("SELECT title,event_key FROM events")}
         self.assertEqual({found["Gilts tumble after failed auction"]: "markets", found["Harbour reopens"]: "news"},
                          self.database.attention.sections(list(found.values())))
+        with self.database.unit_of_work():
+            self.database.connection.execute("""UPDATE events SET topics_json='["economy"]'""")
+        self.assertEqual({"Gilts tumble after failed auction": True, "Harbour reopens": False},
+                         {item.title: item.economic for item in self.database.markets.recent_events(NOW - 86400)}, "the desk's topic does not overrule what was read")
 
     def test_a_known_event_is_decided_again(self) -> None:
         title = "Two new MERS cases reported in Xinjiang"

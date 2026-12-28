@@ -60,10 +60,15 @@ class SQLiteMarkets:
         return [{**row, "unusual": is_unusual(row["symbol"], row["price"], row["change_percent"], row["threshold"])} for row in rows]
 
     def recent_events(self, since: int, *, limit: int = 400) -> list[RecentEvent]:
-        """Events reported since then, the weightiest first, by their Chinese headline where one was written."""
+        """Events reported since then, the weightiest first, by their Chinese headline where one was written.
+
+        ``economic`` is what the first look at the headlines said; the topic of the desk speaks for those it has not read.
+        """
         return [RecentEvent(str(row["headline_zh"] or row["title"]), str(row["title"]), int(row["importance"]), bool(row["economic"]))
                 for row in self.connection.execute(
                     "SELECT e.title,j.headline_zh,COALESCE(j.importance,e.importance) AS importance,"
-                    f"EXISTS(SELECT 1 FROM json_each(e.topics_json) WHERE value IN ({','.join('?' for _ in _ECONOMIC)})) AS economic "
+                    "COALESCE((SELECT 2*SUM(json_extract(o.attributes_json,'$.subject')='markets')>COUNT(json_extract(o.attributes_json,'$.subject')) "
+                    "FROM event_reports r JOIN observations o ON o.id=r.observation_id WHERE r.event_id=e.id),"
+                    f"EXISTS(SELECT 1 FROM json_each(e.topics_json) WHERE value IN ({','.join('?' for _ in _ECONOMIC)}))) AS economic "
                     "FROM events e LEFT JOIN event_judgements j ON j.event_id=e.id WHERE e.last_seen_at>=? AND e.status!='closed' "
                     "ORDER BY COALESCE(j.importance,e.importance) DESC,e.score DESC,e.id DESC LIMIT ?", (*_ECONOMIC, since, limit))]
