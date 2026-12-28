@@ -196,7 +196,9 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.now = at(0, 7.5)
         await self.engine.step()
         self.assertEqual(1, len(self.sent()))
-        self.assertIn("模型估计", self.database.connection.execute("SELECT message FROM alerts").fetchone()[0])
+        message = self.database.connection.execute("SELECT message FROM alerts").fetchone()[0]
+        self.assertIn("空气质量预计达到中度污染（AQI 约 180）", message)
+        self.assertEqual(1, message.count("AQI"), "said once")
 
     async def test_local_hourly_forecast_carries_on_when_the_models_are_away(self) -> None:
         self.forecast.members = RuntimeError("down")
