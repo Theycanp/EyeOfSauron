@@ -258,6 +258,9 @@ class EngineFixture(unittest.TestCase):
     def alerts(self) -> list[sqlite3.Row]:
         return self.database.connection.execute("SELECT * FROM alerts WHERE rule_id='attention.event' ORDER BY id").fetchall()
 
+    def enable_review(self) -> None:
+        self.database.ai.save_settings(AiSettings(review_pushes=True, review_digest=True), expected_revision=0, actor="test", now=NOW)
+
 
 class AttentionEngineTests(EngineFixture):
     def test_important_event_is_pushed_once_and_reaches_the_outbox(self) -> None:
@@ -311,9 +314,6 @@ class AttentionEngineTests(EngineFixture):
         self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0])
         self.assertEqual(0, self.run_once())
         self.assertEqual("suppress", self.database.attention.list_decisions(since=0)[0]["outcome"])
-
-    def enable_review(self) -> None:
-        self.database.ai.save_settings(AiSettings(review_pushes=True, review_digest=True), expected_revision=0, actor="test", now=NOW)
 
     def test_model_review_supplies_headline_and_is_not_repeated(self) -> None:
         self.enable_review()
