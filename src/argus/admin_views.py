@@ -227,6 +227,7 @@ def message_payload(row: Mapping[str, Any]) -> dict[str, Any]:
 LOST_WINDOW = 48 * 3600
 FAILING_TOO_LONG = 24 * 3600
 WEATHER_STALE = 6 * 3600
+PART_FAILING = 3600
 
 
 def _problem(kind: str, text: str, href: str) -> dict[str, str]:
@@ -268,6 +269,9 @@ def problems(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
         return found  # everything below only repeats that nothing is running
     if (missing := _digest_problem(queries, managed, now)) is not None:
         found.append(missing)
+    for part in database.loop_health():
+        if part["failing_since"] and now - int(part["failing_since"]) > PART_FAILING:
+            found.append(_problem("engine", f"{part['label']}已经 {lasting(now - int(part['failing_since']))}没有成功，EOS 会一直重试。", "/#/settings"))
     subscription = database.weather.subscription()
     updated = queries.weather_updated_at(subscription.id)
     if (subscription.daily_enabled or subscription.alerts_enabled) and updated is not None and now - updated > WEATHER_STALE:

@@ -273,7 +273,8 @@ def weather_providers(console: Console, request: Request) -> Reply:
 @route("GET", "/api/reminders", "read")
 def reminders(console: Console, request: Request) -> Reply:
     rows = console.database.list_reminders()
-    return Reply({"reminders": rows, "server_time": request.now, "pagination": {"total": len(rows)}})
+    return Reply({"reminders": rows, "open": console.database.list_open_occurrences(request.now), "server_time": request.now,
+                  "pagination": {"total": len(rows)}})
 
 
 @route("GET", "/api/reminders/occurrences/{occurrence_id}", "read")

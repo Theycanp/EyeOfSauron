@@ -242,6 +242,13 @@ class PageTests(ConsoleTestCase):
         for query in ("category=mail", "limit=0", "limit=101", "before_id=x"):
             self.assertEqual(400, self.call(f"/api/messages?{query}")[0])
 
+    def test_a_line_of_chinese_is_shown_as_a_reminder_before_it_is_saved(self) -> None:
+        status, payload, _ = self.call("/api/reminders/preview", {"text": "每周一 9 点 交周报"}, role="admin")
+        self.assertEqual((200, "交周报"), (status, payload["preview"]["title"]))
+        self.assertEqual(3, len(payload["preview"]["next_times"]))
+        self.assertEqual(400, self.call("/api/reminders/preview", {"text": "交周报"}, role="admin")[0])
+        self.assertEqual([], self.call("/api/reminders", role="viewer")[1]["open"])
+
     def test_a_reminder_message_leads_to_its_confirmation(self) -> None:
         reminder = parse_reminder({"title": "吃药", "message": "早上", "schedule_kind": "once", "run_at": self.now + 60, "timezone": "UTC",
                                    "ack_enabled": True, "repeat_interval_seconds": 60}, self.now)

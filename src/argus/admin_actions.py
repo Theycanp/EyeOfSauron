@@ -22,7 +22,7 @@ from .manual_events import parse_manual_event
 from .notifications import parse_notification_policy, validate_notification_topics
 from .open_meteo import WeatherProviderError
 from .places import PlaceLookupLimited
-from .reminders import parse_reminder
+from .reminders import parse_reminder, preview_reminder
 
 
 def _strings(data: Mapping[str, Any], *names: str) -> list[str]:
@@ -408,6 +408,12 @@ def resolve_place(console: Console, request: Request) -> Reply:
 def save_reminder(console: Console, request: Request) -> Reply:
     reminder = parse_reminder(request.body(), request.now)
     return Reply({"saved": console.database.upsert_reminder(reminder, request.actor, request.now), "restart_required": False})
+
+
+@route("POST", "/api/reminders/preview", "reminders:write")
+def show_reminder(console: Console, request: Request) -> Reply:
+    """What a line such as “每周一 9 点 交周报” would become; nothing is saved."""
+    return Reply({"preview": preview_reminder(request.body(), request.now)})
 
 
 @route("DELETE", "/api/reminders/{reminder_id}", "reminders:write")
