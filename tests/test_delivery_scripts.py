@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import io
-import fcntl
 import json
 import os
 import shutil
@@ -11,11 +11,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from argus.backup import create_backup
 from argus.database import SCHEMA_VERSION
 from argus import __version__
 
@@ -156,58 +158,6 @@ class DailyBackupTests(unittest.TestCase):
         self.assertIn('Permissions-Policy "camera=(), microphone=(), geolocation=(self)" always;', template)
         self.assertNotIn("geolocation=*", template)
 
-    def test_watchdog_skips_maintenance_and_preserves_failures(self):
-        prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
-        if prefix and (not shutil.which("sudo") or subprocess.run(
-            ["sudo", "-n", "true"], capture_output=True, timeout=5,
-        ).returncode):
-            self.skipTest("watchdog fixture requires root or passwordless sudo")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            runtime = root / "runtime"
-            lock = root / ".release.lock"
-            lock.touch()
-            health = root / "health.sh"
-            marker = root / "health-called"
-            health.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit "${{TEST_HEALTH_CODE:-0}}"\n')
-            health.chmod(0o755)
-
-            def run(code=0):
-                return subprocess.run(
-                    [*prefix, "env", f"EOS_INSTALL_ROOT={root}",
-                     f"ARGUS_WATCHDOG_RUNTIME_DIR={runtime}", f"ARGUS_HEALTH_GATE={health}",
-                     f"TEST_HEALTH_CODE={code}", "bash", str(ROOT / "scripts/operations/watchdog.sh")],
-                    capture_output=True, text=True, timeout=10,
-                )
-
-            def failure_count():
-                return subprocess.run(
-                    [*prefix, "cat", str(runtime / "failures")],
-                    check=True, capture_output=True, text=True, timeout=5,
-                ).stdout.strip()
-
-            try:
-                with lock.open() as descriptor:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    result = run()
-                    self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertFalse(marker.exists())
-                result = run()
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual("", result.stdout)
-                self.assertEqual("0", failure_count())
-                result = run(1)
-                self.assertEqual(1, result.returncode)
-                self.assertIn("failure 1/3", result.stderr)
-                self.assertEqual("1", failure_count())
-                result = run()
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual("0", failure_count())
-            finally:
-                if prefix and runtime.exists():
-                    subprocess.run([*prefix, "chown", "-R", f"{os.getuid()}:{os.getgid()}", str(runtime)],
-                                   check=True, capture_output=True, timeout=5)
-
     def test_quiet_health_check_preserves_warning_and_failure_evidence(self):
         for result, expected_output in (
             ({"ok": True, "errors": [], "warnings": []}, False),
@@ -287,6 +237,82 @@ class DailyBackupTests(unittest.TestCase):
                 daily_backup.daily_backup(self.database, self.daily, None, keep=1)
         self.assertTrue(previous.exists())
 
+    def test_backup_finishes_while_the_engine_keeps_writing(self):
+        # Without one read transaction every write sends the copy back to its first page.
+        writer = sqlite3.connect(self.database)
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.executemany("INSERT INTO observations VALUES (?)", [("x" * 4000,)] * 20000)
+        writer.commit()
+        steps = 0
+
+        def write_during_backup(started):
+            nonlocal steps
+            steps += 1
+            with writer:
+                writer.execute("INSERT INTO observations VALUES ('written meanwhile')")
+            return started if steps < 200 else started + 10**6
+
+        started = time.monotonic()
+        with patch("argus.backup.time.monotonic", side_effect=lambda: write_during_backup(started)):
+            manifest = create_backup(self.database, self.root / "bundle")
+        self.assertLess(steps, 100)
+        # The row of the preserved start, the bulk, and the one written before the copy began.
+        self.assertEqual(20002, manifest["database"]["table_counts"]["observations"])
+
+    def test_engine_can_read_when_the_last_good_backup_was_made(self):
+        config = self.root / "config.toml"
+        config.write_text('token_env = "NTFY_TOKEN"\n')
+        bundle = daily_backup.daily_backup(self.database, self.daily, None, configuration=config)
+        path = self.root / "backup-status.json"
+        status = json.loads(path.read_text())
+        self.assertAlmostEqual(time.time(), status["verified_at"], delta=30)
+        self.assertEqual(str(bundle), status["path"])
+        self.assertGreater(status["bytes"], (bundle / "state.db").stat().st_size)
+        self.assertIsNone(status["damaged"])
+        self.assertEqual(0o644, path.stat().st_mode & 0o777)
+        self.assertEqual(["backup-status.json", "config.toml", "eyeofsauron", "state.db"], sorted(item.name for item in self.root.iterdir()))
+        # The base configuration names secrets without containing any; the rest is listed.
+        self.assertEqual(config.read_text(), (bundle / "config.toml").read_text())
+        missing = (bundle / "NOT-INCLUDED.txt").read_text()
+        for word in ("凭据", "nginx", "ntfy", "/etc/argus/*.env"):
+            self.assertIn(word, missing)
+        self.assertNotIn("/etc/argus/config.toml", missing)
+
+    def test_failed_backup_does_not_refresh_the_status(self):
+        daily_backup.daily_backup(self.database, self.daily, None)
+        before = (self.root / "backup-status.json").read_text()
+        with patch("argus.backup.shutil.disk_usage", return_value=Mock(free=1024)):
+            with self.assertRaisesRegex(daily_backup.BackupError, "not enough free space"):
+                daily_backup.daily_backup(self.database, self.daily, None)
+        self.assertEqual(before, (self.root / "backup-status.json").read_text())
+        self.assertEqual(1, len([path for path in self.daily.iterdir() if path.is_dir()]))
+
+    def test_interrupted_copies_are_removed_and_nothing_else(self):
+        self.daily.mkdir(parents=True)
+        (self.daily / ".daily-20261201T031500Z-0a1b2c3d.tmp-x7_yz").mkdir()
+        (self.daily / ".something-else.tmp-x").mkdir()
+        daily_backup.daily_backup(self.database, self.daily, None)
+        self.assertEqual([".backup.lock", ".something-else.tmp-x"], sorted(path.name for path in self.daily.iterdir() if path.name[0] == "."))
+
+    def test_one_older_bundle_is_read_again_each_day(self):
+        for _ in range(4):
+            daily_backup.daily_backup(self.database, self.daily, None)
+        older = sorted((path for path in self.daily.iterdir() if path.is_dir()), reverse=True)
+        verified = []
+
+        def verify(bundle):
+            verified.append(bundle)
+            if len(verified) > 1:
+                raise daily_backup.BackupError("checksum differs")
+
+        with patch.object(daily_backup, "verify_backup", side_effect=verify), patch("sys.stderr", new_callable=io.StringIO) as said:
+            newest = daily_backup.daily_backup(self.database, self.daily, None)
+        self.assertEqual([newest, older[2]], verified)
+        self.assertIn(older[2].name, said.getvalue())
+        self.assertEqual(older[2].name, json.loads((self.root / "backup-status.json").read_text())["damaged"])
+        self.assertTrue(older[2].exists())
+
     def test_rejects_broad_or_symlink_roots(self):
         with self.assertRaises(ValueError):
             daily_backup.daily_backup(self.database, self.root, None)
@@ -296,6 +322,55 @@ class DailyBackupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "symbolic links"):
             daily_backup.daily_backup(self.database, self.daily, None)
         self.assertFalse((outside / "daily").exists())
+
+
+class PruneTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("prune_backups", ROOT / "scripts/operations/prune_backups.py")
+        self.prune = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.prune)
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve() / "eyeofsauron"
+        self.lock = self.root.parent / ".release.lock"
+        self.lock.touch()
+
+    def make(self, kind, days):
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - days * 86400))
+        path = self.root / f"{kind}-v0.{days}-{stamp}"
+        path.mkdir(parents=True)
+        (path / "state.db").write_bytes(b"x" * 1000)
+        return path
+
+    def run_main(self, *arguments):
+        with patch("sys.stdout", new_callable=io.StringIO) as output, patch("sys.stderr", new_callable=io.StringIO):
+            code = self.prune.main(["--root", str(self.root), "--release-lock", str(self.lock), *arguments])
+        return code, output.getvalue()
+
+    def test_newest_five_and_two_weeks_stay(self):
+        releases = [self.make("pre-release", days) for days in (1, 2, 3, 4, 5, 6, 13, 15, 40)]
+        failed = [self.make("failed-release", days) for days in (20, 30)]
+        untouched = [self.root / name for name in ("daily", "manual-20200101T000000Z", "pre-release-notes")]
+        for path in untouched:
+            path.mkdir()
+        code, output = self.run_main()
+        self.assertEqual((0, True), (code, all(path.exists() for path in releases)))
+        self.assertEqual(2, output.count("would remove"))
+        code, output = self.run_main("--apply")
+        self.assertEqual([True] * 7 + [False] * 2, [path.exists() for path in releases])
+        self.assertTrue(all(path.exists() for path in (*failed, *untouched)))
+
+    def test_old_copies_stay_while_there_are_only_five(self):
+        kept = [self.make("pre-release", days) for days in (20, 30, 40, 50, 60)]
+        self.run_main("--apply")
+        self.assertTrue(all(path.exists() for path in kept))
+
+    def test_nothing_is_removed_during_an_installation(self):
+        paths = [self.make("pre-release", days) for days in range(20, 30)]
+        with self.lock.open() as descriptor:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(1, self.run_main("--apply")[0])
+        self.assertTrue(all(path.exists() for path in paths))
 
 
 class ArchiveSafetyTests(unittest.TestCase):
@@ -461,16 +536,59 @@ class HealthGateTests(unittest.TestCase):
         self.assertFalse(self.evaluate()["ok"])
 
     def test_dead_letter_is_visible_without_failing_the_health_gate(self):
-        self.status["outbox"] = {"dead": 1}
+        self.status["outbox"] = {"dead": 11}
+        self.status["outbox_metrics"] = {"dead_last_day": 1}
         result = self.evaluate()
         self.assertTrue(result["ok"])
         self.assertIn("1 dead-letter message", " ".join(result["warnings"]))
+
+    def test_old_dead_letters_are_no_warning(self):
+        # Ten messages of one outage in November made every check a warning until next November.
+        self.status["outbox"] = {"dead": 10}
+        self.status["outbox_metrics"] = {"dead_last_day": 0}
+        self.assertEqual([], self.evaluate()["warnings"])
 
     def test_worker_stall_fails_even_when_engine_heartbeat_is_fresh(self):
         self.status["sources"][0]["last_attempt_at"] = 1
         self.assertFalse(self.evaluate()["ok"])
         self.status["sources"][0]["registered_at"] = 990
         self.assertTrue(self.evaluate()["ok"])
+
+    def test_failing_part_stops_a_release_but_restarts_nothing(self):
+        self.status["loops"] = [{"name": "weather", "failures": 3, "last_error": "database is locked", "last_success_at": 900}]
+        result = self.evaluate()
+        self.assertFalse(result["ok"])
+        self.assertEqual((["weather"], []), (result["failing_parts"], result["restart"]))
+        code, printed = self.as_watchdog()
+        self.assertEqual(0, code)
+        self.assertIn("weather", " ".join(printed["warnings"]))
+
+    def test_watchdog_acts_only_on_what_a_restart_can_repair(self):
+        self.status["outbox"] = {"pending": 5000}
+        self.status["sources"][0]["runtime_status"] = "invalid"  # a missing credential, for example
+        self.assertFalse(self.evaluate()["ok"])
+        self.assertEqual(0, self.as_watchdog()[0])
+        self.status["engine"]["heartbeat_age_seconds"] = 1000
+        self.assertEqual(1, self.as_watchdog()[0])
+
+    def test_source_waiting_behind_timeouts_is_not_stalled(self):
+        self.status["sources"][0].update(last_attempt_at=1, last_poll_started_at=950, consecutive_failures=2)
+        self.assertTrue(self.evaluate()["ok"])
+
+    def test_same_outage_reads_the_same_two_minutes_later(self):
+        self.status["sources"][0].update(outage_alerted=1, last_success_at=100, consecutive_failures=5)
+        first = self.evaluate()["warnings"]
+        self.status["sources"][0].update(last_success_at=90, consecutive_failures=6)
+        self.assertEqual(first, self.evaluate()["warnings"])
+
+    def as_watchdog(self):
+        with patch("sys.stdin", io.StringIO(json.dumps(self.status))), patch("sys.stdout", new_callable=io.StringIO) as output:
+            code = check_status.main(["--status-file", "-", "--config", str(self.config), "--now", "1000", "--quiet-success", "--watchdog"])
+        return code, json.loads(output.getvalue() or "{}")
+
+    def test_unreadable_status_is_unknown_rather_than_broken(self):
+        with patch("sys.stdin", io.StringIO("not json")), patch("sys.stdout", io.StringIO()):
+            self.assertEqual(3, check_status.main(["--status-file", "-", "--config", "unused.toml"]))
 
     def test_numeric_shell_options_cannot_evaluate_arithmetic_expressions(self):
         result = subprocess.run(

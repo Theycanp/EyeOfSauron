@@ -9,8 +9,23 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
-from argus.config import load_config
+from argus.config import AppConfig, SourceConfig, load_config
 from argus.database import SCHEMA_VERSION
+
+# No single pass of any part takes this long, however slow the models are.
+STUCK_SECONDS = 3600
+
+
+def _poll_seconds(source: SourceConfig) -> int:
+    """The longest one poll can take once it holds a connection slot."""
+    return (source.request_timeout_seconds * source.request_attempts
+            + source.retry_base_seconds * ((1 << max(0, source.request_attempts - 1)) - 1))
+
+
+def _queue_seconds(config: AppConfig) -> int:
+    """How long a poll waits for a slot when every other source runs into its timeout."""
+    return sum(_poll_seconds(source) for source in config.sources
+               if source.enabled and source.kind != "host") // max(1, config.service.max_source_concurrency)
 
 
 def evaluate_status(
@@ -36,13 +51,17 @@ def evaluate_status(
         config = load_config(config_path, managed_override=json.loads(active[1]))
     errors: list[str] = []
     warnings: list[str] = []
+    # The part of the errors that a restart can put right. Everything else is
+    # for a person or for the next release: restarting only hides it, and during
+    # an outage it costs the very messages that would report the outage.
+    restart: list[str] = []
     schema = int(status.get("database_schema", -1))
     if schema != SCHEMA_VERSION:
         errors.append(f"database schema is {schema}; running code expects {SCHEMA_VERSION}")
 
     engine = status.get("engine")
     if not isinstance(engine, Mapping):
-        errors.append("engine runtime registration is missing")
+        restart.append("engine runtime registration is missing")
         engine_state = None
         heartbeat_age = None
         applied_revision = None
@@ -57,9 +76,9 @@ def evaluate_status(
             errors.append(f"engine runtime state is {engine_state or 'unknown'}")
         heartbeat_limit = max(60, config.service.heartbeat_interval_seconds * 4)
         if heartbeat_age is None:
-            errors.append("engine heartbeat is missing")
+            restart.append("engine heartbeat is missing")
         elif heartbeat_age > heartbeat_limit:
-            errors.append(
+            restart.append(
                 f"engine heartbeat is stale: age {heartbeat_age}s, limit {heartbeat_limit}s"
             )
 
@@ -75,16 +94,29 @@ def evaluate_status(
         for item in status.get("sources", [])
         if isinstance(item, Mapping) and item.get("source_id")
     }
+    loops = [item for item in status.get("loops", []) if isinstance(item, Mapping)]
+    failing = []
+    for loop in loops:
+        name = str(loop.get("name"))
+        if int(loop.get("failures") or 0):
+            failing.append(name)
+            errors.append(f"part {name} fails on every pass: {loop.get('last_error') or 'unknown error'}")
+        elif name != "sources" and loop.get("busy_since") and now - int(loop["busy_since"]) > STUCK_SECONDS:
+            errors.append(f"part {name} has been busy with one pass for more than an hour")
+
     source_results: list[dict[str, Any]] = []
-    for source in config.sources:
-        if not source.enabled:
-            continue
+    queue_seconds = _queue_seconds(config)
+    outages: list[str] = []
+    stale: list[str] = []
+    activity: list[int] = [int(loop.get("last_success_at") or 0) for loop in loops if loop.get("name") == "sources"]
+    enabled = [source for source in config.sources if source.enabled]
+    # The local host check goes on when every connection hangs, so it proves nothing.
+    remote = [source for source in enabled if source.kind != "host"] or enabled
+    for source in enabled:
         state = states.get(source.id)
         allowed_age = max(
             minimum_source_age,
-            int(source.poll_interval_seconds * source_age_multiplier)
-            + source.request_timeout_seconds * source.request_attempts
-            + source.retry_base_seconds * max(0, source.request_attempts - 1),
+            int(source.poll_interval_seconds * source_age_multiplier) + _poll_seconds(source),
         )
         if state is None:
             errors.append(f"enabled source {source.id} has no persisted runtime state")
@@ -92,28 +124,25 @@ def evaluate_status(
             continue
         last_success = int(state.get("last_success_at") or 0)
         age = now - last_success if last_success else None
-        outage = bool(state.get("outage_alerted"))
         failures = int(state.get("consecutive_failures") or 0)
-        if last_success == 0:
-            warnings.append(f"enabled source {source.id} has never completed successfully")
-        elif age is not None and age > allowed_age:
-            warnings.append(
-                f"enabled source {source.id} is stale: last success {age}s ago, limit {allowed_age}s"
-            )
-        if outage:
-            warnings.append(f"enabled source {source.id} has an open outage")
-        elif failures:
-            warnings.append(f"enabled source {source.id} has {failures} consecutive failure(s)")
+        if state.get("outage_alerted"):
+            outages.append(source.id)
+        elif age is None or age > allowed_age:
+            stale.append(source.id)
         runtime_status = str(state.get("runtime_status") or "")
         last_activity = max(
-            int(state.get("last_attempt_at") or 0),
-            int(state.get("registered_at") or 0),
-        )
+            int(state.get(field) or 0) for field in ("last_poll_started_at", "last_attempt_at", "registered_at"))
+        if source in remote:
+            activity.append(last_activity)
         poll_age = max(0, now - last_activity)
-        poll_limit = max(90, source.poll_interval_seconds * 3)
-        if not last_activity or poll_age > poll_limit:
+        # The next poll starts after the interval, but only when this one has
+        # ended, and in an outage it waits behind the timeouts of all the others.
+        poll_limit = max(90, source.poll_interval_seconds * 3) + _poll_seconds(source) + (
+            queue_seconds if source.kind != "host" else 0)
+        polling = bool(last_activity) and poll_age <= poll_limit
+        if not polling:
             errors.append(
-                f"enabled source {source.id} worker has not polled within {poll_limit}s"
+                f"enabled source {source.id} worker has not started a poll within {poll_limit}s"
             )
         if runtime_status not in {"active", "degraded"}:
             errors.append(
@@ -122,13 +151,23 @@ def evaluate_status(
         source_results.append(
             {
                 "source_id": source.id,
-                "ok": runtime_status in {"active", "degraded"} and bool(last_activity) and poll_age <= poll_limit,
+                "ok": runtime_status in {"active", "degraded"} and polling,
                 "last_poll_age_seconds": poll_age,
                 "last_success_age_seconds": age,
                 "allowed_age_seconds": allowed_age,
                 "consecutive_failures": failures,
             }
         )
+    if remote and activity:
+        # Each finished request counts, also a failed one.
+        limit = 300 + min(source.poll_interval_seconds * 3 + _poll_seconds(source) for source in remote)
+        if now - max(activity) > limit:
+            restart.append(f"no source has been asked for anything within {limit}s")
+    # Without ages or counts, so that the same situation is the same text.
+    if outages:
+        warnings.append(f"sources with an open outage: {', '.join(sorted(outages))}")
+    if stale:
+        warnings.append(f"sources without a recent success: {', '.join(sorted(stale))}")
 
     outbox = status.get("outbox", {})
     if not isinstance(outbox, Mapping):
@@ -136,17 +175,21 @@ def evaluate_status(
         pending = 0
     else:
         pending = int(outbox.get("pending", 0)) + int(outbox.get("sending", 0))
-        dead = int(outbox.get("dead", 0))
+        metrics = status.get("outbox_metrics")
+        dead = int(metrics.get("dead_last_day") or 0) if isinstance(metrics, Mapping) else 0
         if pending > max_pending:
             errors.append(f"outbox has {pending} in-flight messages; limit is {max_pending}")
         if dead:
-            warnings.append(f"outbox has {dead} dead-letter message(s) requiring review")
+            warnings.append(f"outbox has {dead} dead-letter message(s) of the last day")
 
     return {
-        "ok": not errors,
-        "errors": errors,
+        "ok": not errors and not restart,
+        "errors": [*restart, *errors],
+        "restart": restart,
         "warnings": warnings,
         "database_schema": schema,
+        "instance_id": engine.get("instance_id") if isinstance(engine, Mapping) else None,
+        "failing_parts": failing,
         "engine_state": engine_state,
         "engine_heartbeat_age_seconds": heartbeat_age,
         "desired_revision": desired_revision,
@@ -165,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minimum-source-age", type=int, default=300)
     parser.add_argument("--max-pending", type=int, default=1000)
     parser.add_argument("--quiet-success", action="store_true")
+    parser.add_argument("--watchdog", action="store_true",
+                        help="fail only for what a restart can repair and report the rest as warnings")
     args = parser.parse_args(argv)
     try:
         status = (json.load(sys.stdin) if str(args.status_file) == "-" else
@@ -180,14 +225,18 @@ def main(argv: list[str] | None = None) -> int:
             max_pending=args.max_pending,
         )
     except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
-        result = {"ok": False, "errors": [f"cannot evaluate status: {exc}"], "warnings": []}
+        result = {"ok": False, "errors": [f"cannot evaluate status: {exc}"], "warnings": [], "unknown": True}
+    if args.watchdog and "restart" in result:
+        others = [error for error in result["errors"] if error not in result["restart"]]
+        result = {**result, "ok": not result["restart"], "errors": result["restart"], "warnings": [*others, *result["warnings"]]}
     if args.quiet_success and result["ok"] and result.get("warnings"):
         # A source outage should retain its evidence without logging every
         # healthy source on every timer tick. Full failures remain diagnostic.
         result = {key: result[key] for key in ("ok", "errors", "warnings") if key in result}
     if not args.quiet_success or not result["ok"] or result.get("warnings"):
         print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
-    return 0 if result["ok"] else 1
+    # 3: nothing is known, which is no reason to restart anything.
+    return 0 if result["ok"] else 3 if result.get("unknown") else 1
 
 
 if __name__ == "__main__":

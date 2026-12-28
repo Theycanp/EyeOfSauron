@@ -3,8 +3,9 @@ Description=EyeOfSauron event monitoring and ntfy delivery
 Documentation=file:/opt/eyeofsauron/current/docs/OPERATIONS.md
 After=network-online.target ntfy.service
 Wants=network-online.target
+# Saved settings restart the engine too, at most every half minute.
 StartLimitIntervalSec=5min
-StartLimitBurst=5
+StartLimitBurst=15
 
 [Service]
 Type=notify
@@ -20,9 +21,10 @@ EnvironmentFile=-/etc/argus/qweather.env
 ExecStart=/usr/bin/python3 -m argus --config /etc/argus/config.toml run
 Restart=on-failure
 RestartForceExitStatus=75
-RestartSec=10s
+RestartSec=5s
 WatchdogSec=6min
-TimeoutStartSec=30s
+# An upgrade of the database and the regrouping after it run before the engine is ready.
+TimeoutStartSec=5min
 TimeoutStopSec=30s
 UMask=0077
 StateDirectory=argus

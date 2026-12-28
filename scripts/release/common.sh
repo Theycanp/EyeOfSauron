@@ -46,13 +46,19 @@ release_systemctl() {
   fi
 }
 
+# Earlier failed starts count against the next one: after a crash loop systemd
+# would refuse to start even the release that worked.
+start_services() {
+  release_systemctl reset-failed argus argus-admin || true
+  release_systemctl start argus argus-admin
+}
+
 release_health_gate() {
-  local target=$1
-  if [[ -n "$release_drill_root" ]]; then
-    "$release_drill_root/health-gate.sh" --wait-seconds 120
-  else
-    "$target/scripts/operations/health-gate.sh" --wait-seconds 120
-  fi
+  local gate="$1/scripts/operations/health-gate.sh" options=(--wait-seconds 300)
+  # A release up to v0.32 may be the target of a rollback and refuses the second option.
+  ! grep -q -e --stable-seconds "$gate" || options+=(--stable-seconds 60)
+  [[ -z "$release_drill_root" ]] || gate="$release_drill_root/health-gate.sh"
+  "$gate" "${options[@]}"
 }
 
 install_release_units() {
@@ -100,5 +106,9 @@ restore_units() {
 lock_releases() {
   install -d -m 0755 -o root -g root "$install_root"
   exec 8>"$install_root/.release.lock"
-  flock -n 8 || { echo "another release operation is running" >&2; exit 1; }
+  # The watchdog and the daily backup hold this lock for seconds up to minutes.
+  if ! flock -n 8; then
+    echo "waiting for a running health check, backup or release operation" >&2
+    flock -w "${EOS_LOCK_WAIT_SECONDS:-300}" 8 || { echo "another release operation is running" >&2; exit 1; }
+  fi
 }
