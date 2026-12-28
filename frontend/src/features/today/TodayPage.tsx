@@ -48,9 +48,6 @@ function TodayContent({ today }: { today: TodayResponse }) {
       <Link className="read-row today-digest-row" href={hrefTo('digests', digest.digest_key)}><strong>{dateHeading(digest.date)}</strong>
         <ol>{digest.headlines.map((headline) => <li key={headline}>{headline}</li>)}</ol></Link>
     </Section>}
-    {today.social.length > 0 && <Section area="social" title="社会热点" icon={Flame} href={hrefTo('social')} all="全部热点">
-      <ul className="read-list">{today.social.map((topic) => <li key={topic.key}><Link className="read-row" href={hrefTo('social')}><strong>{topic.title}</strong>{topic.reason && <p>{topic.reason}</p>}</Link></li>)}</ul>
-    </Section>}
     {today.markets.length > 0 && <section className="today-section" aria-label="行情">
       <header><h2><LineChart size={17} />行情</h2></header>
       <div className="market-groups">{today.markets.map((group) => <div key={group.id}>
@@ -63,6 +60,9 @@ function TodayContent({ today }: { today: TodayResponse }) {
       <header><h2><CalendarClock size={17} />接下来</h2></header>
       <ul className="agenda-list">{today.agenda.map((item) => <li key={`${item.when} ${item.text}`}><time>{item.when}</time> <span>{item.text}</span></li>)}</ul>
     </section>}
+    {today.social.length > 0 && <Section area="social" title="社会热点" icon={Flame} href={hrefTo('social')} all="全部热点">
+      <ul className="read-list">{today.social.map((topic) => <li key={topic.key}><Link className="read-row" href={hrefTo('social')}><strong>{topic.title}</strong>{topic.reason && <p>{topic.reason}</p>}</Link></li>)}</ul>
+    </Section>}
     <Section area="reminders" title="提醒" icon={BellRing} href={hrefTo('reminders')} all="管理">
       {today.reminders.length > 0 && <ul className="read-list">{today.reminders.map((reminder) => <li key={reminder.id}><Link className="read-row one-line" href={hrefTo('reminders')}><strong>{reminder.title}</strong><time>{shortTime(reminder.next_at)}</time></Link></li>)}</ul>}
       <Link className="button subtle today-new-reminder" href={hrefTo('reminders', null, { new: 1 })}><Plus size={17} />新建提醒</Link>
