@@ -178,7 +178,7 @@ def _huanqiu_rows(text: str) -> list[_Row]:
     return result
 
 
-_FLASH_ROUNDUP_RE = re.compile(r"早餐|要闻汇总|盘前你需要了解|重点关注|收评|速评|点击查看|直播中")
+_FLASH_ROUNDUP_RE = re.compile(r"^提醒[：:]|关注点|早餐|要闻汇总|盘前你需要了解|重点关注|收评|速评|点击查看|直播中")
 _FLASH_FIGURE_RE = re.compile(r"(?:预期|前值|初值)[^。]{0,24}?\d")
 _FLASH_LEADING_RE = re.compile(r"CPI|PCE|非农|失业率|GDP|利率|PPI|PMI|零售销售")
 # Figures of one release arrive one by one within a minute or so.

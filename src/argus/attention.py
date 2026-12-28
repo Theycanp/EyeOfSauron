@@ -31,6 +31,8 @@ class AttentionSettings:
     max_age_minutes: int = 480
     daily_limit: int = 8
     story_cooldown_hours: int = 20
+    # A silent message at eight in the morning about the night's session.
+    market_brief: bool = True
     # Broad headline rules only hint; they no longer notify by themselves.
     # Rules not listed here are explicit subscriptions and still notify directly.
     gated_rules: tuple[str, ...] = (
@@ -49,8 +51,8 @@ class AttentionSettings:
         for name in ("corroborated_publishers", "max_age_minutes", "daily_limit", "story_cooldown_hours"):
             if type(getattr(self, name)) is not int:
                 raise ValueError(f"attention setting {name} must be an integer")
-        if type(self.enabled) is not bool:
-            raise ValueError("attention setting enabled must be a boolean")
+        if type(self.enabled) is not bool or type(self.market_brief) is not bool:
+            raise ValueError("attention switches must be boolean")
         if self.corroborated_score > self.push_score or self.urgent_score < self.push_score:
             raise ValueError("attention scores must satisfy corroborated <= push <= urgent")
         if len(self.gated_rules) > 100 or any(not isinstance(item, str) or not 1 <= len(item) <= 64 for item in self.gated_rules):

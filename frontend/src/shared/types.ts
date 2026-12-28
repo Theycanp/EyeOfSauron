@@ -786,6 +786,7 @@ export interface AttentionSettings {
   max_age_minutes: number
   daily_limit: number
   story_cooldown_hours: number
+  market_brief: boolean
   gated_rules: string[]
 }
 

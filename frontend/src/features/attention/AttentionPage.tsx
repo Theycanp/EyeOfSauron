@@ -63,6 +63,7 @@ export function AttentionPage() {
           {!settings.enabled && <p className="quiet-note">关掉后会退回只看标题的旧规则，误报会明显增多。</p>}
           <div className="attention-grid">{numberFields.map(([name, label, hint, min, max]) => <label key={name}><span>{label}</span>
             <input type="number" min={min} max={max} step="1" aria-label={label} value={settings[name]} disabled={disabled} onChange={(event) => draft.edit({ ...settings, [name]: Number(event.target.value) })} /><small>{hint}</small></label>)}</div>
+          <label className="attention-switch"><input type="checkbox" checked={settings.market_brief} disabled={disabled} onChange={(event) => draft.edit({ ...settings, market_brief: event.target.checked })} /><span>早上 8 点发一条市场早报（不响铃）：隔夜美股、夜里没推送的财经大事、当天要看的数据</span></label>
           <Link className="setting-link" href={hrefTo('weather')}><span>夜间静音{status.data ? quiet ? `：${quiet[0]} 到 ${quiet[1]}` : '：关' : ''}<small>{quiet ? '新闻和天气共用' : '夜里的消息马上响'}，在“天气”页最下面的设置里改</small></span><ChevronRight size={17} /></Link>
           <Link className="setting-link" href={hrefTo('ai')}><span>AI 复核用哪个模型<small>在“AI 模型”页里选</small></span><ChevronRight size={17} /></Link>
         </div>

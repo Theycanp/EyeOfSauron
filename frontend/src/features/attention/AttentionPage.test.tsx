@@ -9,7 +9,7 @@ import { AttentionPage } from './AttentionPage'
 const snapshot: AttentionSnapshot = {
   settings: {
     enabled: true, push_score: 66, corroborated_score: 60, corroborated_publishers: 3, urgent_score: 84, max_age_minutes: 480,
-    daily_limit: 8, story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'],
+    daily_limit: 8, story_cooldown_hours: 20, market_brief: true, gated_rules: ['bloomberg_breaking'],
   },
   revision: 3, window_hours: 48, totals: { push: 1, hold: 4, suppress: 1 }, learned: null, unassessed: 0,
   decisions: [
