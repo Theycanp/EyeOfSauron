@@ -41,15 +41,15 @@ class ManualEventValidationTests(unittest.TestCase):
     def test_parser_rejects_invalid_fields_and_unsafe_links(self) -> None:
         base = {"title": "Event", "summary": "Details"}
         invalid = (
-            ({**base, "importance": True}, "importance"),
-            ({**base, "importance": 6}, "importance"),
-            ({**base, "title": "x" * 181}, "title"),
-            ({**base, "summary": "x" * 5001}, "summary"),
-            ({**base, "region": "x"}, "region"),
-            ({**base, "topic": "not a topic"}, "topic"),
-            ({**base, "source_url": "http://example.com"}, "HTTPS"),
-            ({**base, "source_url": "https://user:pass@example.com"}, "credentials"),
-            ({**base, "source_url": "https://example.com/report#secret"}, "fragment"),
+            ({**base, "importance": True}, "重要程度"),
+            ({**base, "importance": 6}, "重要程度"),
+            ({**base, "title": "x" * 181}, "标题最多 180"),
+            ({**base, "summary": "x" * 5001}, "内容最多 5000"),
+            ({**base, "region": "x"}, "地区"),
+            ({**base, "topic": "not a topic"}, "主题"),
+            ({**base, "source_url": "http://example.com"}, "https:"),
+            ({**base, "source_url": "https://user:pass@example.com"}, "用户名或密码"),
+            ({**base, "source_url": "https://example.com/report#secret"}, "#"),
         )
         for payload, message in invalid:
             with self.subTest(payload=payload), self.assertRaisesRegex(ManualEventError, message):

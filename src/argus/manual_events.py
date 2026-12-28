@@ -28,14 +28,14 @@ class ManualEventSpec:
 
 def _text(value: Any, name: str, *, maximum: int, multiline: bool = False) -> str:
     if not isinstance(value, str):
-        raise ManualEventError(f"{name} must be a string")
+        raise ManualEventError(f"{name}必须是文字。")
     normalized = value.strip()
     if not normalized:
-        raise ManualEventError(f"{name} is required")
+        raise ManualEventError(f"请填写{name}。")
     if len(normalized) > maximum:
-        raise ManualEventError(f"{name} must contain at most {maximum} characters")
+        raise ManualEventError(f"{name}最多 {maximum} 个字。")
     if any(ord(char) < 32 and (not multiline or char not in "\n\t") for char in normalized):
-        raise ManualEventError(f"{name} contains unsupported control characters")
+        raise ManualEventError(f"{name}里有不能保存的特殊字符。")
     return normalized
 
 
@@ -43,23 +43,23 @@ def _source_url(value: Any) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        raise ManualEventError("source_url must be a string")
+        raise ManualEventError("来源链接必须是文字。")
     normalized = value.strip()
     if len(normalized) > 2048:
-        raise ManualEventError("source_url must contain at most 2048 characters")
+        raise ManualEventError("来源链接太长了。")
     if any(ord(char) < 32 or char.isspace() for char in normalized):
-        raise ManualEventError("source_url contains unsupported whitespace")
+        raise ManualEventError("来源链接里不能有空格。")
     try:
         parsed = urllib.parse.urlsplit(normalized)
         _ = parsed.port
     except ValueError as exc:
-        raise ManualEventError("source_url is invalid") from exc
+        raise ManualEventError("来源链接不正确。") from exc
     if parsed.scheme.lower() != "https" or not parsed.hostname:
-        raise ManualEventError("source_url must be an absolute HTTPS URL")
+        raise ManualEventError("来源链接要以 https:// 开头。")
     if parsed.username or parsed.password:
-        raise ManualEventError("source_url must not contain credentials")
+        raise ManualEventError("来源链接里不能带用户名或密码。")
     if parsed.fragment:
-        raise ManualEventError("source_url must not contain a fragment")
+        raise ManualEventError("来源链接里不能有 # 后面的部分。")
     return normalized
 
 
@@ -67,16 +67,16 @@ def parse_manual_event(data: Mapping[str, Any]) -> ManualEventSpec:
     """Normalize an untrusted administration request into a domain value."""
     importance = data.get("importance", 3)
     if not isinstance(importance, int) or isinstance(importance, bool) or not 1 <= importance <= 5:
-        raise ManualEventError("importance must be an integer from 1 to 5")
-    region = _text(data.get("region", "GLOBAL"), "region", maximum=16).upper()
-    topic = _text(data.get("topic", "general"), "topic", maximum=32).lower()
+        raise ManualEventError("重要程度要在 1 到 5 之间。")
+    region = _text(data.get("region", "GLOBAL"), "地区", maximum=16).upper()
+    topic = _text(data.get("topic", "general"), "主题", maximum=32).lower()
     if not _REGION_RE.fullmatch(region):
-        raise ManualEventError("region must be a 2-16 character code")
+        raise ManualEventError("地区代码不正确。")
     if not _TOPIC_RE.fullmatch(topic):
-        raise ManualEventError("topic must be a 2-32 character identifier")
+        raise ManualEventError("主题代码不正确。")
     return ManualEventSpec(
-        title=_text(data.get("title"), "title", maximum=180),
-        summary=_text(data.get("summary"), "summary", maximum=5000, multiline=True),
+        title=_text(data.get("title"), "标题", maximum=180),
+        summary=_text(data.get("summary"), "内容", maximum=5000, multiline=True),
         importance=importance,
         region=region,
         topic=topic,
