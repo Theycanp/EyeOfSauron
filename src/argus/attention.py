@@ -162,7 +162,8 @@ _AI_LEVELS = {1: 8.0, 2: 26.0, 3: 46.0, 4: 66.0, 5: 90.0}
 
 # A second message about the same event needs a real turn, and some distance.
 FOLLOW_UP_AFTER = 600
-FOLLOW_UPS_A_DAY = 3
+# For one story, however many events it was split into; the second needs the gravest kind of news.
+FOLLOW_UPS_A_DAY = 2
 
 
 def toll_exploded(told: int, now_known: int) -> bool:
@@ -254,19 +255,20 @@ def decide_attention(
         # The reader already knows; only another situation is worth a second push.
         told, toll = reported_tolls(reports, previous_push.pushed_at)
         told = max(told, previous_push.toll)
-        turned = judgement is not None and judgement.change >= 3 and judgement.importance >= 4
+        turned = judgement is not None and judgement.change >= 3 and judgement.interrupt and judgement.importance >= 4
         # Numbers speak for themselves unless a model has read them and disagrees.
         exploded = toll_exploded(told, toll) and (judgement is None or judgement.change >= 2)
         unread = judgement is None and any(report.published_at > previous_push.pushed_at for report in fresh)
-        if not turned and not exploded and (score < settings.urgent_score or strongest < previous_push.salience + 15.0):
+        # A stronger headline is mostly another outlet's wording, so without a model that has read
+        # both there is no second message; when it answers again, it is asked.
+        if not turned and not exploded:
             return result("suppress", "本事件已推送过", useful=unread)
-        # A stronger headline alone may be another outlet's wording: give it an hour.
-        if now - previous_push.pushed_at < (FOLLOW_UP_AFTER if turned or exploded else 3600):
+        if now - previous_push.pushed_at < FOLLOW_UP_AFTER:
             return result("hold", "刚推送过，稍后再看是否有变化")
-        if previous_push.times > FOLLOW_UPS_A_DAY:
-            return result("suppress", "今天已多次续报")
+        if previous_push.times > FOLLOW_UPS_A_DAY or (previous_push.times == FOLLOW_UPS_A_DAY and judgement is not None and judgement.importance < 5):
+            return result("suppress", "这件事今天已续报过")
         return result("push", "有重大变化", priority=5 if score >= settings.urgent_score else 4, useful=unread, follow_up=True)
-    if printed_at is not None and not (judgement is not None and judgement.change >= 2):
+    if printed_at is not None and not (judgement is not None and judgement.change >= 3):
         # A digest has told it already. Without a model only news from after it counts.
         if judgement is not None or not any(report.published_at > printed_at for report in fresh):
             return result("suppress", "日报里已经写过，没有重大进展")

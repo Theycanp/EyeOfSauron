@@ -57,11 +57,12 @@ class AttentionPolicyTests(unittest.TestCase):
         for changes in ({"realized": False}, {"kind": "opinion"}, {"kind": "media"}, {"published_at": NOW - 86000}, {"notifiable": False}):
             self.assertEqual("hold", self.decide(report(salience=95, **changes)).outcome, changes)
 
-    def test_reader_is_told_once_unless_the_event_becomes_much_bigger(self) -> None:
+    def test_without_a_model_the_reader_is_told_once(self) -> None:
+        """On 2026-12-28 “markets mixed after the strike” went out as news about the strike."""
         earlier = RecentPush("e", NOW - 7200, 70, 1.0)
-        self.assertEqual("suppress", self.decide(report(salience=75), previous_push=earlier).outcome)
-        self.assertEqual("push", self.decide(report(salience=96), previous_push=earlier).outcome)
-        self.assertEqual("hold", self.decide(report(salience=96), previous_push=replace(earlier, pushed_at=NOW - 600)).outcome)
+        for salience in (75, 96):
+            decision = self.decide(report(salience=salience), previous_push=earlier)
+            self.assertEqual(("suppress", True), (decision.outcome, decision.judgement_useful), "asked once a model answers")
         repeated = [report(index, 70, publisher) for index, publisher in enumerate(("A", "B", "C", "D", "E"), 1)]
         self.assertEqual("suppress", self.decide(*repeated, previous_push=replace(earlier, salience=70)).outcome)
 
@@ -77,7 +78,10 @@ class AttentionPolicyTests(unittest.TestCase):
         self.assertEqual("续报：停火协议破裂", title)
         self.assertTrue(body.startswith("新进展：双方恢复交火"), body)
         self.assertEqual("hold", self.decide(report(salience=70), previous_push=replace(told, pushed_at=NOW - 300), judgement=turn).outcome)
-        self.assertEqual("suppress", self.decide(report(salience=70), previous_push=replace(told, times=4), judgement=turn).outcome)
+        self.assertEqual("suppress", self.decide(report(salience=70), previous_push=told, judgement=replace(turn, interrupt=False)).outcome)
+        outcomes = [self.decide(report(salience=70), previous_push=replace(told, times=times), judgement=replace(turn, importance=importance)).outcome
+                    for times, importance in ((1, 4), (2, 4), (2, 5), (3, 5))]
+        self.assertEqual(["push", "suppress", "push", "suppress"], outcomes, "a second one on a day only for the gravest, a third never")
 
     def test_what_a_digest_told_is_pushed_only_when_it_turns(self) -> None:
         reports = [report(1, 80.0), report(2, 78.0, "FT"), report(3, 76.0, "CNA")]
@@ -86,7 +90,8 @@ class AttentionPolicyTests(unittest.TestCase):
             return decide_attention(reports, now=NOW, settings=AttentionSettings(), judgement=judgement, printed_at=printed).outcome
         self.assertEqual("push", decide(None, change=0))
         self.assertEqual("suppress", decide(NOW - 36000, change=1))
-        self.assertEqual("push", decide(NOW - 36000, change=2))
+        self.assertEqual("suppress", decide(NOW - 36000, change=2), "the next digest is soon enough")
+        self.assertEqual("push", decide(NOW - 36000, change=3))
         # Without a model, only reports from after the digest are news.
         self.assertEqual("suppress", decide(NOW))
         self.assertEqual("push", decide(NOW - 36000))
@@ -212,12 +217,14 @@ class JudgeParsingTests(unittest.TestCase):
 class _Judge:
     def __init__(self, answer: EventJudgement | None, *, resting: bool = False) -> None:
         self.answer, self.resting, self.calls = answer, resting, 0
+        self.told: list[str] = []
 
     def ready(self) -> bool:
         return not self.resting
 
     async def judge(self, candidates, *, purpose, told=()):  # type: ignore[no-untyped-def]
         self.calls += 1
+        self.told = [item.headline for item in told]
         if self.answer is None:
             raise AiUnavailable("quota", "no quota left")
         return {item.event_key: self.answer for item in candidates}, "test-model"
@@ -377,6 +384,36 @@ class AttentionEngineTests(EngineFixture):
         self.assertEqual("印度煤矿爆炸120死", brief["headline"])
         self.assertEqual("死亡人数升至120", brief["developments"][0]["text"])
         self.assertEqual("印度煤矿爆炸18死", brief["developments"][-1]["headline"])
+
+    def test_a_story_split_into_several_events_is_told_as_one(self) -> None:
+        """The strike on Cuba of 2026-12-28 came in as three events and was told five times."""
+        self.enable_review()
+        self.engine.judge = _Judge(EventJudgement(5, True, "美国袭击古巴", "美古直接交火"))
+        self.arrive("Trump says U.S. launched precision strike against Cuba")
+        self.assertEqual(1, self.run_once())
+        first = self.alerts()[0]["event_key"]
+        for step, (title, change, pushed) in enumerate((
+                ("Havana port area hit, Cuban state media confirms attack by U.S. forces", 2, 0),
+                ("Castro government orders full mobilisation after bombing of naval shipyard", 3, 1),
+                ("Missile attack on Guantanamo naval base kills 30 sailors", 3, 1),
+                ("Government in Havana declares war as troops cross demarcation line", 3, 0)), 1):
+            at = NOW + step * 3600
+            self.arrive(title, f"Media {step}", at=at)
+            self.engine.judge = _Judge(EventJudgement(5, True, f"第 {step} 条", "原因", "新进展", change, same_as=first))
+            self.assertEqual(pushed, self.run_once(at + 60), title)
+        self.assertEqual(1, self.engine.judge.calls, "the last was held back by the count, not by its words")
+        self.assertEqual(["美国袭击古巴", "续报：第 2 条", "续报：第 3 条"], [row["title"] for row in self.alerts()])
+
+    def test_a_review_for_the_digest_knows_what_was_pushed(self) -> None:
+        self.enable_review()
+        self.engine.judge = _Judge(EventJudgement(5, True, "美国袭击古巴", "美古直接交火"))
+        self.arrive("Trump says U.S. launched precision strike against Cuba")
+        self.run_once()
+        self.arrive("Turkey declares war on Greece", "FT", at=NOW + 600)
+        self.projector.project_pending(now=NOW + 600)
+        judge = self.engine.judge = _Judge(EventJudgement(5, True, "土耳其向希腊宣战", "北约内部开战"))
+        asyncio.run(self.engine.review_digest_window(NOW - 86400, NOW + 601, NOW + 601))
+        self.assertEqual(["美国袭击古巴"], judge.told)
 
     def test_an_old_toll_repeated_a_day_later_is_no_turn(self) -> None:
         for publisher in ("FT", "Bloomberg", "NYT"):

@@ -5,6 +5,22 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-28
+
+### Changed
+
+- Far fewer follow-ups. A second message about a story needs another stage of it: a decision
+  where there was a rumour, a strike back, a ceasefire, a toll many times higher. Confirmation,
+  a few more casualties, statements, markets and travel advice wait for the digest. Two a day
+  at most, the second only for the gravest news, and none by the rules alone.
+
+### Fixed
+
+- A story that came in as several events is counted as one. The strike on Cuba was told five
+  times on 28 December.
+- A review made for the digest is told what was already pushed; its opinion used to let the
+  same story through as a new one.
+
 ## [0.37.1] - 2026-12-28
 
 ### Fixed
