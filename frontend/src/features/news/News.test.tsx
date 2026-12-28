@@ -70,6 +70,13 @@ describe('EventPage', () => {
     expect(await screen.findByText(words)).toBeVisible()
   })
 
+  it('says what people make of an event that is on the hot lists too', async () => {
+    renderPage(<EventPage eventKey="truce" />, { newsEvent: vi.fn().mockResolvedValue(eventDetail(now)) })
+    const talk = await screen.findByRole('region', { name: '大家在议论' })
+    expect(talk).toHaveTextContent('讨论最多的问题')
+    expect(talk).toHaveTextContent('百度热搜 第 2 · 头条热榜 第 7')
+  })
+
   it('is still useful before anybody has written about the event', async () => {
     renderPage(<EventPage eventKey="truce" />, { newsEvent: vi.fn().mockResolvedValue(eventDetail(now, { brief: null, pushed: [] })) })
     expect(await screen.findByRole('heading', { name: 'US, China Agree to Six-Month Extension of Trade Truce' })).toBeVisible()

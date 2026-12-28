@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from .models import HotEntry
 from .news_assessment import extract_casualties
@@ -54,6 +54,14 @@ def extend_social(connection: sqlite3.Connection) -> None:
                              ("judged_rank", "INTEGER NOT NULL DEFAULT 0"), ("judged_times", "INTEGER NOT NULL DEFAULT 0")):
         if name not in present:
             connection.execute(f"ALTER TABLE hot_topics ADD COLUMN {name} {definition}")
+
+
+def create_topic_links(connection: sqlite3.Connection) -> None:
+    """The news event a topic is about; empty while none was found."""
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS hot_topic_events (topic_id INTEGER PRIMARY KEY REFERENCES hot_topics(id) ON DELETE CASCADE, "
+        "event_key TEXT NOT NULL, looks INTEGER NOT NULL, looked_at INTEGER NOT NULL)")
+    connection.execute("CREATE INDEX IF NOT EXISTS hot_topic_events_event_idx ON hot_topic_events(event_key) WHERE event_key!=''")
 
 
 class SQLiteSocial:
@@ -112,7 +120,7 @@ class SQLiteSocial:
                 other.title, max(other.detail, item.detail, key=len), other.url or item.url)
         return [SocialTopic(
             int(row["id"]), str(row["title"]), str(row["region"]), str(row["state"]), int(row["first_seen_at"]), int(row["last_seen_at"]),
-            tuple(boards[int(row["id"])].values()), row["category"], row["value"], str(row["headline_zh"]), str(row["reason_zh"]), row["judged_by"],
+            tuple(boards[int(row["id"])].values()), row["category"], row["value"], str(row["headline_zh"]), str(row["reason_zh"]), row["judged_by"], row["judged_at"],
         ) for row in rows]
 
     def list_unjudged(self, *, since: int, limit: int) -> list[SocialTopic]:
@@ -173,6 +181,50 @@ class SQLiteSocial:
             self.connection.execute("UPDATE hot_topics SET state='merged',merged_into=?1 WHERE id=?2 OR merged_into=?2", (target_id, topic_id))
             self.connection.execute("UPDATE hot_topics SET first_seen_at=?,last_seen_at=? WHERE id=?", (
                 min(target["first_seen_at"], source["first_seen_at"]), max(target["last_seen_at"], source["last_seen_at"]), target_id))
+
+    # The news about a topic
+    def list_unlinked(self, *, since: int, looked_before: int, looks: int, limit: int) -> list[SocialTopic]:
+        """Accepted topics without an event, those never looked at first."""
+        return self._topics(self.connection.execute(
+            "SELECT t.* FROM hot_topics t LEFT JOIN hot_topic_events l ON l.topic_id=t.id WHERE t.state='accepted' AND t.last_seen_at>=? "
+            "AND (l.topic_id IS NULL OR (l.event_key='' AND l.looks<? AND l.looked_at<=?)) "
+            "ORDER BY l.topic_id IS NOT NULL,t.value DESC,t.id DESC LIMIT ?", (since, looks, looked_before, limit)).fetchall())
+
+    def reported_event(self, topic_id: int) -> str | None:
+        """The event of a topic that was itself handed to the news side."""
+        row = self.connection.execute(
+            "SELECT e.event_key FROM observations o JOIN event_reports r ON r.observation_id=o.id JOIN events e ON e.id=r.event_id "
+            "WHERE o.dedupe_scope='hot_topics' AND o.external_id=?", (str(topic_id),)).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def save_links(self, links: Mapping[int, str], now: int) -> None:
+        with self.database.unit_of_work():
+            self.connection.executemany(
+                "INSERT INTO hot_topic_events(topic_id,event_key,looks,looked_at) VALUES(?,?,1,?) ON CONFLICT(topic_id) DO UPDATE SET "
+                "event_key=excluded.event_key,looks=looks+1,looked_at=excluded.looked_at", [(topic, key, now) for topic, key in links.items()])
+
+    def linked_events(self, topic_ids: Sequence[int]) -> dict[int, str]:
+        """By topic the event that stands for it today; events are merged, and their keys with them."""
+        rows = self.connection.execute(
+            "SELECT topic_id,event_key FROM hot_topic_events WHERE event_key!='' AND topic_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(topic_ids)),)).fetchall()
+        return {int(row[0]): self.database.canonical_event_key(str(row[1])) for row in rows}
+
+    def topics_of_events(self, since: int) -> dict[str, SocialTopic]:
+        """What people say about the events of the last time: the leading topic of each."""
+        topics = self.list_topics(since=since)
+        links = self.linked_events([item.topic_id for item in topics])
+        found: dict[str, SocialTopic] = {}
+        for item in topics:
+            if item.topic_id in links:
+                found.setdefault(links[item.topic_id], item)
+        return found
+
+    def media_count(self, event_keys: Sequence[str]) -> dict[str, int]:
+        """How many publishers report each event; the hot lists themselves are none."""
+        return {str(row[0]): int(row[1]) for row in self.connection.execute(
+            "SELECT e.event_key,COUNT(DISTINCT o.publisher) FROM events e JOIN event_reports r ON r.event_id=e.id JOIN observations o ON o.id=r.observation_id "
+            "WHERE o.source_id!='hot_topics' AND e.event_key IN (SELECT value FROM json_each(?)) GROUP BY e.id", (json.dumps(list(event_keys)),))}
 
     def published_topic_ids(self, *, since: int) -> frozenset[int]:
         """Topics a digest already told the reader about."""

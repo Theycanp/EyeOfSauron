@@ -65,17 +65,24 @@ test('going back returns to the same line of a long list', async ({ page }) => {
   expect(Math.abs(await page.evaluate(() => window.scrollY) - line)).toBeLessThan(5)
 })
 
+/** On a phone the digests are one step further away. */
+async function openDigests(page: Page) {
+  if (!isPhone(page)) return menu(page).getByRole('link', { name: '日报' }).click()
+  await menu(page).getByRole('link', { name: '更多' }).click()
+  await page.getByRole('link', { name: /^日报 每晚/ }).click()
+}
+
 test('the menu closes an open digest and a citation jumps to its item and back', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')
-  await menu(page).getByRole('link', { name: '日报' }).click()
+  await openDigests(page)
   await page.getByRole('link', { name: /12月27日/ }).first().click()
   await expect(page).toHaveURL(/\/digests\/daily%3A2026-12-27$/)
   await page.getByRole('link', { name: '看第 4 条' }).click()
   await expect(page.locator('#item-4')).toBeInViewport()
   await page.goBack()
   await expect(page.getByRole('link', { name: '看第 4 条' })).toBeInViewport()
-  await menu(page).getByRole('link', { name: '日报' }).click()
+  await openDigests(page)
   await expect(page.getByText('共 60 期')).toBeVisible()
   await expect(page.getByRole('article', { name: '日报内容' })).toHaveCount(0)
 })

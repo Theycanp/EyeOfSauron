@@ -16,7 +16,7 @@ from .news_assessment import news_section
 from .event_pool import EventPoolProjector
 from .events import PersistedEventReport
 from .regions import effective_region_weights
-from .social_topics import DigestTopic, present_topic, select_for_digest
+from .social_topics import DigestTopic, one_per_event, present_topic, select_for_digest
 
 
 _COVERAGE_STATUSES = frozenset({"covered", "quiet", "degraded", "stale", "disabled", "unknown"})
@@ -274,7 +274,7 @@ class DigestBuilder:
     def build(self, *, digest_key: str, window: DigestWindow, timezone: str, created_at: int, title: str,
               source_ids: Sequence[str] | None = None) -> DigestDocument:
         items = self.select(digest_key, window, source_ids)
-        social = self._social_topics(window)
+        social = self._social_topics(window, items)
         coverage = source_coverage_from_rows(
             self.repository.list_source_coverage(window.start, window.end, source_ids=source_ids))
         summary = f"今天收录 {len(items)} 条新闻" + (f"、{len(social)} 个社会热点" if social else "") + "。"
@@ -319,10 +319,12 @@ class DigestBuilder:
             note=replace(note, original=cluster.title, reason=judgement.reason_zh, certainty=judgement.certainty,
                          news=judgement.news_zh if told and stored.judged_at > told[1] - 60 else ""))
 
-    def _social_topics(self, window: DigestWindow) -> tuple[DigestTopic, ...]:
+    def _social_topics(self, window: DigestWindow, items: Sequence[DigestCluster]) -> tuple[DigestTopic, ...]:
         store = self.repository.social
         told = store.published_topic_ids(since=window.start - REPEAT_SECONDS)
         topics = [item for item in store.list_topics(since=window.start, until=window.end) if item.topic_id not in told]
+        # A matter that is in the news of this digest needs no second place among the talk.
+        topics = one_per_event(topics, store.linked_events([item.topic_id for item in topics]), told={item.cluster_key for item in items})
         return tuple(present_topic(item) for item in select_for_digest(topics))
 
     def _clusters(self, window: DigestWindow, source_ids: Sequence[str] | None) -> list[DigestCluster]:

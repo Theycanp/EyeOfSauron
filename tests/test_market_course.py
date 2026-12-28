@@ -73,6 +73,10 @@ class CourseTests(unittest.TestCase):
         self.assertEqual(("17.1", True, "正常"), (tile["price"], tile["live"], tile["mood"]["word"]))
         self.assertFalse(price_tile(row("usINX", 7_431.0, 0.7, at(24, 18)), [], at(28, 10))["live"])
 
+    def test_after_the_bell_nothing_is_live_however_fresh_its_time(self) -> None:
+        hong_kong = lambda moment: price_tile(row("r_hkHSI", 22_384.0, -1.4, moment), [], moment + 120)["live"]  # noqa: E731
+        self.assertEqual([True, False], [hong_kong(at(28, 3)), hong_kong(at(28, 10))])
+
 
 class HistoryTests(unittest.TestCase):
     def setUp(self) -> None:

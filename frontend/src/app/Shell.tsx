@@ -12,8 +12,10 @@ import { icons } from './icons'
 import { Page } from './Page'
 import { followVersion } from './version'
 
-const main: PageId[] = ['today', 'digests', 'news', 'social', 'weather', 'messages', 'reminders', 'maintenance']
-const thumb: PageId[] = ['today', 'digests', 'news', 'weather', 'maintenance']
+const main: PageId[] = ['today', 'news', 'social', 'digests', 'weather', 'messages', 'reminders', 'maintenance']
+const thumb: PageId[] = ['today', 'news', 'social', 'weather', 'maintenance']
+/** The talk is the other side of the news, so it hangs below it in the menu. */
+const under: Partial<Record<PageId, PageId>> = { social: 'news' }
 
 /** The page one step up, for everything that is not in the menu itself. */
 function parentOf({ page, item, query }: Route): PageId | null {
@@ -66,5 +68,5 @@ export function Shell({ name, hasUnsaved }: { name: string; hasUnsaved: () => bo
 
 function MenuLink({ page, current, badge = 0 }: { page: PageId; current: boolean; badge?: number }) {
   const Icon = icons[page]
-  return <Link href={hrefTo(page)} aria-current={current ? 'page' : undefined}><Icon size={18} /><span>{pages[page].label}</span>{badge > 0 && <i aria-label={`${badge} 件事要处理`}>{badge}</i>}</Link>
+  return <Link className={under[page] ? 'under' : undefined} href={hrefTo(page)} aria-current={current ? 'page' : undefined}><Icon size={18} /><span>{pages[page].label}</span>{badge > 0 && <i aria-label={`${badge} 件事要处理`}>{badge}</i>}</Link>
 }

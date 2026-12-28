@@ -92,6 +92,14 @@ describe('TodayPage', () => {
     expect(screen.queryByRole('region', { name: '接下来' })).not.toBeInTheDocument()
   })
 
+  it('keeps the talk with the news and marks an event that is both', async () => {
+    show(today(now))
+    const talk = await section('社会热点')
+    expect(talk.previousElementSibling).toBe(await section('其他重要的事'))
+    const rows = within(await section('其他重要的事')).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent?.includes('热议'))).toEqual([false, true, false])
+  })
+
   it('mentions the system only when something needs a hand', async () => {
     const { unmount } = show(today(now))
     await section('推送给你的')

@@ -616,7 +616,16 @@ export interface SocialSnapshot {
   window_hours: number
   server_time: number
   totals: Partial<Record<'new' | 'accepted' | 'rejected' | 'merged', number>>
-  topics: Array<SocialTopic & { original: string; detail: string; last_seen_at: number; reviewed: boolean }>
+  topics: Array<SocialTopic & {
+    original: string
+    detail: string
+    last_seen_at: number
+    reviewed: boolean
+    /** When the reader could first see it here. */
+    listed_at: number
+    /** The event the newsrooms write about, when it is the same matter. */
+    news: { event_key: string; publishers: number } | null
+  }>
 }
 
 export interface DigestProviderAttempt {
@@ -764,6 +773,7 @@ export interface NewsEvent extends JsonRecord {
   created_at?: number
   updated_at?: number
   insight?: EventInsight | null
+  talked?: boolean
 }
 
 export interface EventInsight {
@@ -993,6 +1003,8 @@ export interface TodayEvent {
   publishers: number
   last_at: number
   pushed: boolean
+  /** People are talking about it on the hot lists. */
+  talked: boolean
 }
 
 /** How far and along which line, both axes from 0 to 100; `base` is the height of the price it is compared with. */
@@ -1063,6 +1075,8 @@ export interface EventDetail {
   reports: Array<{ publisher: string; title: string; url: string; published_at: number; official: boolean }>
   pushed: Array<{ id: number; title: string; at: number }>
   section: string
+  /** What people make of it, when it is on the hot lists too. */
+  talk: { topic_id: number; reason: string; heat: number; boards: Array<{ name: string; rank: number }> } | null
   verdict: Verdict | null
 }
 

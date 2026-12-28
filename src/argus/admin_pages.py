@@ -9,7 +9,7 @@ from .admin_context import Console, route
 from .admin_http import HttpError, Reply, Request, bad_query, not_found
 from .admin_queries import DIGEST_KINDS
 from .admin_views import (
-    ai_payload, attention_payload, digest_payload, event_detail, message_payload, news_event_payload, source_report,
+    TALK_SECONDS, ai_payload, attention_payload, digest_payload, event_detail, message_payload, news_event_payload, source_report,
     social_payload, status_payload, today_payload,
 )
 from .ai_models import digest_chain
@@ -86,7 +86,7 @@ def alert(console: Console, request: Request) -> Reply:
     if detail is None:
         raise not_found("找不到这条消息，可能已经过了保存期限。")
     key = console.queries.alert_event_key(identifier)
-    event = event_detail(console.database, console.queries, key) if key is not None else None
+    event = event_detail(console.database, console.queries, key, request.now) if key is not None else None
     return Reply({**detail, "event_key": key, "event": event})
 
 
@@ -117,8 +117,10 @@ def news_events(console: Console, request: Request) -> Reply:
     except ValueError as exc:  # the cursor
         raise bad_query("列表已经变化，请刷新后继续翻页。") from exc
     insights = console.database.attention.event_insights([item.event.event_key for item in page.items])
+    talked = console.database.social.topics_of_events(request.now - max(TALK_SECONDS, hours * 3600))
     return Reply({
-        "events": [{**news_event_payload(item), "insight": insights.get(item.event.event_key)} for item in page.items],
+        "events": [{**news_event_payload(item), "insight": insights.get(item.event.event_key), "talked": item.event.event_key in talked}
+                   for item in page.items],
         "window": {"hours": hours, "since": page.window_since,
                    "until": page.window_until if page.window_until is not None else request.now + 1},
         "sort": sort,
@@ -128,7 +130,7 @@ def news_events(console: Console, request: Request) -> Reply:
 
 @route("GET", "/api/news-events/{event_key}", "read")
 def news_event(console: Console, request: Request) -> Reply:
-    detail = event_detail(console.database, console.queries, request.params["event_key"])
+    detail = event_detail(console.database, console.queries, request.params["event_key"], request.now)
     if detail is None:
         raise not_found("找不到这个事件，可能已经过了保存期限。")
     return Reply(detail)

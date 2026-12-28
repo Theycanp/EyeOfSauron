@@ -34,7 +34,7 @@ export function eventDetail(now: number, change: Partial<EventDetail> = {}): Eve
       { publisher: 'Financial Times', title: 'Washington and Beijing prolong tariff ceasefire as negotiators seek a broader settlement on technology and agriculture', url: 'https://example.com/ft', published_at: now - HOUR, official: false },
     ],
     pushed: [{ id: 1201, title: '中美同意将贸易休战延长六个月', at: now - 2 * HOUR }],
-    ...change,
+    talk: { topic_id: 9, reason: '关税会不会影响手机和汽车价格，是讨论最多的问题。', heat: 64, boards: [{ name: '百度热搜', rank: 2 }, { name: '头条热榜', rank: 7 }] }, ...change,
   }
 }
 
@@ -58,10 +58,10 @@ export function today(now: number, change: Partial<TodayResponse> = {}): TodayRe
     weather: { place: '海淀区', title: '今天多云，明早有小雪', lines: ['-6~3℃，下午北风 4 级', '雪从明早 5 点前后开始，约 2 毫米，上班路上会滑'], as_of: now - 600, warnings: [{ title: '大风蓝色预警', level: 1, ends_at: now + 9 * HOUR }] },
     pushes: [message(now), message(now, { id: 1198, title: '明早有小雪 · 海淀区', message: '雪从 5 点前后开始，到中午停，积雪约 2 厘米。', category: 'weather', event_key: null, created_at: now - 4 * HOUR, delivered_at: now - 4 * HOUR, href: '/events/1198' })],
     events: [
-      { event_key: 'truce', headline: '中美同意将贸易休战延长六个月', original: 'US, China Agree', reason: '为关税谈判争取时间。', importance: 88, section: 'news', publishers: 5, last_at: now - HOUR, pushed: true },
-      { event_key: 'boj', headline: '日本央行把利率提高到 1.25%，为三十多年来最高', original: 'BOJ Raises Rates', reason: '日元走强，日本以外的债券市场也会受影响。', importance: 74, section: 'news', publishers: 4, last_at: now - 5 * HOUR, pushed: false },
-      { event_key: 'riyadh', headline: '利雅得遭导弹袭击，两人死亡', original: 'Missile Hits Riyadh', reason: '冲突扩大到沙特首都，油价和航线可能受影响。', importance: 71, section: 'news', publishers: 3, last_at: now - 6 * HOUR, pushed: false },
-      { event_key: 'hbm', headline: 'SK 海力士提前量产下一代高带宽内存', original: 'SK Hynix Starts HBM4E', reason: 'AI 芯片最紧缺的零件供应会宽松一些。', importance: 60, section: 'technology', publishers: 1, last_at: now - 8 * HOUR, pushed: false },
+      { event_key: 'truce', headline: '中美同意将贸易休战延长六个月', original: 'US, China Agree', reason: '为关税谈判争取时间。', importance: 88, section: 'news', publishers: 5, last_at: now - HOUR, pushed: true, talked: false },
+      { event_key: 'boj', headline: '日本央行把利率提高到 1.25%，为三十多年来最高', original: 'BOJ Raises Rates', reason: '日元走强，日本以外的债券市场也会受影响。', importance: 74, section: 'news', publishers: 4, last_at: now - 5 * HOUR, pushed: false, talked: false },
+      { event_key: 'riyadh', headline: '利雅得遭导弹袭击，两人死亡', original: 'Missile Hits Riyadh', reason: '冲突扩大到沙特首都，油价和航线可能受影响。', importance: 71, section: 'news', publishers: 3, last_at: now - 6 * HOUR, pushed: false, talked: true },
+      { event_key: 'hbm', headline: 'SK 海力士提前量产下一代高带宽内存', original: 'SK Hynix Starts HBM4E', reason: 'AI 芯片最紧缺的零件供应会宽松一些。', importance: 60, section: 'technology', publishers: 1, last_at: now - 8 * HOUR, pushed: false, talked: false },
     ],
     social: [
       { key: 1, title: '某超市用猪肉冒充卤牛腱出售', reason: '以次充好触及食品诚信，也让人质疑日常检查有没有用。', heat: 71 },
@@ -133,7 +133,7 @@ export function newsEvents(now: number): NewsEvent[] {
   return names.map(([event_key, title, headline_zh, reason_zh, publishers, pushed_at], index) => ({
     event_key, title, summary: 'Lawmakers approved the plan by a narrow margin after eleven hours of debate.', score: 4.6 - index * 0.3, importance: 5 - Math.floor(index / 2), urgency: 3, relevance: 4, confidence: 0.9,
     first_seen_at: now - (index + 3) * HOUR, last_seen_at: now - (index + 1) * HOUR, regions: ['GLOBAL'], topics: ['policy'], status: 'active', independent_source_count: publishers, reports: [], report_count: publishers, reports_truncated: false,
-    insight: headline_zh ? { outcome: pushed_at ? 'push' : 'hold', score: 80 - index * 5, reasons: [], pushed_at, ai_importance: 80 - index * 5, headline_zh, reason_zh } : null,
+    talked: index === 0, insight: headline_zh ? { outcome: pushed_at ? 'push' : 'hold', score: 80 - index * 5, reasons: [], pushed_at, ai_importance: 80 - index * 5, headline_zh, reason_zh } : null,
   }))
 }
 
@@ -175,7 +175,8 @@ export function digest(now: number): DigestDetail {
 
 export function social(now: number, hours = 24): SocialSnapshot {
   const topic = (topic_id: number, title: string, reason: string, category: string, value: number, region: 'CN' | 'INTL', heat: number, boards: Array<[string, number]>) => ({
-    topic_id, title, reason, category, value, region, heat, url: 'https://example.com/topic', first_seen_at: now - 5 * HOUR, last_seen_at: now - 300, original: title, detail: `${title}，当地已介入调查。`, reviewed: true,
+    topic_id, title, reason, category, value, region, heat, url: 'https://example.com/topic', first_seen_at: now - 5 * HOUR, last_seen_at: now - 300, listed_at: now - 5 * HOUR, original: title, detail: `${title}，当地已介入调查。`, reviewed: true,
+    news: topic_id === 1 ? null : { event_key: 'truce', publishers: topic_id + 1 },
     boards: boards.map(([name, rank]) => ({ name, rank })),
   })
   return { window_hours: hours, server_time: now, totals: { new: 120, accepted: 3, rejected: 260, merged: 5 }, topics: [
