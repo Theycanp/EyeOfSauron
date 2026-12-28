@@ -5,6 +5,71 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-28
+
+The whole project was audited file by file, with every module checked against 90 days of
+recorded results as well as its code; what the owner had asked for since September was
+collected in `docs/REQUIREMENTS.md` and compared with what the system really did.
+
+### Added
+
+- Every new headline is graded by a cheap model before anything can discard it. On five
+  labelled days the most important reports that a review could see rose from 56 % to 100 %,
+  important ones from 44 % to 84 %, for about 0.007 USD per thousand headlines.
+- Events are followed: the review compares with what the reader was told, writes down what
+  is new, how much changed and whether it is proven. This is the event's timeline, the
+  reason for a follow-up message, and what a later digest prints.
+- Events that continue an earlier one know it, across ten days.
+- News is silent during the quiet hours unless it is worth waking the owner; the morning
+  names what came in once. One quiet-hours setting for everything.
+- After an outage of the push server or of EOS itself the owner is told how long it lasted
+  and what was missed.
+- Public dangers at the top of hot lists are weighed for a push.
+- Unusual moves of ten indices, currencies and commodities, without any key.
+- Reminders in one line of Chinese, with weekly, monthly, yearly, working-day and lunar
+  rules; “received” and “later” buttons in the notification.
+- Checks for an old backup, an expiring certificate, any failed unit and a disk that fills.
+- The console opens on what matters today, can be installed, has a page for every event,
+  every message ever sent, and a record of what each source contributed.
+- `docs/REQUIREMENTS.md`; replays record and reuse real model answers.
+
+### Changed
+
+- The digest is written for the phone: the news in the title, four to seven points, whole
+  lines only. Its day starts where the last digest ended, late arrivals are in the next one,
+  yesterday's entry needs something new, and a failing review cannot stop it.
+- Notification texts are short plain Chinese without rule names, scores or source ids.
+- Messages are retried as long as they are of use, not twelve times.
+- A story told once is not told again under another event or after a day; a turn of events
+  or a toll many times higher is.
+- Corrected or rewritten items count as revisions; items that merely stay listed never
+  return as new; official notices carry their first paragraph.
+- Page texts are kept for three weeks unless cited; the database shrinks by about half.
+- One runner for all loops, one bounded way to fetch, one table of console routes.
+- A network outage no longer makes the watchdog restart a healthy engine; a release must
+  stay healthy for a minute.
+- Weather days run from 06:00 to 06:00 again, with the chart lines, rain labels, humidity
+  and moon phase the owner had asked for; 0.32.0 had dropped them by mistake.
+
+### Fixed
+
+- Digests repeated a headline from an earlier day over newer reports.
+- Forward-looking words anywhere made a fact a forecast; “WHO” was read as a question;
+  tolls between 1,900 and 2,100 counted as none; an attack at a concert was entertainment.
+- One central-bank decision became several events, one earthquake two.
+- Deleting a source removed rules other sources used. A slow place lookup froze the
+  console; a busy database gave no answer; the login lock never grew. A source definition
+  could send any credential to any host.
+- Backups could restart for ever while the engine wrote; a failed backup went unnoticed.
+- A failure that returned within half an hour of “recovered” was never reported.
+
+### Removed
+
+- The regular-expression fact extractor (18 facts from 63,614 reports, two of them wrong),
+  manual fact correction, quality labels, read/ignore marks, digest include/exclude, source
+  weights by hand, per-item model analysis, the prompt editor, the JMA feed, MQTT, and the
+  one-time rollout scripts. None had been used in 90 days. Their tables stay for a rollback.
+
 ## [0.32.1] - 2026-12-28
 
 ### Fixed
