@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,9 +15,10 @@ from argus.config import DigestConfig
 from argus.database import Database
 from argus.digest import DigestWindow
 from argus.digest_schedule import DigestScheduler
-from argus.digest_selection import TECHNOLOGY_PLACES, is_technology, select_digest_clusters
+from argus.digest_selection import PLACES, section_of, select_digest_clusters
 from argus.hot_boards import HotEntry
 from argus.models import FeedFetchResult, Observation
+from argus.news_assessment import news_section
 from argus.rules import RuleSet
 from argus.social_topics import SocialVerdict
 
@@ -90,9 +92,20 @@ class DigestSelectionTests(unittest.TestCase):
         news = [cluster(f"n{number}", words("k", number), 4.0) for number in range(230)]
         technology = [cluster(f"t{number}", f"Nvidia {words('z', number)}", 1.9) for number in range(12)]
         chosen = self.choose([*news, *technology], 50)
-        self.assertEqual((50, TECHNOLOGY_PLACES), (len(chosen), sum(is_technology(item) for item in chosen)))
+        self.assertEqual((50, PLACES["technology"]), (len(chosen), sum(section_of(item) == "technology" for item in chosen)))
         weak = [cluster(f"t{number}", f"Nvidia {words('z', number)}", 0.5) for number in range(12)]
-        self.assertEqual(0, sum(is_technology(item) for item in self.choose([*news, *weak], 50)))
+        self.assertEqual(0, sum(section_of(item) == "technology" for item in self.choose([*news, *weak], 50)))
+
+    def test_the_markets_have_places_too_and_the_first_look_decides_what_belongs_there(self) -> None:
+        def words(prefix: str, number: int) -> str:
+            return " ".join(f"{prefix}{chr(97 + number % 26)}{chr(97 + number // 26)}{letter}" for letter in "qwrty")
+        news = [cluster(f"n{number}", words("k", number), 4.0) for number in range(60)]
+        markets = [replace(cluster(f"m{number}", words("z", number), 2.3), section="markets") for number in range(12)]
+        chosen = self.choose([*news, *markets], 50)
+        self.assertEqual((50, PLACES["markets"]), (len(chosen), sum(section_of(item) == "markets" for item in chosen)))
+        self.assertEqual("markets", section_of(cluster("a", "美国核心PCE物价指数同比3.4%，高于预期", 3.0)))
+        self.assertEqual("news", news_section(["Bank robbery suspect shot"], ["other", "markets", ""]), "a tie belongs nowhere")
+        self.assertEqual("markets", news_section(["Quake hits town"], ["markets", "markets", "other", ""]))
 
     def test_a_double_does_not_cost_other_subjects_their_place(self) -> None:
         first = cluster("a", "Nvidia unveils Rubin GPU for data centres", 2.25)
@@ -114,9 +127,9 @@ class DigestSelectionTests(unittest.TestCase):
     def test_borrowed_technical_words_are_not_technology(self) -> None:
         for title in ("Rockets fired from Gaza hit southern Israel", "火箭弹袭击致以色列三人死亡", "Satellite images show damage at Iranian nuclear site",
                       "Man hacked to death in Delhi", "Amazon rainforest fires reach record"):
-            self.assertFalse(is_technology(cluster("a", title, 3.0)), title)
+            self.assertFalse(section_of(cluster("a", title, 3.0)) == "technology", title)
         for title in ("SpaceX launches rocket with 60 satellites", "Hackers drain $80 million from crypto exchange", "Amazon cloud outage hits banks"):
-            self.assertTrue(is_technology(cluster("a", title, 3.0)), title)
+            self.assertTrue(section_of(cluster("a", title, 3.0)) == "technology", title)
 
 
 

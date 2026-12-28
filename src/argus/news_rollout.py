@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
+from .agenda import agenda_source
 from .news_catalog import NEWS_SOURCE_CATALOG
 
 
@@ -83,6 +84,38 @@ AUDIT_ADDITIONS: tuple[tuple[str, str, int], ...] = (
 )
 
 
+# What the owner asked for on 28 December 2026: rates, bonds, policy, mood and the
+# giants, faster and with the Hong Kong side; see docs/SOURCES.md.
+FINANCE_ADDITIONS: tuple[tuple[str, str, int], ...] = (
+    ("wallstreetcn", "flash", 120), ("cnbc", "economy", 300), ("financial_times", "markets", 300), ("financial_times", "companies", 300),
+    ("rthk", "finance", 300), ("south_china_morning_post", "business", 600), ("hong_kong_exchanges", "news", 900), ("hong_kong_sfc", "press", 900),
+)
+
+
+def plan_finance(current: Mapping[str, Any], *, taken: frozenset[str] = frozenset()) -> tuple[dict[str, Any], dict[str, list[Any]]]:
+    """Add the finance sources; settings that mean nothing any more go."""
+    result = deepcopy(dict(current))
+    sources = result.setdefault("sources", [])
+    changes: dict[str, list[Any]] = {"added": [], "host": []}
+    for source in sources:
+        if source["kind"] == "host" and {"load1", "load_sustain_seconds"} & set(source.get("settings", {})):
+            source["settings"] = {key: value for key, value in source["settings"].items() if key not in ("load1", "load_sustain_seconds")}
+            changes["host"].append(source["id"])
+    present = {source["id"] for source in sources} | taken
+    for entry_id, feed_id, interval in FINANCE_ADDITIONS:
+        source_id = f"{entry_id}_{feed_id}"
+        if source_id not in present:
+            source = NEWS_SOURCE_CATALOG.source_template(
+                entry_id, feed_id, source_id, enabled=True, user_confirmed=True, poll_interval_seconds=interval)
+            sources.append(source)
+            changes["added"].append(source)
+    agenda = agenda_source()
+    if agenda["id"] not in {source["id"] for source in sources} | taken:
+        sources.append(agenda)
+        changes["added"].append(agenda)
+    return result, changes
+
+
 def plan_audit(
     current: Mapping[str, Any], *, state_directory: str = "", console_host: str = "", taken: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Any], dict[str, list[Any]]]:
@@ -108,7 +141,7 @@ def plan_audit(
             settings["max_content_age_seconds"] = feed.max_content_age_seconds
             changes["limits"].append(source["id"])
         if source["kind"] == "host":
-            wanted: dict[str, Any] = {"load_sustain_seconds": 1800, "watch_failed_units": True}
+            wanted: dict[str, Any] = {"watch_failed_units": True}
             if state_directory:
                 wanted["backup_status_file"] = f"{state_directory}/backup-status.json"
             if console_host:

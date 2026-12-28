@@ -69,7 +69,7 @@ function Target({ draft, text, number, provider }: FieldProps & { provider: Prov
     case 'host': return <>
       <label><span>{provider.targetLabel}</span><textarea required value={draft.hostPaths} onChange={text('hostPaths')} /><small>每行一个绝对路径。{provider.targetHint}</small></label>
       <label><span>关键服务</span><textarea value={draft.hostUnits} onChange={text('hostUnits')} placeholder="nginx.service" /><small>每行一个 systemd 单元名。只检查，不会启停服务。</small></label>
-      <div className="form-grid two">{([['hostDisk', '磁盘用到百分之几提醒'], ['hostInode', 'inode 用到百分之几提醒'], ['hostMemory', '内存用到百分之几提醒'], ['hostLoad', '1 分钟负载到多少提醒']] as const).map(([key, label]) => <label key={key}><span>{label}</span><input required type="number" min="1" max={key === 'hostLoad' ? undefined : 100} step="0.1" value={draft[key]} onChange={number(key)} /></label>)}</div>
+      <div className="form-grid two">{([['hostDisk', '磁盘用到百分之几提醒'], ['hostInode', 'inode 用到百分之几提醒'], ['hostMemory', '内存用到百分之几提醒']] as const).map(([key, label]) => <label key={key}><span>{label}</span><input required type="number" min="1" max="100" step="0.1" value={draft[key]} onChange={number(key)} /></label>)}</div>
     </>
     case 'youtube': return <label><span>{provider.targetLabel}</span><input value={draft.target} onChange={text('target')} pattern="UC[\w\-]{20,}" required placeholder="UC 开头的频道 ID" /><small>{provider.targetHint}</small></label>
     case 'x': return <label><span>{provider.targetLabel}</span><input value={draft.target} onChange={text('target')} inputMode="numeric" pattern="[0-9]+" required /><small>{provider.targetHint}</small></label>

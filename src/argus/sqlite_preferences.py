@@ -62,16 +62,24 @@ class SQLitePreferences:
                 "value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
                 (name, json.dumps(value, ensure_ascii=False), now, actor))
 
-    def quiet_hours(self) -> tuple[str, str]:
+    def quiet_setting(self) -> tuple[bool, str, str]:
+        """The owner's choice. Off until switched on: what is urgent at night
+        should ring at night."""
         saved = self.get("quiet_hours")
-        if isinstance(saved, list) and len(saved) == 2 and all(isinstance(item, str) and _CLOCK.fullmatch(item) for item in saved):
-            return saved[0], saved[1]
-        return QUIET_DEFAULT
+        if not (isinstance(saved, list) and len(saved) == 2 and all(isinstance(item, str) and _CLOCK.fullmatch(item) for item in saved)):
+            saved = QUIET_DEFAULT
+        return self.get("quiet_enabled") is True, saved[0], saved[1]
 
-    def set_quiet_hours(self, start: str, end: str, actor: str, now: int) -> None:
+    def quiet_hours(self) -> tuple[str, str]:
+        """The hours that hold now; equal times while they are switched off."""
+        enabled, start, end = self.quiet_setting()
+        return (start, end) if enabled else (start, start)
+
+    def set_quiet_hours(self, start: str, end: str, actor: str, now: int, *, enabled: bool = True) -> None:
         if not _CLOCK.fullmatch(start) or not _CLOCK.fullmatch(end):
             raise ValueError("quiet hours must be written as HH:MM")
         self.set("quiet_hours", [start, end], actor, now)
+        self.set("quiet_enabled", enabled, actor, now)
 
 
 class _Joined:

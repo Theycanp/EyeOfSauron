@@ -13,7 +13,7 @@ export interface ProviderDefinition {
 }
 
 export const providerRegistry: Record<SourceKind, ProviderDefinition> = {
-  host: { kind: 'host', label: '主机健康', description: '磁盘、内存、负载和关键服务', defaultSection: 'Host', targetLabel: '检查路径', targetHint: '只检查，不会改动任何东西。', icon: Server },
+  host: { kind: 'host', label: '主机健康', description: '磁盘、内存和关键服务', defaultSection: 'Host', targetLabel: '检查路径', targetHint: '只检查，不会改动任何东西。', icon: Server },
   official_list: { kind: 'official_list', label: '官方公告', description: '没有 RSS 的政府及公共机构公告', defaultSection: 'Policy', targetLabel: '官方公告列表地址', targetHint: '只提取指定目录下带日期的公告链接；网站改版或列表变空时会告诉你。', icon: Rss },
   hot_board: { kind: 'hot_board', label: '平台热榜', description: '社会热点的来源，从目录里添加', defaultSection: '热榜', targetLabel: '热榜地址', targetHint: '每个平台的格式不同，只能从目录添加。', icon: Flame },
   rss: { kind: 'rss', label: 'RSS / Atom', description: '新闻网站、博客和公告', defaultSection: 'News', targetLabel: '官方 RSS / Atom 地址', targetHint: '只接受 HTTPS；付费墙来源只保存标题、摘要和链接。', icon: Rss },
@@ -71,7 +71,6 @@ export interface SourceDraft {
   hostDisk: number
   hostInode: number
   hostMemory: number
-  hostLoad: number
 }
 
 function generatedId(): string {
@@ -110,7 +109,7 @@ export function createSourceDraft(kind: SourceKind): SourceDraft {
     passwordEnv: 'IMAP_PASSWORD',
     search: 'ALL',
     timezone: browserZone,
-    hostPaths: '/', hostUnits: '', hostDisk: 90, hostInode: 90, hostMemory: 90, hostLoad: 8,
+    hostPaths: '/', hostUnits: '', hostDisk: 90, hostInode: 90, hostMemory: 90,
   }
 }
 
@@ -146,7 +145,6 @@ export function editSourceDraft(source: ManagedSource, rule: ManagedRule | null)
     draft.hostDisk = settingNumber(settings, 'disk_used_percent', 90)
     draft.hostInode = settingNumber(settings, 'inode_used_percent', 90)
     draft.hostMemory = settingNumber(settings, 'memory_used_percent', 90)
-    draft.hostLoad = settingNumber(settings, 'load1', 8)
   }
   if (source.kind === 'rss' || source.kind === 'official_list') {
     draft.target = source.url || ''
@@ -228,7 +226,6 @@ export function serializeSource(draft: SourceDraft): ManagedSource {
     settings.disk_used_percent = Number(draft.hostDisk)
     settings.inode_used_percent = Number(draft.hostInode)
     settings.memory_used_percent = Number(draft.hostMemory)
-    settings.load1 = Number(draft.hostLoad)
   } else if (draft.kind === 'hot_board') {
     const reference = draft.originalSource || draft.templateSource
     if (!reference?.url) throw new Error('热榜只能从目录添加')

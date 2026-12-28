@@ -161,7 +161,7 @@ Europe, The Times of Israel, Al Arabiya, Arab News, IMF, OPEC, NHC and China Cus
 `activate_news_sources.py --audit` applies the configuration part (idempotent, operator
 choices are kept): JMA retired; freshness limits for the feeds that had none; the source
 `market_quotes` with its rule `market_moves`; the server checks for backup, certificate,
-failed units and a half-hour patience for load.
+and failed units.
 
 **One item, one decision.** `sqlite_ingest.py` sorts every listed item before it takes the
 write lock: *new*, *revised*, *seen* or *too old*.
@@ -190,13 +190,62 @@ becomes the summary of announcements that arrive as bare titles. Not fetched: US
 pages, Commission fact sheets, and any site that refused five pages in a row (tried again
 after a week). The same short text behind several addresses is a notice, not a text.
 
-**Market quotes** (`quotes.py`) need no key. Tencent's quote service and the public
-statistics of the Coinbase exchange answer automated readers. Sina refuses them (403) and
-Stooq excludes them in robots.txt, so neither is used. Thresholds for each instrument come
-from five years of daily closes; the table is in the module.
+**Market prices** (`quotes.py`) need no key. Three services are asked every five minutes and
+each may fail alone: Tencent's quote service (indices, the largest companies, exchange rates,
+oil, gold), the quote service behind CNBC's own pages (government bonds, VIX, dollar index)
+and the public statistics of the Coinbase exchange. Sina refuses automated readers (403) and
+Stooq excludes them in robots.txt, so neither is used. The robots.txt of CNBC's quote host
+itself answers 403, so it neither allows nor forbids anything.
+
+- `market_watch.py` holds the list in its groups and the threshold of each instrument, with
+  the table of five years of daily prices behind it: about four messages a year for an index
+  or a yield, about three for a company. Yields move in basis points; VIX is told at 30, 40
+  and 50.
+- `market_moves.py` gathers. The first unusual move goes out at once, the next ones together
+  an hour later. Twice the threshold and the index of a market not named yet break through. A company falling with its index, or
+  a second bond of one country, makes no message of its own.
+- Replayed over January 2022 to December 2026: 50 messages a year with one look at every
+  close (42 days a year with any), about 77 with an invented path between the day's open,
+  high, low and close (51 days a year); 2022 alone has twice as many as the years after it.
+- Below the prices stand at most two headlines of the last twelve hours that name what moved,
+  or the weightiest economic ones. They are called news of the same hours, never the cause.
+
+**Agenda** (`agenda.py`, kind `agenda`) is what comes next, not news: it brings no reports and
+no events, and its failures are shown on the console only. Both parts are the public calendar
+of wallstreetcn.com, already in Chinese and by Beijing's clock. The economic calendar is asked
+every two hours. Kept are figures its editors grade 3 or higher for the large economies (4 for
+others), with what the market expects, and of the events those that move prices: decisions and
+speeches of central banks, Treasury auctions, holidays of the exchanges, tariffs and export
+controls, index changes, occasions of the giants. The dates of company reports are read once a
+day and kept for about twenty companies named in the module. Where only the day is known the
+text claims no hour. The result is the preference `agenda`, replaced with every good reading.
+
+Tried before it: the calendar of faireconomy.media (English, without auctions, China's figures
+graded low) and Nasdaq's earnings calendar (its robots.txt never answered, nor, at times, the
+service itself).
 
 Removed from the catalogue because they never worked for this collector: WHO headquarters
 (stopped in February 2026), the Australian Prime Minister (403) and UN OCHA (406).
+
+## 2026-12-28: the markets
+
+The owner follows the world's markets and wants the most important only: rates, bonds,
+policy and its tools, macro figures, the mood, and companies of the largest size.
+`activate_news_sources.py --finance` adds, idempotently:
+
+| Source | Every | What it is for |
+|---|---|---|
+| 华尔街见闻 重要快讯 (`wscn_flash`) | 2 min | the fastest Chinese desk. Its editors grade each flash; only grades 2 and 3 are kept, about 40 of 280 a day. All figures of one release (same minute, same country) become one report, sent once the minute is 90 seconds old |
+| CNBC Economy; FT Markets, Companies | 5 min | policy and markets from desks that explain |
+| 香港电台 财经; SCMP Business | 5, 10 min | the Hong Kong side |
+| 香港交易所; 香港证监会 | 15 min | first-hand rules of the Hong Kong market |
+
+Looked at and left out: Sina's 7×24 list and 10jqka (ungraded, a thousand lines a day,
+mostly answers of small companies to investors), 财联社 (needs a signed request), Jin10
+(needs a key of its app), the U.S. Bureau of Labor Statistics (refuses automated readers
+after the first request; the flashes carry its figures with the expectation beside them),
+CSRC (its public list has stood still since 2021), Eastmoney quotes (closed by robots.txt),
+Yahoo, Investing.com and MarketBeat (gone, or stock tips).
 
 ## 2026-09-15 additions
 

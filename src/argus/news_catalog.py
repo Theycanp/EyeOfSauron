@@ -247,6 +247,8 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
         (
             _feed("world", "World", "World", "https://www.ft.com/world?format=rss", "www.ft.com"),
             _feed("global_economy", "Global Economy", "Global Economy", "https://www.ft.com/global-economy?format=rss", "www.ft.com"),
+            _feed("markets", "Markets", "Markets", "https://www.ft.com/markets?format=rss", "www.ft.com"),
+            _feed("companies", "Companies", "Companies", "https://www.ft.com/companies?format=rss", "www.ft.com"),
         ),
         "https://www.ft.com/world?format=rss",
         "Official FT RSS-format endpoints; full articles remain subject to FT access controls.",

@@ -24,6 +24,7 @@ export interface WeatherAlertSettings {
   evening_enabled: boolean
   evening_time: string
   nowcast_enabled: boolean
+  quiet_enabled: boolean
   quiet_start: string
   quiet_end: string
   cold_drop: number
@@ -668,6 +669,8 @@ export interface DigestRun {
 }
 
 /** What the review said about an entry when the digest was made. */
+export type NewsSection = 'news' | 'markets' | 'technology'
+
 export interface DigestNote {
   original: string
   reason: string
@@ -675,13 +678,13 @@ export interface DigestNote {
   news: string
   told: string
   certainty: Certainty
-  section: 'news' | 'technology'
+  section: NewsSection
 }
 
 export interface DigestItem extends JsonRecord {
   note?: DigestNote | null
   cluster_key: string
-  section?: 'news' | 'technology'
+  section?: NewsSection
   /** Stable event identity when the event-centric digest projection is enabled. */
   event_key?: string
   event_id?: string
@@ -783,6 +786,7 @@ export interface AttentionSettings {
   max_age_minutes: number
   daily_limit: number
   story_cooldown_hours: number
+  market_brief: boolean
   gated_rules: string[]
 }
 
@@ -956,7 +960,7 @@ export interface StatusResponse {
   revision: number
   problems: ConsoleProblem[]
   counts: { sources: number; failing: number; pending: number }
-  quiet_hours: [string, string]
+  quiet_hours: [string, string] | null
 }
 
 /** One notification that was sent, or is about to be. */
@@ -1003,7 +1007,9 @@ export interface TodayResponse {
   pushes: Message[]
   events: TodayEvent[]
   social: Array<{ key: string | number; title: string; reason: string; heat: number }>
-  markets: Array<{ name: string; price: number; change: number; unusual: boolean }>
+  /** Prices as they are read; the server knows which of them are yields. */
+  markets: Array<{ id: string; name: string; items: Array<{ name: string; price: string; change: string; unusual: boolean }> }>
+  agenda: Array<{ when: string; text: string }>
   digest: { digest_key: string; date: string; title: string; headlines: string[] } | null
   reminders: Array<{ id: string; title: string; next_at: number }>
   problems: ConsoleProblem[]

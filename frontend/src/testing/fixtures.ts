@@ -1,6 +1,6 @@
 import { weatherStatus } from '../features/weather/weatherFixture'
 import type {
-  AlertDetailResponse, ConfigResponse, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
+  AlertDetailResponse, ConfigResponse, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, NewsSection, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
   SourceReport, StatusResponse, TodayResponse,
 } from '../shared/types'
 
@@ -9,7 +9,7 @@ const HOUR = 3600
 const DAY = 86400
 
 export function status(now: number, change: Partial<StatusResponse> = {}): StatusResponse {
-  return { version: 'test', now, engine: { state: 'running', heartbeat_age_seconds: 4 }, revision: 27, problems: [], counts: { sources: 44, failing: 0, pending: 0 }, quiet_hours: ['23:00', '07:00'], ...change }
+  return { version: 'test', now, engine: { state: 'running', heartbeat_age_seconds: 4 }, revision: 27, problems: [], counts: { sources: 44, failing: 0, pending: 0 }, quiet_hours: null, ...change }
 }
 
 export function message(now: number, change: Partial<Message> = {}): Message {
@@ -38,6 +38,11 @@ export function eventDetail(now: number, change: Partial<EventDetail> = {}): Eve
   }
 }
 
+/** “名称 价格 涨跌”, with an exclamation mark behind an unusual move. */
+function quotes(...rows: string[]): TodayResponse['markets'][number]['items'] {
+  return rows.map((row) => { const [name, price, change, mark] = row.split(' '); return { name: name!, price: price!, change: change!.replace('_', ' '), unusual: mark === '!' } })
+}
+
 export function today(now: number, change: Partial<TodayResponse> = {}): TodayResponse {
   return {
     generated_at: now,
@@ -55,7 +60,18 @@ export function today(now: number, change: Partial<TodayResponse> = {}): TodayRe
       { key: 3, title: '一名外籍厨师下班途中遇害', reason: '个案背后是移民劳动者的安全处境。', heat: 48 },
     ],
     digest: { digest_key: 'daily:2026-12-27', date: '2026-12-27', title: '每日情报摘要', headlines: ['利雅得遭导弹袭击', '规模以上工业企业利润增长 14.8%', 'SK 海力士提前量产 HBM4E', '欧盟通过新的移民规则', '黎巴嫩旅行建议更新'] },
-    markets: [{ name: '上证指数', price: 3354.36, change: -3.21, unusual: true }, { name: '美元兑人民币', price: 6.6841, change: 0.05, unusual: false }],
+    markets: [
+      { id: 'indices', name: '股指', items: quotes('上证 3,553 -0.1%', '沪深300 3,903 0.0%', '恒指 22,461 -1.0%', '恒生科技 3,523 -2.7%', '日经 59,847 -0.7%', '韩国KOSPI 5,141 -2.0%', '标普500 7,431 +0.7%', '纳斯达克 25,187 +0.6%') },
+      { id: 'giants', name: '巨头', items: quotes('苹果 345.7 +0.9%', '微软 466.6 +1.4%', '谷歌 292.9 +1.2%', '亚马逊 274.2 +0.4%', 'Meta 736.9 +0.9%', '英伟达 124.6 -12.1% !', '特斯拉 393.5 -0.1%', '台积电 348.1 -0.5%', '腾讯 352.6 -1.8%', '阿里巴巴 81.95 -2.1%') },
+      { id: 'yields', name: '国债收益率', items: quotes('2年期美债 4.84% -2_基点', '10年期美债 5.01% -2_基点', '30年期美债 5.42% -1_基点', '10年期日债 2.81% +10_基点 !', '30年期日债 4.01% +1_基点', '10年期德债 3.26% +1_基点', '10年期英债 5.03% 0_基点', '10年期中债 1.55% +1_基点') },
+      { id: 'rates', name: '汇率与商品', items: quotes('美元兑人民币 6.68 +0.1%', '美元兑日元 162.2 +0.2%', '美元指数 106.3 +0.2%', '布伦特原油 88.27 +0.1%', '黄金 3,609 -0.8%', '比特币 48,293 -1.9%') },
+      { id: 'mood', name: '情绪', items: quotes('恐慌指数 14.8 0.0%') },
+    ],
+    agenda: [
+      { when: '21:30', text: '美国 CPI：同比预期 3.4%，前值 3.6%；核心同比预期 3.1%；核心环比预期 0.3%' },
+      { when: '凌晨 03:00', text: '美联储利率决议：预期 4.75%，前值 5.00%' },
+      { when: '凌晨美股收盘后', text: '微软、Meta、特斯拉公布财报' },
+    ],
     reminders: [{ id: 'rem_1', title: '交供暖费', next_at: now + 20 * HOUR }],
     problems: [], ...change,
   }
@@ -123,7 +139,7 @@ export function digestPage(before: string | null = null): DigestPage {
 
 export function digest(now: number): DigestDetail {
   const note = (change: Partial<DigestNote>): DigestNote => ({ original: '', reason: '', news: '', told: '', certainty: 'confirmed', section: 'news', ...change })
-  const item = (event_key: string, title: string, summary: string, section: 'news' | 'technology', publisher: string, more: object = {}) => ({
+  const item = (event_key: string, title: string, summary: string, section: NewsSection, publisher: string, more: object = {}) => ({
     cluster_key: event_key, event_key, title, summary, section, score: 4.2, importance: 4, urgency: 3, relevance: 4, confidence: 0.9,
     reports: [{ source_id: publisher, publisher, source_tier: 'secondary' as const, relation: 'primary', url: `https://example.com/${event_key}`, title }], ...more,
   })

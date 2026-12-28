@@ -19,3 +19,8 @@ tests announcement parsing, not account eligibility or reset completion.
 `state-v0.32.sql` is a small database written by the released v0.32.1 code (schema 33);
 the upgrade tests and the release drill load it. The place in it is invented.
 `tibo-reset-profile.json` is the source and rule of the subscription in `docs/TIBO_RESETS.md`.
+
+`markets/` holds answers of the public services behind the prices and the agenda, captured on
+2026-12-28 and cut to a few entries and fields: `cnbc-quotes.json` (yields, VIX, dollar index),
+`economic-calendar.json` and `earnings.json` (the calendar of wallstreetcn.com). Figures are
+as they were answered.

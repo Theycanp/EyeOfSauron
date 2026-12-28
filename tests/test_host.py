@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 from argus.config import ConfigError, SourceConfig, _parse_rule, parse_source_config
 from argus.database import Database
-from argus.host import Reading, _matches, _show_units, advance, unit_readings
+from argus.host import Reading, _matches, _show_units, _stalled, advance, unit_readings
 from argus.host import HostHealthCollector
 from argus.models import SourceState
 from argus.rules import RuleSet
@@ -29,7 +29,7 @@ def usage(percent: float, total: int = 500 * GB) -> Mock:
 
 
 class HostCase(unittest.TestCase):
-    settings: dict[str, Any] = {"paths": [], "load1": 6, "load_sustain_seconds": 300}
+    settings: dict[str, Any] = {"paths": []}
 
     def setUp(self) -> None:
         self.source = SourceConfig(
@@ -38,9 +38,11 @@ class HostCase(unittest.TestCase):
             retry_base_seconds=1, max_response_bytes=1024, settings=dict(self.settings))
         self.state = SourceState("host_test", True, None, None, None, None, 0, False, None)
 
-    def poll(self, seconds: int, *, load: float | None = 1.0, memory: float | None = 10.0, **patches: Any):  # type: ignore[no-untyped-def]
+    def poll(self, seconds: int, *, stalled: dict[str, float | None] | None = None, memory: float | None = 10.0, **patches: Any):  # type: ignore[no-untyped-def]
+        waits: dict[str, float | None] = {"memory": 0.0, "io": 0.0, "own": 0.0, **(stalled or {})}
+        patches.setdefault("_service_seconds", {})
         with patch("argus.host.datetime") as clock, patch("argus.host._mem_percent", return_value=memory), \
-                patch("argus.host.os.getloadavg", **({"side_effect": OSError} if load is None else {"return_value": (load, 0, 0)})):
+                patch("argus.host._stalled", side_effect=lambda resource, kind, group=None: waits["own" if group else resource]):
             clock.now.return_value = datetime.fromtimestamp(START + seconds, UTC)
             active = [patch(f"argus.host.{name}", **({"side_effect": value} if isinstance(value, type) else {"return_value": value}))
                       for name, value in patches.items()]
@@ -61,64 +63,79 @@ class HostCase(unittest.TestCase):
         self.source = replace(self.source, settings={**self.source.settings, **settings})
 
 
-class LoadTests(HostCase):
-    def test_short_spike_says_nothing(self) -> None:
-        for seconds, load in ((0, 6.4), (60, 6.5), (102, 2.0), (180, 6.6), (240, 1.0)):
-            self.assertEqual([], self.titles(seconds, load=load))
-        self.assertNotIn("load", json.loads(self.state.cursor)["checks"])
+class SlowedTests(HostCase):
+    """The machine is there to work: only programs that really wait are told."""
 
-    def test_half_an_hour_is_the_default_patience(self) -> None:
-        self.source = replace(self.source, settings={"paths": [], "load1": 6})
-        for seconds in range(0, 1800, 60):
-            self.assertEqual([], self.titles(seconds, load=7))
-        self.assertEqual(["服务器一直很忙"], self.titles(1800, load=7))
+    def test_a_high_load_alone_is_never_told(self) -> None:
+        with patch("argus.host.os.getloadavg", return_value=(64.0, 64.0, 64.0)):
+            for seconds in range(0, 7200, 60):
+                self.assertEqual([], self.titles(seconds, stalled={"io": 40.0, "own": 30.0}))
 
-    def test_overload_is_told_once_and_its_end_after_a_calm_while(self) -> None:
-        for seconds in range(0, 300, 60):
-            self.assertEqual([], self.titles(seconds, load=6.4))
-        report, = self.poll(300, load=6.4).observations
-        self.assertEqual("load", report.attributes["check"])
-        self.assertFalse(report.attributes.get("recovery"))
-        self.assertEqual([], self.titles(360, load=6.4))
-        for seconds in range(420, 1020, 60):
-            self.assertEqual([], self.titles(seconds, load=2))
-        recovery, = self.poll(1020, load=2).observations
-        self.assertTrue(recovery.attributes["recovery"])
-        self.assertEqual(report.attributes["incident_key"], recovery.attributes["incident_key"])
-        self.assertEqual([], self.titles(1080, load=2))
-
-    def test_low_or_unknown_sample_starts_the_count_again(self) -> None:
-        for interruption in (5.9, None):
-            with self.subTest(interruption=interruption):
+    def test_a_long_wait_is_told_once_with_its_reason_and_its_end(self) -> None:
+        for stalled, words, priority in (({"memory": 15.0}, "等内存", 4), ({"io": 80.0}, "等读写", 3), ({"own": 70.0}, "排不上处理器", 3)):
+            with self.subTest(stalled=stalled):
                 self.setUp()
-                for seconds in (0, 60, 120, 180, 240):
-                    self.poll(seconds, load=6.4)
-                self.poll(299, load=interruption)
-                self.assertEqual([], self.titles(300, load=6.4))
-                self.assertEqual([], self.titles(360, load=6.4))
+                for seconds in range(0, 600, 60):
+                    self.assertEqual([], self.titles(seconds, stalled=stalled))
+                report, = self.poll(600, stalled=stalled).observations
+                self.assertEqual(("服务器卡住了，提醒可能会晚到", priority), (report.title, report.attributes["notification_priority"]))
+                self.assertIn(words, report.summary)
+                self.assertEqual([], self.titles(660, stalled=stalled))
+                for seconds in range(720, 1320, 60):
+                    self.assertEqual([], self.titles(seconds))
+                recovery, = self.poll(1320).observations
+                self.assertTrue(recovery.attributes["recovery"])
 
-    def test_gap_clock_change_failed_round_or_new_limit_starts_the_count_again(self) -> None:
-        self.poll(0, load=7)
-        self.poll(500, load=7)
-        self.assertEqual(START + 500, json.loads(self.state.cursor)["checks"]["load"]["since"])
-        self.poll(400, load=7)
-        self.assertEqual(START + 400, json.loads(self.state.cursor)["checks"]["load"]["since"])
-        for seconds in (460, 520, 580, 640):
-            self.poll(seconds, load=7)
-        kept = self.state
-        self.state = replace(kept, consecutive_failures=1)
-        self.assertEqual([], self.titles(700, load=7))
-        self.state = kept
-        self.configure(load1=6.5)
-        self.assertEqual([], self.titles(700, load=7))
+    def test_a_short_wait_a_gap_and_an_unknown_answer_say_nothing(self) -> None:
+        for seconds in range(0, 540, 60):
+            self.poll(seconds, stalled={"io": 90.0})
+        self.assertEqual([], self.titles(560))
+        self.assertEqual([], self.titles(620, stalled={"io": 90.0}))
+        self.assertEqual([], self.titles(5000, stalled={"io": 90.0}), "nobody looked in between")
+        self.assertIn("unknown:slowed", self.poll(5060, stalled={"memory": None, "io": None, "own": None}).warnings)
 
-    def test_nonfinite_load_is_unknown_and_corrupt_memory_harmless(self) -> None:
-        for load in (float("nan"), float("inf"), -1):
-            self.assertIn("unknown:load", self.poll(0, load=load).warnings)
-        for cursor in ("invalid", "[]", '{"at":true,"checks":[]}', '{"at":1,"checks":{"load":7,"memory":{"since":"x"}}}'):
-            with self.subTest(cursor=cursor):
-                self.state = replace(self.state, cursor=cursor)
-                self.assertEqual([], self.titles(300, load=7))
+    def test_an_alarm_of_the_old_load_check_is_closed(self) -> None:
+        self.state = replace(self.state, cursor=json.dumps({"at": START, "checks": {"load": {"since": START - 9, "told": 1, "count": 2, "title": "服务器一直很忙"}}}))
+        told = [item for seconds in range(60, 1500, 60) for item in self.poll(seconds).observations]
+        self.assertEqual([("问题已解除：服务器一直很忙", f"host:load:{START - 9}")], [(item.title, item.attributes["incident_key"]) for item in told])
+
+    def test_limits_of_older_configurations_do_not_block_a_save(self) -> None:
+        raw = {"id": "server", "kind": "host", "publisher": "x", "section": "x", "dedupe_scope": "server", "enabled": True, "poll_interval_seconds": 60,
+               "request_timeout_seconds": 5, "request_attempts": 1, "retry_base_seconds": 1, "max_response_bytes": 65536,
+               "settings": {"paths": ["/"], "load1": 6.0, "load_sustain_seconds": 1800}}
+        self.assertEqual(["/"], parse_source_config(raw).settings["paths"])
+        with self.assertRaises(ConfigError):
+            parse_source_config({**raw, "settings": {"load5": 3}})
+
+    def test_the_kernel_figures_are_read(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "io.pressure").write_text("some avg10=1.00 avg60=2.00 avg300=3.50 total=9\nfull avg10=0.00 avg60=0.10 avg300=0.25 total=5\n")
+            self.assertEqual((3.5, 0.25, None), (_stalled("io", "some", Path(folder)), _stalled("io", "full", Path(folder)), _stalled("cpu", "some", Path(folder))))
+
+    def test_a_background_service_stuck_at_full_speed_is_told_silently_after_hours(self) -> None:
+        def spent(hours: float) -> dict[str, float]:
+            return {"stuck.service": hours * 3600, "calm.service": hours * 600}
+
+        told: list[tuple[float, str]] = []
+        for quarter in range(0, 40):
+            hours = quarter / 4
+            for item in self.poll(int(hours * 3600), _service_seconds=spent(hours), _show_units={}).observations:
+                told.append((hours, item.title))
+                self.assertEqual(2, item.attributes["notification_priority"])
+        self.assertEqual([(6.0, "后台程序一直占满处理器：stuck")], told)
+
+    def test_a_service_still_busy_after_a_pause_of_eos_is_not_called_healed(self) -> None:
+        def poll(hours: float) -> list[str]:
+            return [item.title for item in self.poll(int(hours * 3600), _service_seconds={"stuck.service": hours * 3600}, _show_units={}).observations]
+        told = [title for quarter in range(28) for title in poll(quarter / 4)]
+        self.assertEqual(1, len(told))
+        self.assertEqual([], [title for quarter in range(40, 80) for title in poll(quarter / 4)])
+
+    def test_a_restart_or_an_idle_hour_starts_the_count_again(self) -> None:
+        for quarter in range(0, 40):
+            hours = quarter / 4
+            used = hours if hours < 5 else hours - 5
+            self.assertEqual([], self.titles(int(hours * 3600), _service_seconds={"job.service": used * 3600}))
 
 
 class StateMachineTests(HostCase):
@@ -287,7 +304,6 @@ class MessageTests(HostCase):
         self.addCleanup(temporary.cleanup)
         database = Database(Path(temporary.name) / "state.db")
         self.addCleanup(database.close)
-        database.preferences.set_quiet_hours("00:00", "00:00", "test", 0)
         rule = _parse_rule({
             "id": "host_rule", "kind": "weighted_text", "source_ids": ["host_test"], "threshold": 1, "priority": 4,
             "notification_title": "Host", "tags": ["computer"], "max_item_age_seconds": 3600,

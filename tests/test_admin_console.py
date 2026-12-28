@@ -144,8 +144,10 @@ class PageTests(ConsoleTestCase):
         self.assertEqual(200, status)
         self.assertEqual({"version", "now", "engine", "revision", "problems", "counts", "quiet_hours"}, set(payload))
         self.assertEqual({"state", "heartbeat_age_seconds"}, set(payload["engine"]))
-        self.assertEqual(([], 1, {"sources": 4, "failing": 0, "pending": 1}, ["23:00", "07:00"]),
+        self.assertEqual(([], 1, {"sources": 4, "failing": 0, "pending": 1}, None),
                          (payload["problems"], payload["revision"], payload["counts"], payload["quiet_hours"]))
+        self.database.preferences.set_quiet_hours("23:00", "07:00", "owner", 1)
+        self.assertEqual(["23:00", "07:00"], self.get("/api/status")["quiet_hours"])
         self.assertLess(len(json.dumps(payload)), 5000)
 
     def test_problems_name_what_the_owner_can_act_on(self) -> None:
@@ -200,9 +202,10 @@ class PageTests(ConsoleTestCase):
         self.change("INSERT OR IGNORE INTO source_runtime(source_id,kind,configured_enabled,runtime_status,expected_interval_seconds,registered_at,updated_at) "
                     "VALUES('quotes','quotes',1,'active',300,0,0)")
         with self.database.unit_of_work():
-            self.database.markets.record("quotes", [Quote("sh000001", "上证指数", 3300.0, -5.7, self.now, 3.0)], self.now)
+            self.database.markets.record("quotes", [Quote("sh000001", "上证", 3300.0, -5.7, self.now, 3.5), Quote("US10Y", "10年期美债", 5.02, 2.0, self.now, 16.0)], self.now)
+        self.database.preferences.set("agenda", [{"at": self.now + hours * HOUR, "part": "calendar", "title": "x", "subject": f"会议 {hours}"} for hours in range(1, 40, 3)], "engine", self.now)
         payload = self.get("/api/today")
-        self.assertEqual({"generated_at", "weather", "pushes", "events", "social", "markets", "digest", "reminders", "problems"}, set(payload))
+        self.assertEqual({"generated_at", "weather", "pushes", "events", "social", "markets", "agenda", "digest", "reminders", "problems"}, set(payload))
         event, other = payload["events"]
         self.assertEqual({"event_key", "headline", "original", "reason", "importance", "section", "publishers", "last_at", "pushed"}, set(event))
         self.assertEqual(("rates", "美联储加息 50 个基点", "利率决定影响全球资金", 5, "news", True),
@@ -213,7 +216,11 @@ class PageTests(ConsoleTestCase):
         self.assertEqual((5, "第 1 条"), (len(payload["digest"]["headlines"]), payload["digest"]["headlines"][0]))
         self.assertEqual({"digest_key", "date", "title", "headlines"}, set(payload["digest"]))
         self.assertEqual(["选课", "开会"], [item["title"] for item in payload["reminders"]])
-        self.assertEqual([{"name": "上证指数", "price": 3300.0, "change": -5.7, "unusual": True}], payload["markets"])
+        self.assertEqual([
+            {"id": "indices", "name": "股指", "items": [{"name": "上证", "price": "3,300", "change": "-5.7%", "unusual": True}]},
+            {"id": "yields", "name": "国债收益率", "items": [{"name": "10年期美债", "price": "5.02%", "change": "+2 基点", "unusual": False}]}], payload["markets"])
+        self.assertEqual([f"会议 {hours}" for hours in range(1, 24, 3)], [item["text"] for item in payload["agenda"]])  # eight at most
+        self.assertRegex(payload["agenda"][0]["when"], r"\d\d:\d\d$")
         self.assertIsNone(payload["weather"])
 
     def test_today_shows_the_weather_message_only_while_it_is_fresh(self) -> None:

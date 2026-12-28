@@ -22,7 +22,7 @@ CHANNEL_RETRY_SECONDS = 300
 CHANNEL_FAULTS = frozenset({"transport", "remote_transient", "transient_unknown", "channel_rejected"})
 _USEFUL = (
     ("weather.nowcast", 45 * 60), ("weather.daily", 11 * HOUR), ("weather.evening", 10 * HOUR), ("weather.official", 12 * HOUR),
-    ("weather.", DAY), ("reminder.", 7 * DAY), ("digest.", 2 * DAY),
+    ("weather.", DAY), ("market.brief", 6 * HOUR), ("reminder.", 7 * DAY), ("digest.", 2 * DAY),
 )
 
 

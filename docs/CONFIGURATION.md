@@ -76,7 +76,6 @@ goes out. A check taken out of the configuration ends silently.
 |---|---|
 | `disk_used_percent`, `inode_used_percent` | told at the limit, for the disk again at 95 and 98%; over 3 points below it |
 | `memory_used_percent` | for ten minutes |
-| `load1`, `load_sustain_seconds` | one-minute load for that long, half an hour by default; `0` tells at once |
 | `units` | services that must run. A restart is not a failure, a finished one-shot job neither |
 | `watch_failed_units` | any other unit that stays failed for half an hour, all in one quiet message |
 | `backup_status_file`, `backup_max_age_hours` | JSON `{"verified_at": epoch, …}` of the daily backup, 36 hours by default |
@@ -84,6 +83,13 @@ goes out. A check taken out of the configuration ends silently.
 | `allowed_listen_ports`, `required_listen_ports` | numbers, or `tcp:443`, `tcp:ipv4:443` |
 
 A disk that would be full within a week at the pace of the last days is told as well.
+
+A high load is no fault and never told: the machine is there to work. Told is what the
+kernel counts as lost time (`/proc/pressure`), when over ten minutes everybody waits more
+than 10% of the time for memory or 60% for the disk, or EOS itself 50% for a processor;
+and, silently, a background service that has kept a whole processor for six hours. What
+a person starts in a terminal is not looked at. `load1` and `load_sustain_seconds` of
+older configurations are ignored.
 The rule that names the host source decides whether these messages are sent; text and
 priority come from the check.
 

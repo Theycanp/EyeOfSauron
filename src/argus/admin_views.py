@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import __version__
 from .admin_queries import ConsoleQueries
+from .agenda import agenda_items
 from .ai_gateway import GATEWAY_SCOPE
 from .ai_models import (
     DEFAULT_CHAINS, KIND_AUTH, KIND_QUOTA, LATEST_PREFIX, TASK_DIGEST, TASKS, latest_in_family, model_family, resolve_chain,
@@ -21,9 +22,10 @@ from .attention import EventJudgement, blended_score
 from .config import DigestConfig
 from .coverage_model import MODEL_KIND, CoverageModel
 from .digest import DigestDocument
-from .digest_selection import is_technology
+from .digest_selection import section_of
 from .events import EventListItem, PersistedEventReport, event_lifecycle
-from .news_assessment import importance_from_salience, technology_subject
+from .market_watch import GROUP_NAMES, price_text, quote_group, signed_change
+from .news_assessment import importance_from_salience
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .persistence import ControlPlaneRepository
 from .social_topics import DIGEST_MIN_VALUE, present_topic
@@ -74,7 +76,7 @@ def digest_payload(digest: DigestDocument) -> dict[str, Any]:
             "links": list(item.links),
             "source_tiers": list(item.source_tiers),
             "handling": item.handling,
-            "section": "technology" if is_technology(item) else "news",
+            "section": item.note.section if item.note is not None else section_of(item),
             "note": asdict(item.note) if item.note is not None else None,
         }
         if item.event_id:
@@ -205,12 +207,6 @@ def lasting(seconds: int) -> str:
     return f"{round(seconds / 3600)} 小时" if seconds < 48 * 3600 else f"{seconds // 86400} 天"
 
 
-def event_section(titles: Sequence[str]) -> str:
-    """The digest's rule: most of an event's own headlines are about technology."""
-    distinct = list(dict.fromkeys(titles))
-    return "technology" if 2 * sum(technology_subject(title) for title in distinct) > len(distinct) else "news"
-
-
 def message_payload(row: Mapping[str, Any]) -> dict[str, Any]:
     """One notification with the page of the console that belongs to it."""
     href = f"/events/{row['id']}"
@@ -294,6 +290,7 @@ def status_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str,
                    revision: Mapping[str, Any], *, now: int, heartbeat_timeout: int) -> dict[str, Any]:
     engine, sources = queries.engine(), queries.sources()
     enabled = [item for item in sources if item["enabled"]]
+    quiet = database.preferences.quiet_hours()
     return {
         "version": __version__, "now": now, "revision": int(revision["revision"]),
         "engine": {"state": engine["state"],
@@ -301,7 +298,7 @@ def status_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str,
         "problems": problems(database, queries, managed, revision, sources, now=now, heartbeat_timeout=heartbeat_timeout),
         "counts": {"sources": len(enabled), "failing": sum(item["failures"] > 0 for item in enabled),
                    "pending": queries.delivery(lost_since=now, stuck_before=0)["pending"]},
-        "quiet_hours": list(database.preferences.quiet_hours()),
+        "quiet_hours": list(quiet) if quiet[0] != quiet[1] else None,
     }
 
 
@@ -325,7 +322,7 @@ def today_weather(status: Mapping[str, Any], now: int) -> dict[str, Any] | None:
     }
 
 
-def today_events(rows: Sequence[Mapping[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+def today_events(rows: Sequence[Mapping[str, Any]], sections: Mapping[str, str], limit: int = 8) -> list[dict[str, Any]]:
     """The day's most important events by the same score that decides about pushes."""
     ranked = []
     for row in rows:
@@ -341,11 +338,24 @@ def today_events(rows: Sequence[Mapping[str, Any]], limit: int = 8) -> list[dict
         ranked.append((score, int(row["last_seen_at"]), {
             "event_key": row["event_key"], "headline": row["headline_zh"] or row["headline"], "original": row["headline"],
             "reason": row["reason_zh"] or "、".join(reasons[:3]), "importance": level,
-            "section": event_section([row["headline"]]), "publishers": row["publishers"],
+            "section": sections.get(row["event_key"], "news"), "publishers": row["publishers"],
             "last_at": row["last_seen_at"], "pushed": row["last_push_at"] is not None,
         }))
     ranked.sort(key=lambda item: (-item[0], -item[1]))
     return [item for _, _, item in ranked[:limit]]
+
+
+AGENDA_HOURS, AGENDA_LINES = 36, 8
+
+
+def today_markets(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The prices in their groups, written as they are read: yields move in basis points."""
+    groups: dict[str, list[dict[str, Any]]] = {name: [] for name in GROUP_NAMES}
+    for row in rows:
+        code = str(row["symbol"])
+        groups[quote_group(code)].append({
+            "name": row["name"], "price": price_text(code, row["price"]), "change": signed_change(code, row["change_percent"]), "unusual": row["unusual"]})
+    return [{"id": group, "name": GROUP_NAMES[group], "items": items} for group, items in groups.items() if items]
 
 
 def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
@@ -354,15 +364,17 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
     topics = [present_topic(item) for item in database.social.list_topics(since=day, limit=60) if (item.value or 0) >= DIGEST_MIN_VALUE]
     digests, _ = queries.digests(limit=1)
     latest = digests[0] if digests and digests[0]["generated_at"] >= now - 2 * 86400 else None
+    considered = queries.considered_events(day)
     return {
         "generated_at": now,
         "weather": today_weather(database.weather.status(now), now),
         "pushes": [message_payload(row) for row in queries.recent_pushes(day)],
-        "events": today_events(queries.considered_events(day)),
+        "events": today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered])),
         "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in topics[:3]],
         # A price that stood still for days is a closed exchange, unless the reading itself is old.
-        "markets": [{"name": item["name"], "price": item["price"], "change": item["change_percent"], "unusual": item["unusual"]}
-                    for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600],
+        "markets": today_markets([item for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600]),
+        "agenda": [{"when": clock, "text": text} for clock, text in agenda_items(
+            database, now, now + AGENDA_HOURS * 3600, database.zone, AGENDA_LINES)],
         "digest": None if latest is None else {name: latest[name] for name in ("digest_key", "date", "title", "headlines")},
         # Every reminder of the quick form has the same title; what it is about is in its text.
         "reminders": [{"id": item["id"], "next_at": item["next_run_at"],
@@ -399,7 +411,7 @@ def event_detail(database: Any, queries: ConsoleQueries, event_key: str) -> dict
         "brief": database.briefs.get(key),
         "reports": reports,
         "pushed": queries.event_pushes(event["id"], database.attention.merged_event_keys(key)),
-        "section": event_section([row["title"] for row in reports] or [event["title"]]),
+        "section": database.attention.sections([key]).get(key, "news"),
         "verdict": _spoken_verdict(stored),
     }
 

@@ -5,6 +5,41 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-28
+
+What the owner asked for on 28 December: the markets, only the most important; a busy
+server is no alarm; urgent messages ring at night.
+
+### Added
+
+- Criteria of their own for the markets in the first look, the review and the digest:
+  central banks, leading figures against expectation, bonds, policy and its tools, whole
+  markets, companies of hundreds of billions; never opinions, price targets or the
+  personnel of smaller companies. The first look also says what a headline is about.
+- Eight sources, among them the flashes a Chinese finance desk grades as important, two
+  minutes old, with all figures of one release in one report.
+- A finance section in the digest with places of its own, the day's prices and what comes
+  next.
+- The watched prices grew from ten to 33: Hang Seng Tech, KOSPI, the seven largest American
+  companies with TSMC, Tencent and Alibaba, eight government bond yields, the dollar index,
+  the yen and VIX. Yields move in basis points, VIX is told at 30, 40 and 50.
+- An agenda of what comes next: central banks, figures, Treasury auctions, holidays of the
+  exchanges and the reports of the giants, on the first page and in the evening digest.
+- A silent message at eight in the morning about the night's session, grave market news that
+  was not pushed, and the day's appointments. It can be switched off with the push policy.
+
+### Changed
+
+- Silent nights are a switch, and it is off: what arrives at night rings as by day. Messages
+  about tomorrow's weather and later still wait for the morning.
+- A high load is no longer reported. Reported is what the kernel counts as lost time: ten
+  minutes in which programs wait for memory, the disk or, in the case of EOS, a processor;
+  and, silently, a background service that has kept a processor busy for six hours.
+  `load1` and `load_sustain_seconds` are ignored.
+- Unusual moves are gathered, so that a crash is a few messages instead of one for every
+  instrument. The message names prices, the rest of the picture and the news of the same
+  hours; news about a move already told is not pushed again.
+
 ## [0.33.1] - 2026-12-28
 
 The weather module, written the day before, was read by somebody else. Forecasts are as

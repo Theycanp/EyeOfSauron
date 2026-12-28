@@ -9,7 +9,7 @@ import { AttentionPage } from './AttentionPage'
 const snapshot: AttentionSnapshot = {
   settings: {
     enabled: true, push_score: 66, corroborated_score: 60, corroborated_publishers: 3, urgent_score: 84, max_age_minutes: 480,
-    daily_limit: 8, story_cooldown_hours: 20, gated_rules: ['bloomberg_breaking'],
+    daily_limit: 8, story_cooldown_hours: 20, market_brief: true, gated_rules: ['bloomberg_breaking'],
   },
   revision: 3, window_hours: 48, totals: { push: 1, hold: 4, suppress: 1 }, learned: null, unassessed: 0,
   decisions: [
@@ -75,9 +75,9 @@ describe('AttentionPage', () => {
     expect(screen.queryByText('Bank merger')).not.toBeInTheDocument()
   })
 
-  it('names the quiet hours that news shares with the weather', async () => {
+  it('says whether nights are silent and where to change it', async () => {
     renderPage(<AttentionPage />, client().api)
-    expect(await screen.findByRole('link', { name: /安静时间：23:00 到 07:00.*新闻和天气共用/ })).toHaveAttribute('href', '/#/weather')
+    expect(await screen.findByRole('link', { name: /夜间静音：关.*夜里的消息马上响/ })).toHaveAttribute('href', '/#/weather')
   })
 
   it('shows a readable error when the request fails', async () => {

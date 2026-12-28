@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from .agenda import agenda_lines, market_line
 from .coverage_model import CoverageModel
 from .content import ContentDocumentDraft, ContentLevel, content_availability
 from .digest import (
@@ -3411,7 +3412,7 @@ class Database(ReminderStore, OutboxStore, IngestStore, ContentStore, Operations
             rule_id="digest.daily",
             dedupe_key=f"digest:{digest.digest_key}:{digest.version}",
             title=phone_title(digest, complete=digest.generation_kind == "api" and digest.version > 1),
-            message=phone_message(digest),
+            message=phone_message(digest, market=market_line(self, now), ahead=agenda_lines(self, now, now + 86400, self.zone, 6)),
             priority=3,
             tags=("newspaper", "eye"),
             click_url=click_url,

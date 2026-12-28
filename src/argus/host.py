@@ -10,7 +10,6 @@ means and what can be done.
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import shutil
@@ -33,6 +32,12 @@ CALM_SECONDS = 600
 START_SECONDS = 600
 # A finished or failed job of the system is no emergency and often heals itself.
 FAILED_JOB_SECONDS = 1800
+# Share of the last five minutes lost to waiting, in percent. All tests beside four
+# replays of the news (load 4.4 on four processors) cost 0 for memory, 10 for the
+# disk and 0 for this service.
+MEMORY_STALL, DISK_STALL, OWN_STALL = 10.0, 60.0, 50.0
+STALL_SECONDS = 600
+RUNAWAY_SHARE, RUNAWAY_STEP, RUNAWAY_SECONDS = 0.9, 1800, 6 * HOUR
 CERTIFICATE_DAYS = 14
 FULL_WITHIN_DAYS = 7
 
@@ -121,6 +126,41 @@ def _mem_percent() -> float | None:
     if not total or available is None:
         return None
     return max(0.0, min(100.0, (total - available) / total * 100.0))
+
+
+def _stalled(resource: str, kind: str, group: Path | None = None) -> float | None:
+    """Percent of the last five minutes that ``some`` or all programs waited."""
+    path = Path("/proc/pressure") / resource if group is None else group / f"{resource}.pressure"
+    try:
+        found = re.search(rf"^{kind} .*?avg300=([\d.]+)", path.read_text(encoding="ascii"), re.MULTILINE)
+    except (OSError, ValueError):
+        return None
+    return None if found is None else float(found[1])
+
+
+def _own_group() -> Path:
+    """Where the kernel keeps the figures of this very service."""
+    try:
+        line = next(line for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return Path("/nonexistent")
+    return Path("/sys/fs/cgroup") / line[3:].strip().lstrip("/")
+
+
+def _service_seconds() -> dict[str, float] | None:
+    """Processor time each background service has used since it started."""
+    used: dict[str, float] = {}
+    try:
+        for group in Path("/sys/fs/cgroup/system.slice").glob("*.service"):
+            # Whatever runs below the login service was started by a person.
+            if group.name == "ssh.service":
+                continue
+            found = re.search(r"^usage_usec (\d+)", (group / "cpu.stat").read_text(encoding="ascii"), re.MULTILINE)
+            if found is not None:
+                used[group.name] = int(found[1]) / 1e6
+    except OSError:
+        return used or None
+    return used or None
 
 
 _UNIT_FIELDS = "LoadState,ActiveState,SubState,Type,Result,TriggeredBy,Description"
@@ -290,8 +330,6 @@ class HostHealthCollector:
         self.disk_threshold = float(settings.get("disk_used_percent", 90.0))
         self.inode_threshold = float(settings.get("inode_used_percent", 90.0))
         self.memory_threshold = float(settings.get("memory_used_percent", 90.0))
-        self.load_threshold = float(settings.get("load1", max(1.0, os.cpu_count() or 1)))
-        self.load_sustain_seconds = int(settings.get("load_sustain_seconds", 1800))
         self.port_allowlist = tuple(spec for value in settings.get("allowed_listen_ports", []) if (spec := port_spec(value)) is not None)
         self.required_ports = tuple(spec for value in settings.get("required_listen_ports", []) if (spec := port_spec(value)) is not None)
         self.watch_failed_units = settings.get("watch_failed_units") is True
@@ -327,19 +365,55 @@ class HostHealthCollector:
             del samples[:-10]
         return readings
 
-    def _load(self) -> Reading:
-        try:
-            load1 = os.getloadavg()[0]
-        except OSError:
+    def _slowed(self) -> Reading:
+        """A busy machine is a machine in use; the load alone is never reported.
+
+        The kernel knows how much of the last five minutes programs lost waiting
+        for memory, the disk or a processor. Only a long wait of everybody, or of
+        EOS itself, means that messages may come late.
+        """
+        memory, disk = _stalled("memory", "full"), _stalled("io", "full")
+        own = _stalled("cpu", "some", _own_group())
+        if memory is None and disk is None and own is None:
             return UNKNOWN
-        if not math.isfinite(load1) or load1 < 0:
-            return UNKNOWN
-        if load1 < self.load_threshold:
-            return NEAR if load1 >= 0.8 * self.load_threshold else OK
-        return Reading("bad", "服务器一直很忙",
-                       f"负载持续 {duration(max(60, self.load_sustain_seconds))}以上超过 {self.load_threshold:g}（现在 {load1:.1f}），新闻和提醒可能变慢。"
-                       "如果不是你自己在跑大任务，请在服务器上运行 top 看看是哪个程序。",
-                       confirm=self.load_sustain_seconds, basis=f"{self.load_threshold:g}/{self.load_sustain_seconds}")
+        shares = ((memory or 0.0) / MEMORY_STALL, (disk or 0.0) / DISK_STALL, (own or 0.0) / OWN_STALL)
+        worst = max(shares)
+        if worst < 1:
+            return NEAR if worst >= 0.5 else OK
+        why, advice = (
+            (f"内存不够，程序有 {memory:.0f}% 的时间停下来等内存", "请关掉占内存最多的程序，不然系统可能会强行关掉一些程序，包括 EOS。"),
+            (f"硬盘跟不上，程序有 {disk:.0f}% 的时间在等读写", "可能有程序在大量读写，也可能是硬盘出了毛病。如果你没有在拷贝大量文件，请留意硬盘。"),
+            (f"EOS 有 {own:.0f}% 的时间排不上处理器", "别的程序把处理器占满了。等它跑完会自己恢复；要是不想等，可以先停掉它。"),
+        )[shares.index(worst)]
+        return Reading("bad", "服务器卡住了，提醒可能会晚到", f"{why}。{advice}", confirm=STALL_SECONDS, priority=4 if worst == shares[0] else 3)
+
+    def _runaway(self, samples: dict[str, Any], told: Sequence[str], now: int) -> dict[str, Reading]:
+        """A background service that keeps a whole processor for hours is stuck
+        more often than busy. What the owner starts in a terminal is not looked at."""
+        busy: dict[str, int] = samples.setdefault("busy", {})
+        compared = False
+        elapsed = now - samples["at"] if type(samples.get("at")) is int else -1
+        if not 0 <= elapsed < RUNAWAY_STEP:
+            used = _service_seconds()
+            if used is None:
+                return dict.fromkeys(told, UNKNOWN)
+            # After a pause of EOS nobody knows whether the service was busy all along.
+            before = samples.get("spent", {}) if 0 < elapsed < 3 * RUNAWAY_STEP else {}
+            working = [unit for unit in used if unit in before and used[unit] - before[unit] >= RUNAWAY_SHARE * elapsed]
+            busy = {unit: busy.get(unit, now - elapsed) for unit in sorted(working)}
+            compared = bool(before)
+            samples.update(at=now, spent={unit: round(seconds) for unit, seconds in used.items()}, busy=busy)
+        readings: dict[str, Reading] = {}
+        for unit, since in busy.items():
+            if now - since >= RUNAWAY_SECONDS:
+                name = _unit_label(unit, _show_units([unit]).get(unit, {}).get("Description", ""))[0]
+                readings[f"busy:{unit}"] = Reading(
+                    "bad", f"后台程序一直占满处理器：{name}", f"{unit} 已经连续 {duration(now - since)}占满一个处理器核心，可能卡住了。"
+                    f"如果它本来就该忙这么久，不用管；不然可以在服务器上运行 sudo systemctl restart {unit}。", confirm=0, priority=2)
+        # Over is only what was compared and found calm; after a pause the count begins anew.
+        for key in told:
+            readings.setdefault(key, NEAR if key.removeprefix("busy:") in busy else OK if compared else UNKNOWN)
+        return readings
 
     def _memory(self) -> Reading:
         used = _mem_percent()
@@ -400,7 +474,9 @@ class HostHealthCollector:
         for path in self.paths:
             readings.update(self._disk(path, disks[path], now))
         readings["memory"] = self._memory()
-        readings["load"] = self._load()
+        readings["slowed"] = self._slowed()
+        busy = dict(previous["busy"])
+        readings.update(self._runaway(busy, [key for key in memories if key.startswith("busy:")], now))
         readings.update({f"unit:{unit}": reading for unit, reading in unit_readings(self.units).items()})
         if self.port_allowlist or self.required_ports:
             ports = self._ports()
@@ -426,7 +502,7 @@ class HostHealthCollector:
                 observations.append(self._report(key, reading, memory or memories[key], news, moment))
         if self.watch_failed_units:
             remembered.update(self._failed_jobs(memories, observations, moment))
-        progress = {"at": now, "checks": remembered, "disks": disks, "certificate": certificate}
+        progress = {"at": now, "checks": remembered, "disks": disks, "certificate": certificate, "busy": busy}
         return FeedFetchResult(
             tuple(observations),
             None,
@@ -455,7 +531,12 @@ class HostHealthCollector:
                   or not 0 <= now - last <= max(3 * self.config.poll_interval_seconds, self.config.request_timeout_seconds))
         checks = {key: value for key, value in checks.items() if isinstance(value, dict) and type(value.get("since")) is int
                   and (value.get("told") or not broken)}
-        return {"checks": checks, "disks": data["disks"] if isinstance(data.get("disks"), dict) else {},
+        # Told by a version that took a high load for a problem: ends like any other.
+        load = checks.pop("load", None)
+        if load is not None and load.get("told") and "slowed" not in checks:
+            checks["slowed"] = {**load, "incident": load.get("incident") or f"host:load:{load['since']}"}
+        return {"checks": checks, "busy": data["busy"] if isinstance(data.get("busy"), dict) and all(isinstance(data["busy"].get(key), dict) for key in ("busy", "spent")) else {},
+                "disks": data["disks"] if isinstance(data.get("disks"), dict) else {},
                 "certificate": data["certificate"] if isinstance(data.get("certificate"), list) else []}
 
     def _failed_jobs(self, memories: Mapping[str, dict[str, Any]], observations: list[Observation], moment: datetime) -> dict[str, dict[str, Any]]:

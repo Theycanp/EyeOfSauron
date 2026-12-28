@@ -49,6 +49,7 @@ class WeatherAlertSettings:
     evening_enabled: bool = True
     evening_time: str = "20:30"
     nowcast_enabled: bool = True
+    quiet_enabled: bool = False
     quiet_start: str = "23:00"
     quiet_end: str = "07:00"
     cold_drop: int = 6
@@ -57,7 +58,7 @@ class WeatherAlertSettings:
     def quiet(self, now: int, zone: ZoneInfo) -> bool:
         local = datetime.fromtimestamp(now, zone).time()
         start, end = clock_time(self.quiet_start), clock_time(self.quiet_end)
-        return (start <= local < end) if start <= end else (local >= start or local < end)
+        return self.quiet_enabled and ((start <= local < end) if start <= end else (local >= start or local < end))
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +202,7 @@ def _clock(value: Any, name: str) -> str:
 def parse_alert_settings(data: Mapping[str, Any], previous: WeatherAlertSettings) -> WeatherAlertSettings:
     if set(data) != set(asdict(previous)):
         raise WeatherError("weather alert settings have missing or unknown fields")
-    for name in ("evening_enabled", "nowcast_enabled"):
+    for name in ("evening_enabled", "nowcast_enabled", "quiet_enabled"):
         if type(data[name]) is not bool:
             raise WeatherError("weather toggles must be boolean")
     cold_drop = data["cold_drop"]
@@ -211,7 +212,8 @@ def parse_alert_settings(data: Mapping[str, Any], previous: WeatherAlertSettings
         raise WeatherError("weather settings changed; reload before saving")
     return WeatherAlertSettings(
         evening_enabled=data["evening_enabled"], evening_time=_clock(data["evening_time"], "evening_time"),
-        nowcast_enabled=data["nowcast_enabled"], quiet_start=_clock(data["quiet_start"], "quiet_start"),
+        nowcast_enabled=data["nowcast_enabled"], quiet_enabled=data["quiet_enabled"],
+        quiet_start=_clock(data["quiet_start"], "quiet_start"),
         quiet_end=_clock(data["quiet_end"], "quiet_end"), cold_drop=cold_drop, revision=previous.revision + 1,
     )
 

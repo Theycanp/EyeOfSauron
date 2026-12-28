@@ -366,6 +366,34 @@ def technology_subject(title: str) -> bool:
     return _TECHNOLOGY_RE.search(_NOT_TECHNOLOGY_RE.sub(" ", normalize_text(title))) is not None
 
 
+# The fallback for headlines no model has read.
+_MARKETS_RE = _rx(
+    r"\b(?:stocks?|shares|equit(?:y|ies)|bonds?|gilts?|yields?|treasur(?:y|ies)|interest rates?|rate (?:hike|cut|rise|decision)s?|inflation|(?-i:CPI|PCE|PPI|GDP|PMI|IPO|ETFs?|FOMC|Fed|ECB|BOJ|BoJ|BOE|BoE|PBOC|SEC)|"
+    r"central bank|federal reserve|monetary policy|wall street|nasdaq|(?-i:Dow|Nikkei|Kospi|Hang Seng|S&P 500|Stoxx)|earnings|payrolls|jobless|unemployment|recession|currenc(?:y|ies)|dollar|yen|yuan|euro zone|"
+    r"brent|crude|oil prices?|gold price|bitcoin|hedge funds?|investors?|markets? (?:rally|rout|crash|sell-?off|slump)|buyback|dividend|debt ceiling|credit rating|lender|banking crisis)\b|"
+    r"央行|美联储|加息|降息|降准|利率|通胀|股市|股价|股指|恒指|港股|美股|纳指|标普|道指|上证|沪指|国债|债券|债市|收益率|汇率|人民币|美元|日元|原油|油价|金价|比特币|财报|市值|上市|回购|证监会|港交所|金管局|外汇|融资|财政|物价|(?-i:CPI|PCE|PPI|PMI|GDP|LPR|IPO|ETF)|就业人数|失业率")
+
+
+def market_subject(title: str) -> bool:
+    return _MARKETS_RE.search(normalize_text(title)) is not None
+
+
+def news_section(titles: Sequence[str], subjects: Sequence[str] = ()) -> str:
+    """Where an event belongs: ``markets``, ``technology`` or plain ``news``.
+
+    What the first look said about its reports counts; the word lists speak for
+    reports it has not read.
+    """
+    votes = [subject for subject in subjects if subject]
+    if not votes:
+        distinct = list(dict.fromkeys(titles))
+        votes = ["technology" if technology_subject(title) else "markets" if market_subject(title) else "other" for title in distinct]
+    for section in ("markets", "technology"):
+        if 2 * votes.count(section) > len(votes):
+            return section
+    return "news"
+
+
 _COURT_RE = _rx(r"\b(?:trial|acquit\w*|sentenc\w*|convict\w*|prosecut\w*|verdict|indict\w*|court (?:rules|upholds|jails|clears|hears))\b|判刑|受审|获刑")
 
 

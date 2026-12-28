@@ -155,10 +155,11 @@ test('weather: a new place, a new time and the hours of the day', async ({ page 
     expect(await timeline.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true)
   }
   await page.getByText('地点、早报和提醒设置').click()
+  await page.getByRole('checkbox', { name: /夜里只收不响/ }).check()
   await page.getByLabel('安静时间从').fill('22:30')
   await page.getByRole('button', { name: '保存提醒设置' }).click()
   await expect(page.getByText('提醒设置已保存。')).toBeVisible()
-  expect(settings.quiet_start).toBe('22:30')
+  expect([settings.quiet_enabled, settings.quiet_start]).toEqual([true, '22:30'])
   await page.locator('.weather-map').click({ position: { x: 140, y: 110 } })
   await expect(page.getByLabel('地点名称')).toHaveValue('北京市 · 东城')
   await page.getByLabel('搜索城市或地区').fill('天安门')

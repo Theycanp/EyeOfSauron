@@ -80,7 +80,8 @@ class HotEntry:
 
 @dataclass(frozen=True, slots=True)
 class Quote:
-    """The latest price of one watched instrument, with its move of the day."""
+    """The latest price of one watched instrument, with its move of the day; that
+    of a yield is told in basis points."""
 
     symbol: str
     name: str
@@ -88,6 +89,24 @@ class Quote:
     change_percent: float
     quoted_at: int
     threshold: float
+
+
+@dataclass(frozen=True, slots=True)
+class AgendaEntry:
+    """One line of a calendar. ``subject`` is shared by the lines of one release,
+    ``title`` names this one alone. ``session`` is set where only the day, or the
+    side of the trading day, is known: day, before, after."""
+
+    at: int
+    part: str
+    title: str
+    subject: str
+    measure: str = ""
+    forecast: str = ""
+    previous: str = ""
+    weight: int = 3
+    place: int = 0
+    session: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +119,8 @@ class FeedFetchResult:
     warnings: tuple[str, ...] = ()
     hot_entries: tuple[HotEntry, ...] = ()
     quotes: tuple[Quote, ...] = ()
+    # The calendars that were read, by name; one that is missing did not answer.
+    agenda: Mapping[str, tuple[AgendaEntry, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -40,7 +40,8 @@ weather, reminders, server checks ─────────┐          review
    candidates against what the reader already knows (`event_judge.py`): how grave, proven or
    claimed, what is new, worth waking somebody. The policy has the last word.
 6. **Deliver.** A message waits in the outbox until it is sent or no longer of use
-   (`delivery.py`). News is silent at night unless grave; the morning names it once.
+   (`delivery.py`). Nights ring like days unless the owner switches
+   silent nights on; then only grave news does, and the morning names the rest once.
 7. **Summarise.** At 20:00 the day's events are ranked, one entry per storyline, and a model
    writes the overview (`digest*.py`).
 
@@ -72,7 +73,7 @@ which shares only the outbox with the rest.
 | Area | Modules in `src/argus` |
 |---|---|
 | Process | `cli`, `service`, `loops`, `runtime_io`, `config`, `managed_config` |
-| Collectors | `adapters`, `http_fetch`, `rss`, `official_list`, `hot_boards`, `quotes`, `market`, `host`; the catalogue `news_catalog*`, `news_rollout`; the registry `providers`, `provider_validation` |
+| Collectors | `adapters`, `http_fetch`, `rss`, `official_list`, `hot_boards`, `quotes` (with `market_watch`, `market_moves`), `agenda`, `market`, `host`; the catalogue `news_catalog*`, `news_rollout`; the registry `providers`, `provider_validation` |
 | Ingest | `sqlite_ingest`, `source_watch`, `content`, `sqlite_content` |
 | News judgement | `news_text`, `news_assessment`, `coverage_model`, `triage`, `attention`, `attention_engine`, `event_judge`, `sqlite_attention`, `sqlite_briefs` |
 | Events | `event_similarity`, `event_clustering`, `event_identity`, `event_pool`, `event_linker`, `events`, `sqlite_event_workspace`, `manual_events` |

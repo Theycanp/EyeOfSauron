@@ -19,6 +19,7 @@ class GradeParsingTests(unittest.TestCase):
 
     def test_only_complete_rows_count(self) -> None:
         self.assertEqual({11: Grade(5, True)}, parse_grades('{"r":[[1,5,1],[2,9,0],[3,4,1],["2",3,1]]}', self.items))
+        self.assertEqual({11: Grade(4, True, "markets"), 12: Grade(2, False)}, parse_grades('{"r":[[1,4,1,1],[2,2,0,7]]}', self.items), "an unknown class is no class")
         for bad in ('{"r":[]}', '{"r":5}', "text"):
             with self.assertRaises(ModelError):
                 parse_grades(bad, self.items)
@@ -67,6 +68,20 @@ class TriageTests(fixtures.EngineFixture):
         self.enable_review()
         self.engine.judge = fixtures._Judge(fixtures.EventJudgement(5, True, "美国全国停飞", "航空全面中断"))
         self.assertEqual(1, self.run_once(NOW + 60))
+
+    def test_the_subject_is_kept_with_the_report(self) -> None:
+        self.arrive("Gilts tumble after failed auction", "FT")
+        self.arrive("Harbour reopens", "CNA")
+        triage, _ = self.triage({"Gilts tumble after failed auction": (4, 1, 1), "Harbour reopens": (3, 1, 0)})  # type: ignore[dict-item]
+        asyncio.run(triage.process_once(NOW + 30))
+        self.run_once(NOW + 60)
+        found = {str(row[0]): str(row[1]) for row in self.database.connection.execute("SELECT title,event_key FROM events")}
+        self.assertEqual({found["Gilts tumble after failed auction"]: "markets", found["Harbour reopens"]: "news"},
+                         self.database.attention.sections(list(found.values())))
+        with self.database.unit_of_work():
+            self.database.connection.execute("""UPDATE events SET topics_json='["economy"]'""")
+        self.assertEqual({"Gilts tumble after failed auction": True, "Harbour reopens": False},
+                         {item.title: item.economic for item in self.database.markets.recent_events(NOW - 86400)}, "the desk's topic does not overrule what was read")
 
     def test_a_known_event_is_decided_again(self) -> None:
         title = "Two new MERS cases reported in Xinjiang"

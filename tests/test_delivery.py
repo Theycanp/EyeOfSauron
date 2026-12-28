@@ -127,17 +127,21 @@ class QueueTests(unittest.TestCase):
 
     def test_news_is_silent_at_night_unless_extreme(self) -> None:
         self.now = at(3, 23.5)
+        self.put(alert("默认照响"))
+        self.assertEqual(4, self.database.list_alerts()[0]["priority"])
+        self.database.preferences.set_quiet_hours("23:00", "07:00", "owner", self.now)
         for key, priority in (("普通", 4), ("极重大", 5)):
             self.put(alert(key, priority=priority, wakes=priority == 5))
         self.put(alert("服药", rule="reminder.manual", category="reminders"))
-        self.assertEqual({"普通": 2, "极重大": 5, "服药": 4},
+        self.assertEqual({"默认照响": 4, "普通": 2, "极重大": 5, "服药": 4},
                          {str(row["title"]): row["priority"] for row in self.database.list_alerts()})
-        self.database.preferences.set_quiet_hours("00:00", "00:00", "owner", self.now)
+        self.database.preferences.set_quiet_hours("23:00", "07:00", "owner", self.now, enabled=False)
         self.put(alert("不设静音"))
         self.assertEqual(4, self.database.list_alerts()[0]["priority"])
 
     def test_the_night_is_told_once_in_the_morning(self) -> None:
         self.now = at(4, 2)
+        self.database.preferences.set_quiet_hours("23:00", "07:00", "owner", self.now)
         for key in ("美联储加息", "日本强震"):
             self.put(alert(key, event_key=key))
         self.put(alert("战争爆发", event_key="war", priority=5, wakes=True))

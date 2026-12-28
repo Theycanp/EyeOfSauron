@@ -17,7 +17,7 @@ class AuditPlanTests(unittest.TestCase):
                 {"id": "japan_meteorological_agency_high_frequency", "kind": "rss", "enabled": True, "settings": {"entry_filter_profile": "jma_global_significance"}},
                 {**NEWS_SOURCE_CATALOG.source_template("channel_news_asia", "news", "channel_news_asia_news", enabled=True, user_confirmed=True)},
                 {**NEWS_SOURCE_CATALOG.source_template("new_york_times", "world", "new_york_times_world", enabled=True, user_confirmed=True)},
-                {"id": "host_health", "kind": "host", "enabled": True, "settings": {"load1": 6.0, "units": ["nginx.service"]}},
+                {"id": "host_health", "kind": "host", "enabled": True, "settings": {"units": ["nginx.service"]}},
             ],
             "rules": [{"id": "host_health_notify", "source_ids": ["host_health"]}],
         }
@@ -34,14 +34,14 @@ class AuditPlanTests(unittest.TestCase):
         by_id = {item["id"]: item for item in planned["sources"]}
         self.assertEqual(86400, by_id["new_york_times_world"]["settings"]["max_content_age_seconds"])
         host = by_id["host_health"]["settings"]
-        self.assertEqual((6.0, 1800, True, "/var/lib/example/backup-status.json", "console.example:8443"), tuple(host[name] for name in (
-            "load1", "load_sustain_seconds", "watch_failed_units", "backup_status_file", "certificate_host")))
+        self.assertEqual((True, "/var/lib/example/backup-status.json", "console.example:8443"), tuple(host[name] for name in (
+            "watch_failed_units", "backup_status_file", "certificate_host")))
         self.assertTrue(parse_source_config(by_id["market_quotes"]).enabled)
         _parse_rule(planned["rules"][-1], 1)
         again, changes = plan_audit(planned, state_directory="/var/lib/example", console_host="console.example:8443")
         self.assertEqual(planned, again)
         self.assertFalse(any(changes.values()))
-        by_id["host_health"]["settings"]["load_sustain_seconds"] = 60
+        by_id["host_health"]["settings"]["watch_failed_units"] = False
         by_id["market_quotes"]["enabled"] = False
         self.assertEqual(planned, plan_audit(planned, state_directory="/elsewhere", console_host="other.example")[0])
 
