@@ -5,6 +5,14 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-28
+
+### Fixed
+
+- A review knows what was reported between the end of its period and the morning it is written,
+  so that it does not call open what has been decided. The first one asked whether a bill would
+  be signed that the president had refused to sign a few hours before.
+
 ## [0.37.0] - 2026-12-28
 
 ### Added

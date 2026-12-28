@@ -163,6 +163,18 @@ def rate_decisions(events: Sequence[Happening], zone: ZoneInfo, limit: int = 16)
             for group in sorted(decisions)[-limit:]]
 
 
+def latest_news(path: Path, start: int, end: int, zone: ZoneInfo, limit: int = 20) -> list[str]:
+    """The weightiest reports of this time, by their Chinese headline where there is one, also about events that began earlier."""
+    with closing(_open(path)) as connection:
+        rows = connection.execute(
+            "SELECT MAX(o.published_at) AS at,COALESCE(NULLIF(j.headline_zh,''),(SELECT r2.title FROM event_reports r2 WHERE r2.event_id=e.id ORDER BY r2.published_at DESC LIMIT 1)) "
+            "AS headline FROM event_reports r JOIN observations o ON o.id=r.observation_id JOIN events e ON e.id=r.event_id "
+            "LEFT JOIN event_judgements j ON j.event_id=e.id LEFT JOIN event_attention a ON a.event_id=e.id "
+            "WHERE o.published_at>=? AND o.published_at<=? GROUP BY e.id ORDER BY COALESCE(j.importance,0) DESC,COALESCE(a.score,MAX(o.salience),0) DESC,e.id LIMIT ?",
+            (start, end, limit)).fetchall()
+    return [f"{datetime.fromtimestamp(int(row['at']), zone):%m-%d} {row['headline'][:130]}" for row in sorted(rows, key=lambda row: int(row["at"]))]
+
+
 def sample(reports: Sequence[tuple[int, str, str]], count: int) -> tuple[tuple[int, str, str], ...]:
     """The first, the last and some between."""
     if len(reports) <= count:

@@ -25,7 +25,7 @@ from .market_course import period_course
 from .market_watch import GROUP_NAMES, lookup, price_text, quote_group, signed_change
 from .models import AlertCandidate
 from .review_material import (
-    DAY, FLOOR, TREND_WEEKS, WEEK, Happening, count_week, find_trends, join_stories, ledger_entries, rate_decisions, read_events, sample, spread, week_of, week_start,
+    DAY, FLOOR, TREND_WEEKS, WEEK, Happening, count_week, find_trends, join_stories, latest_news, ledger_entries, rate_decisions, read_events, sample, spread, week_of, week_start,
 )
 from .review_writer import Material
 from .sqlite_reviews import KINDS
@@ -150,13 +150,13 @@ class ReviewDesk:
         path, zone = self.database.path, self.database.zone
         weeks = self.database.reviews.weeks(range(week_of(due.end - 1) - TREND_WEEKS + 1, week_of(due.end - 1) + 1))
 
-        def read() -> tuple[list[Happening], list[Happening], tuple[Any, Any]]:
+        def read() -> tuple[list[Happening], list[Happening], list[str], tuple[Any, Any]]:
             events = join_stories(read_events(path, due.start, due.end, until=due.end))
             older = join_stories(read_events(path, due.start - OLDER, due.start, floor=FLOOR + 5, until=due.end))
-            return spread(events, EVENTS[due.kind], zone), older, find_trends(path, weeks, due.start, due.end, zone)
+            return spread(events, EVENTS[due.kind], zone), older, latest_news(path, due.end, now, zone), find_trends(path, weeks, due.start, due.end, zone)
 
-        events, older, (rising, falling) = await asyncio.to_thread(read)
-        return Material(due.kind, events, older, rising, falling, rate_decisions([*older, *events], zone), self._price_lines(due), agenda_dates(self.database, now, now + 31 * DAY, zone, 30), zone)
+        events, older, since, (rising, falling) = await asyncio.to_thread(read)
+        return Material(due.kind, events, older, rising, falling, rate_decisions([*older, *events], zone), since, self._price_lines(due), agenda_dates(self.database, now, now + 31 * DAY, zone, 30), zone)
 
     def _price_lines(self, due: Due) -> list[str]:
         """``恒指 22,697，这段时间 +3.1%，再往前四周 -2.6%；每周收在 …`` for every watched instrument."""

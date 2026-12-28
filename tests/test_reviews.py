@@ -72,7 +72,7 @@ class WriterTests(unittest.TestCase):
         self.material = Material(
             "weekly", [happening("truce", "Trade truce extended", start), happening("chips", "Chip curbs pass Congress", start + 3600)],
             [happening("old", "Nvidia chip probe begins", start - 30 * 86400, score=50), happening("other", "Harvest festival", start - 9 * 86400)],
-            [], [], [], ["恒指 22,697，这段时间 +3.1%"], [], ZONE)
+            [], [], [], [], ["恒指 22,697，这段时间 +3.1%"], [], ZONE)
 
     def test_leads_bring_older_reports_with_their_own_dates(self) -> None:
         leads = parse_leads(json.dumps({"leads": [
@@ -170,6 +170,14 @@ class ReviewDeskTests(EngineFixture):
         self.assertEqual({"weekly": ["2026-12-27"]}, self.database.reviews.dates())
         rows, total = self.database.reviews.page("weekly", limit=5, before=None)
         self.assertEqual((1, ["两件事连在一起"]), (total, rows[0]["headlines"]))
+
+    def test_the_writer_hears_what_came_after_the_week(self) -> None:
+        self.arrive("Trump says he will not sign the chip bill", "Bloomberg", at=MONDAY - 3600)
+        self.pool.project_pending(now=MONDAY, since=0, until=MONDAY, limit=100)
+        self.run_desk(self.desk(TEXT))
+        material, = self.writer.seen
+        self.assertEqual(["12-28 Trump says he will not sign the chip bill"], list(material.since))
+        self.assertNotIn("Trump says he will not sign the chip bill", [event.title for event in material.events])
 
     def test_it_waits_for_half_past_eight_and_does_not_tell_old_weeks(self) -> None:
         for moment in (at("2026-12-28 08:29"), at("2026-12-31 08:31")):
