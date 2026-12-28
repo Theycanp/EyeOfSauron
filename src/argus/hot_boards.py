@@ -12,16 +12,14 @@ from __future__ import annotations
 import html
 import json
 import re
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urljoin
 
 from .config import SourceConfig
+from .http_fetch import FetchError, fetch_url
 from .models import FeedFetchResult, HotEntry, SourceState
-from .rss import FeedError, _NoRedirect, _parse_xml, _validate_fetch_url
-from .util import decode_http_content
+from .rss import FeedError, _parse_xml
 
 
 MAX_ENTRIES = 50
@@ -144,7 +142,8 @@ def parse_board(payload: bytes, board_format: str) -> tuple[HotEntry, ...]:
     seen: set[str] = set()
     for title, detail, url in BOARD_FORMATS[board_format].parse(text):
         name = _clean(title, 200)
-        if len(name) < 4 or name.casefold() in seen:
+        # "地震" alone says nothing; "大地震" or "AI禁令" does.
+        if len(name) < (3 if re.search(r"[\u3400-\u9fff]", name) else 4) or name.casefold() in seen:
             continue
         seen.add(name.casefold())
         entries.append(HotEntry(len(entries) + 1, name, _clean(detail, 400), url if url.startswith("https://") else ""))
@@ -161,31 +160,15 @@ class HotBoardCollector:
         self.format = str(config.settings.get("board_format", ""))
         if self.format not in BOARD_FORMATS:
             raise ValueError("hot list format is unsupported")
-        self._opener = opener or urllib.request.build_opener(_NoRedirect())
+        self._opener = opener
         self._resolver = resolver
 
     def fetch(self, state: SourceState) -> FeedFetchResult:
-        url = str(self.config.url)
-        if self._resolver is None:
-            _validate_fetch_url(url, self.config.allowed_hosts)
-        else:
-            _validate_fetch_url(url, self.config.allowed_hosts, self._resolver)
-        request = urllib.request.Request(url, headers={
-            "Accept": "application/json, application/rss+xml, text/html;q=0.8, */*;q=0.5", "Accept-Encoding": "gzip",
-            "User-Agent": "Mozilla/5.0 (compatible; EyeOfSauron-Argus/1.0; +https://github.com/Theycanp/EyeOfSauron)",
-        })
         try:
-            with self._opener.open(request, timeout=self.config.request_timeout_seconds) as response:
-                payload = response.read(self.config.max_response_bytes + 1)
-                encoding = response.headers.get("Content-Encoding", "")
-        except urllib.error.HTTPError as exc:
-            raise FeedError(f"hot list returned HTTP {exc.code}") from exc
-        except (OSError, TimeoutError) as exc:
-            raise FeedError(f"hot list request failed: {type(exc).__name__}") from exc
-        if len(payload) > self.config.max_response_bytes:
-            raise FeedError("hot list exceeds the configured response limit")
-        try:
-            payload = decode_http_content(payload, encoding, self.config.max_response_bytes)
-        except ValueError as exc:
-            raise FeedError("hot list encoding is invalid") from exc
-        return FeedFetchResult((), None, None, hot_entries=parse_board(payload, self.format))
+            answer = fetch_url(
+                str(self.config.url), self.config.allowed_hosts, limit=self.config.max_response_bytes,
+                timeout=self.config.request_timeout_seconds, opener=self._opener, resolver=self._resolver,
+                headers={"Accept": "application/json, application/rss+xml, text/html;q=0.8, */*;q=0.5"})
+        except FetchError as exc:
+            raise FeedError(f"hot list: {exc}", kind=exc.kind, status=exc.status, retryable=exc.retryable) from exc
+        return FeedFetchResult((), None, None, hot_entries=parse_board(answer.body, self.format))

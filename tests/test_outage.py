@@ -107,7 +107,7 @@ class NetworkOutageTests(unittest.TestCase):
         self.assertEqual([], [error for report in reports for error in report["errors"] if "poll" in error])
         # Left alone, the engine lives long enough to report the outage itself.
         titles = [alert["title"] for alert in self.database.list_alerts()]
-        self.assertEqual(1, sum("同时" in title for title in titles), titles)
+        self.assertEqual(1, sum("大面积中断" in title for title in titles), titles)
 
     def test_engine_that_asks_nobody_is_restarted(self) -> None:
         # Every connection hangs for good; only the check of this machine goes on.

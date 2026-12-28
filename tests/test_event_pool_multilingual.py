@@ -89,6 +89,17 @@ class EventPoolMultilingualReplayTests(unittest.TestCase):
                 "split", [key], observation_ids=[second.observation_id]
             )
 
+    def test_a_corrected_report_stays_with_its_event(self) -> None:
+        """A publisher that rewrites "5 dead" into "120 dead" reports the same event, whatever words it uses."""
+        now = 1_800_000_000
+        self.add("bbc", "a", "Five dead after bus plunges into ravine", publisher="BBC", tier="secondary", topic="disaster", region="GLOBAL", timestamp=now)
+        self.projector.project_pending(now=now + 1)
+        first = int(self.database.connection.execute("SELECT MAX(id) FROM observations").fetchone()[0])
+        self.add("bbc", "a2", "Scores killed in Andes crash, president declares mourning", publisher="BBC", tier="secondary", topic="disaster",
+                 region="GLOBAL", timestamp=now + 3600, attributes={"revises": first})
+        self.projector.project_pending(now=now + 3700)
+        self.assertEqual(1, len(self.database.list_events()))
+
     def test_distinct_verified_occurrences_with_same_headline_remain_separate(self) -> None:
         first_time = 1_800_000_000
         base = {

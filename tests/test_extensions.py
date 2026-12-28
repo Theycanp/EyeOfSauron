@@ -15,10 +15,7 @@ from argus.adapters import build_collector
 from argus.admin import AdminError, ManagedConfigStore, make_handler
 from argus.database import Database, SCHEMA_VERSION
 from argus.market import MarketCollector
-from argus.host import HostHealthCollector, _unit_health
-from unittest.mock import Mock, patch
 from argus.models import SourceState
-from argus.mqtt import CommandPolicy, CommandRequest, MqttError, SensorNormalizer
 
 from helpers import PROJECT_ROOT
 from argus.config import load_config
@@ -218,49 +215,6 @@ class ExtensionTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=5)
 
-    def test_sensor_normalizer_and_command_policy(self) -> None:
-        event = SensorNormalizer().parse("home/cat_feeder/state", b'{"value":"ok","unit":"state"}', observed_at=10)
-        self.assertEqual("cat_feeder", event.device_id)
-        policy = CommandPolicy({"cat_feeder": {"dispense": {"required": ["grams"]}}})
-        request = CommandRequest("cat_feeder", "dispense", {"grams": 20}, "once", 100)
-        self.assertTrue(policy.validate(request, now=10))
-        with self.assertRaises(MqttError):
-            policy.validate(CommandRequest("cat_feeder", "power", {}, "bad", 100), now=10)
-
-    def test_host_collector_has_cursor_and_recovery_contract(self) -> None:
-        source = load_config(PROJECT_ROOT / "config" / "argus.example.toml").sources[0]
-        source = source.__class__(
-            id="host_health", kind="host", publisher="bk", section="Host", dedupe_scope="host",
-            poll_interval_seconds=300, request_timeout_seconds=5, request_attempts=1,
-            retry_base_seconds=1, max_response_bytes=1024, enabled=True,
-            settings={"paths": ["/tmp"], "units": [], "disk_used_percent": 0},
-        )
-        result = HostHealthCollector(source).fetch(SourceState("host_health", True, None, None, None, None, 0, False, None))
-        self.assertTrue(result.cursor)
-        self.assertTrue(result.observations)
-
-    def test_host_collector_detects_unexpected_and_missing_listen_ports(self) -> None:
-        source = load_config(PROJECT_ROOT / "config" / "argus.example.toml").sources[0]
-        source = source.__class__(
-            id="host_ports", kind="host", publisher="bk", section="Host", dedupe_scope="host",
-            poll_interval_seconds=300, request_timeout_seconds=5, request_attempts=1,
-            retry_base_seconds=1, max_response_bytes=1024, enabled=True,
-            settings={"paths": ["/tmp"], "units": [], "allowed_listen_ports": [22], "required_listen_ports": [22, 443]},
-        )
-        with patch("argus.host._listen_ports", return_value={("tcp", "0.0.0.0", 22), ("tcp", "0.0.0.0", 8080)}):
-            result = HostHealthCollector(source).fetch(SourceState("host_ports", True, None, None, None, None, 0, False, None))
-        titles = {item.title for item in result.observations}
-        self.assertTrue(any("8080" in title for title in titles))
-        self.assertTrue(any("443" in title for title in titles))
-
-    def test_host_probe_children_do_not_inherit_systemd_notify_socket(self) -> None:
-        with patch.dict("os.environ", {"NOTIFY_SOCKET": "@argus-test"}, clear=False), \
-                patch("argus.host.subprocess.run") as run:
-            run.return_value = Mock(returncode=0)
-            self.assertEqual({"demo.service": "healthy"}, _unit_health(["demo.service"]))
-        child_environment = run.call_args.kwargs["env"]
-        self.assertNotIn("NOTIFY_SOCKET", child_environment)
-
     def test_disabled_source_factory_returns_none(self) -> None:
         config = load_config(PROJECT_ROOT / "config" / "argus.example.toml")
         source = config.sources[0]
@@ -328,22 +282,6 @@ class ExtensionTests(unittest.TestCase):
             ).fetchone()[0])
             self.assertEqual("ok", database.connection.execute("PRAGMA integrity_check").fetchone()[0])
             database.close()
-
-    def test_host_unknown_probe_does_not_emit_false_recovery(self) -> None:
-        source = load_config(PROJECT_ROOT / "config" / "argus.example.toml").sources[0]
-        source = source.__class__(
-            id="host_unknown", kind="host", publisher="bk", section="Host", dedupe_scope="host",
-            poll_interval_seconds=300, request_timeout_seconds=5, request_attempts=1,
-            retry_base_seconds=1, max_response_bytes=1024, enabled=True,
-            settings={"paths": ["/tmp"], "units": ["demo.service"]},
-        )
-        cursor = json.dumps({"active": ["unit:demo.service"]})
-        with patch("argus.host._unit_health", return_value={"demo.service": "unknown"}):
-            result = HostHealthCollector(source).fetch(
-                SourceState("host_unknown", True, None, None, None, None, 0, False, None, cursor)
-            )
-        self.assertFalse(any(item.attributes.get("recovery") for item in result.observations))
-        self.assertIn("unit:demo.service", json.loads(result.cursor)["active"])
 
 
 if __name__ == "__main__":

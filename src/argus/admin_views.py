@@ -225,7 +225,6 @@ def message_payload(row: Mapping[str, Any]) -> dict[str, Any]:
 # --- state ------------------------------------------------------------------------
 
 LOST_WINDOW = 48 * 3600
-FAILING_TOO_LONG = 24 * 3600
 WEATHER_STALE = 6 * 3600
 PART_FAILING = 3600
 
@@ -280,11 +279,11 @@ def problems(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
     if gateway["failures"] and now - int(gateway["last_ok_at"] or 0) > 3600:
         cause = {KIND_QUOTA: "额度用完了", KIND_AUTH: "不接受现在的密钥"}.get(gateway["kind"], "连不上")
         found.append(_problem("ai", f"AI 服务{cause}，新闻判断和日报总结暂时只靠规则。", "/#/ai"))
-    failing = [item for item in sources if item["enabled"] and item["failing_since"] and now - item["failing_since"] > FAILING_TOO_LONG]
-    if failing:
-        names = source_names(managed)
-        listed = "、".join(names.get(item["source_id"], "一个来源") for item in failing[:3])
-        found.append(_problem("sources", f"{listed}{f'等 {len(failing)} 个来源' if len(failing) > 3 else ''}超过一天没有更新了。", "/#/sources"))
+    troubled = database.source_problems(now)
+    if len(troubled) > 3:
+        found.append(_problem("sources", f"{'、'.join(item['name'] for item in troubled[:3])} 等 {len(troubled)} 个来源读不到，或很久没有新内容。", "/#/sources"))
+    else:
+        found += [_problem("sources", f"{item['text']}。", "/#/sources") for item in troubled]
     wanted, applied = int(revision["revision"]), engine["applied_revision"]
     if wanted and applied != wanted and now - int(revision["updated_at"] or now) > 600:
         found.append(_problem("settings", "有一处设置保存后还没有生效。", "/#/settings"))

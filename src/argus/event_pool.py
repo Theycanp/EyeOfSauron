@@ -137,6 +137,13 @@ class EventPoolProjector:
             bound = self.repository.find_event_by_occurrence(occurrence.key)
             if bound is not None:
                 return bound, 1.0
+        attributes = observation.get("attributes")
+        revises = attributes.get("revises") if isinstance(attributes, Mapping) else None
+        if type(revises) is int:
+            # The publisher corrected its own report: whatever it says now, it is the same event.
+            corrected = self.repository.event_of_observation(revises)
+            if corrected is not None:
+                return corrected, 1.0
         published_at = self._clock(int(observation.get("published_at", 0)))
         if self._grouper is not None and published_at < self._newest - self.horizon:
             # A first poll or a feed backfill can deliver months of old pages.

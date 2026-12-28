@@ -160,7 +160,7 @@ class PageTests(ConsoleTestCase):
         self.assertEqual({"delivery", "sources", "ai", "digest"}, set(found))
         self.assertIn("连续 3 天没有 AI 总结", found["digest"])
         self.assertIn("1 条消息没能送到手机", found["delivery"])
-        self.assertEqual("Quiet · News超过一天没有更新了。", found["sources"])
+        self.assertEqual("Quiet已 2 天读不到：网页格式变了，读不出内容。", found["sources"])
         self.assertIn("额度用完", found["ai"])
         self.change("UPDATE alerts SET attempts=3,created_at=? WHERE id=?", self.now - 2 * HOUR, stuck)
         self.assertIn("一直发不出去，最早的一条已经等了 2 小时", self.problems()["delivery"])

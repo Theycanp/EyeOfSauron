@@ -40,7 +40,7 @@ creates another revision; it never edits history.
 - `analysis.local_enabled`: local-model adapter; normally off until evaluated.
 - `analysis.shadow_mode`: retain model advice without changing deterministic fields.
 - individual source `enabled`: collector activation.
-- reminders, host checks, heartbeat, and MQTT/device integrations are independent.
+- reminders, host checks and the heartbeat are independent.
 - local weather settings live in `weather_subscriptions` (place, morning message,
   switches) and `weather_alert_settings` (evening time, minute rain, quiet hours,
   temperature drop), outside the managed source revision. Both use their own
@@ -65,29 +65,26 @@ parser probe succeeds. Credential-dependent and device-control features remain
 off until explicitly configured. The admin UI exposes supported switches and
 labels the digest item value as a maximum, not a target.
 
-## Host load alerts
+## Server checks
 
-Host-source `settings.load1` is an absolute one-minute Linux load-average
-threshold, not CPU utilization; runnable and uninterruptible tasks contribute.
-`settings.load_sustain_seconds` defaults to 300 (integer, 0--86400). A new load
-incident is emitted only after successive known over-threshold samples span
-that duration. Brief spikes produce neither an alert nor a recovery message.
-Disk, memory, unit and listener checks keep their existing immediate behavior.
+Each check of a `host` source is a small state machine. A finding has to hold for two
+samples, or as long as the check asks for, and its end for ten minutes, before a message
+goes out. A check taken out of the configuration ends silently.
 
-Pending progress belongs to the collector cursor and is saved even when no
-observation is produced, so restarting Argus does not lose a valid streak.
-A below-threshold or unknown sample, collector failure, backward clock jump,
-policy change, or sampling gap larger than the greater of three poll intervals
-and the probe timeout resets pending evidence. Samples do not prove continuous
-utilization between polls. An already reported incident still remains open
-while a probe is unknown and recovers on a known below-threshold sample.
+| Setting | Meaning |
+|---|---|
+| `disk_used_percent`, `inode_used_percent` | told at the limit, for the disk again at 95 and 98%; over 3 points below it |
+| `memory_used_percent` | for ten minutes |
+| `load1`, `load_sustain_seconds` | one-minute load for that long, half an hour by default; `0` tells at once |
+| `units` | services that must run. A restart is not a failure, a finished one-shot job neither |
+| `watch_failed_units` | any other unit that stays failed for half an hour, all in one quiet message |
+| `backup_status_file`, `backup_max_age_hours` | JSON `{"verified_at": epoch, …}` of the daily backup, 36 hours by default |
+| `certificate_host` | `host` or `host:port`; told 14 and 3 days before the certificate ends |
+| `allowed_listen_ports`, `required_listen_ports` | numbers, or `tcp:443`, `tcp:ipv4:443` |
 
-The source's administrator-managed settings can override the duration; setting
-zero explicitly restores the old immediate mode. Existing thresholds are not
-raised or disabled during upgrade; missing duration settings get the new default.
-No schema migration or system telemetry agent is required. Code rollback uses
-the normal release procedure and restores immediate load checks; an explicit
-new setting should be removed when rolling back provider configuration.
+A disk that would be full within a week at the pace of the last days is told as well.
+The rule that names the host source decides whether these messages are sent; text and
+priority come from the check.
 
 ## Regional taxonomy and weighting
 

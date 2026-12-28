@@ -24,6 +24,9 @@ def empty_retired_tables(connection: sqlite3.Connection) -> None:
 def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_ai import extend_ai
     from .sqlite_briefs import create_brief_tables
+    from .sqlite_content import create_content_url_index
+    from .sqlite_ingest import create_ingest_tables
+    from .sqlite_markets import create_market_tables
     from .sqlite_operations import create_operations_tables
     from .sqlite_outbox import extend_alerts
     from .sqlite_preferences import create_preferences_table
@@ -31,7 +34,7 @@ def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_social import extend_social
 
     return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai, extend_social, create_operations_tables, extend_reminders,
-            empty_retired_tables)
+            create_ingest_tables, create_content_url_index, create_market_tables, empty_retired_tables)
 
 
 def upgrade_34(database: Database) -> None:

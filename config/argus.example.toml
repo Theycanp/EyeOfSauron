@@ -164,7 +164,7 @@ default_importance = 3
 # gap_threshold = 3.0
 # cooldown_seconds = 1800
 
-# X, IMAP, YouTube and MQTT sources are also disabled by default. X requires
+# X, IMAP and YouTube sources are also disabled by default. X requires
 # numeric user_id; YouTube requires channel_id; IMAP uses username/password
 # environment variables. Store only *_env names here, never credentials.
 
@@ -189,7 +189,10 @@ default_importance = 3
 # inode_used_percent = 90
 # memory_used_percent = 90
 # load1 = 8
-# load_sustain_seconds = 300 # Ignore brief load spikes; 0 restores immediate alerts.
+# load_sustain_seconds = 1800 # Ignore load spikes shorter than this; 0 tells at once.
+# watch_failed_units = true
+# backup_status_file = "/var/lib/argus/backup-status.json"
+# certificate_host = "argus.example.com:443"
 # allowed_listen_ports = [22, 80, 10001, 10008, 10009, 18080, 25565, 5244, 59827]
 # required_listen_ports = [22, 10008, 25565]
 

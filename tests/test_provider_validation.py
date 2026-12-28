@@ -102,7 +102,7 @@ class ProviderValidationTests(unittest.TestCase):
                                         "required_listen_ports": [22, "tcp:18080"]})
         self.assertEqual(90, result.settings["disk_used_percent"])
         self.assertGreaterEqual(result.settings["load1"], 1)
-        self.assertEqual(300, result.settings["load_sustain_seconds"])
+        self.assertEqual(1800, result.settings["load_sustain_seconds"])
         for field, value in (("paths", "/"), ("units", [1]), ("required_listen_ports", [True]),
                              ("allowed_listen_ports", [{}]), ("disk_used_percent", 0),
                              ("inode_used_percent", 101), ("memory_used_percent", float("nan")),
@@ -122,10 +122,8 @@ class ProviderValidationTests(unittest.TestCase):
         self.validate("youtube", {"channel_id": "UC123"})
         with self.assertRaises(ProviderConfigError):
             self.validate("youtube", {"channel_id": "   "})
-        for kind in ("mqtt", "heartbeat"):
-            with self.subTest(kind=kind), self.assertRaises(ProviderConfigError):
-                self.validate(kind, {})
-            self.validate(kind, {}, enabled=False)
+        with self.assertRaises(ProviderConfigError):
+            self.validate("mqtt", {}, enabled=False)
         self.assertEqual({}, self.validate("market", {}, enabled=False).credential_refs)
 
     def test_optional_rss_content_age_requires_bounded_integer(self) -> None:

@@ -3,24 +3,18 @@ from __future__ import annotations
 import json
 import math
 import os
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import UTC, datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from .config import SourceConfig
+from .http_fetch import FetchError, fetch_url
 from .models import FeedFetchResult, Observation, SourceState
 from .util import truncate
 
 
 class MarketError(RuntimeError):
     pass
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        return None
 
 
 class MarketProvider(Protocol):
@@ -72,31 +66,23 @@ class JsonMarketProvider:
         env = os.environ if environment is None else environment
         self.api_key = env.get(str(settings.get("api_key_env", "")), "")
         self.api_secret = env.get(str(settings.get("api_secret_env", "")), "")
-        self._opener = opener or urllib.request.build_opener(_NoRedirect())
+        self._hosts = tuple(allowed)
+        self._opener = opener
 
     def latest(self, symbol: str) -> Mapping[str, Any]:
         path = self.path_template.format(symbol=urllib.parse.quote(symbol, safe="."))
-        request = urllib.request.Request(
-            self.base_url + "/" + path.lstrip("/"),
-            headers={
-                "Accept": "application/json",
-                "User-Agent": "Argus/0.7 (market monitor)",
-                **({"APCA-API-KEY-ID": self.api_key} if self.api_key else {}),
-                **({"APCA-API-SECRET-KEY": self.api_secret} if self.api_secret else {}),
-            },
-            method="GET",
-        )
         try:
-            with self._opener.open(request, timeout=self.timeout) as response:
-                payload = response.read(self.source.max_response_bytes + 1)
-        except urllib.error.HTTPError as exc:
-            raise MarketError(f"market api returned HTTP {exc.code}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise MarketError(f"market request failed: {type(exc).__name__}") from exc
-        if len(payload) > self.source.max_response_bytes:
-            raise MarketError("market response exceeded configured size limit")
+            answer = fetch_url(
+                self.base_url + "/" + path.lstrip("/"), self._hosts, limit=self.source.max_response_bytes, timeout=self.timeout,
+                headers={
+                    "Accept": "application/json",
+                    **({"APCA-API-KEY-ID": self.api_key} if self.api_key else {}),
+                    **({"APCA-API-SECRET-KEY": self.api_secret} if self.api_secret else {}),
+                }, opener=self._opener)
+        except FetchError as exc:
+            raise MarketError(f"market request failed: {exc}") from exc
         try:
-            value = json.loads(payload)
+            value = json.loads(answer.body)
         except (TypeError, ValueError) as exc:
             raise MarketError("market API returned invalid JSON") from exc
         if not isinstance(value, Mapping):

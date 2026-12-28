@@ -47,7 +47,6 @@ EVENT_POOL_VERSION = "2"
 EVENT_POOL_REBUILD_SECONDS = 48 * 3600
 MODEL_LIST_SECONDS = 6 * 3600
 # Other sources cover a news feed that is away for less than this.
-NEWS_OUTAGE_SECONDS = 3600
 # How often the day's leading events are reviewed ahead of the digest.
 ROLLING_REVIEW_SECONDS = 1800
 # Several switches flipped in a row are one change: each restart costs half a
@@ -141,6 +140,7 @@ class ArgusService:
     ) -> None:
         self.config = config
         self.database = database
+        database.retention_seconds = config.service.retention_days * 86400
         self.collectors = collectors
         self.rules = rules
         self.notifier = notifier
@@ -234,7 +234,6 @@ class ArgusService:
                 now,
                 duration_ms=int((time.monotonic() - started) * 1000),
                 error_kind=type(last_error).__name__,
-                min_outage_seconds=NEWS_OUTAGE_SECONDS if source_config.kind in {*NEWS_SOURCE_KINDS, "hot_board"} else 0,
             )
             self.database.mark_source_runtime(source_id, "degraded", now_epoch(), last_error)
             LOGGER.warning(
@@ -446,7 +445,6 @@ class ArgusService:
                     source_id, exc, self.config.service.source_failure_alert_after,
                     self.config.ntfy.default_topic, now_epoch(),
                     error_kind=type(exc).__name__,
-                    min_outage_seconds=NEWS_OUTAGE_SECONDS if kind in {*NEWS_SOURCE_KINDS, "hot_board"} else 0,
                 )
                 self.database.mark_source_runtime(source_id, "degraded", now_epoch(), exc)
                 LOGGER.error(

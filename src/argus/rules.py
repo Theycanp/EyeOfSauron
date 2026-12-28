@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from .config import WeightedTextRuleConfig
-from .event_identity import WeatherEventIdentity, identify_semantic_event, identify_weather_event
+from .event_identity import identify_semantic_event
 from .models import AlertCandidate, Observation
 from .safe_regex import compile_safe_regex
 from .util import to_epoch, truncate
@@ -67,14 +67,9 @@ class WeightedTextRule:
         if not normalized:
             normalized = hashlib.sha256(folded.encode("utf-8")).hexdigest()
         stateful = bool(attributes.get("stateful") or attributes.get("recovery"))
-        semantic = (identify_weather_event(
-                        observation.title, observation.summary, observation.source_id
-                    ) or identify_semantic_event(observation.title, observation.summary)
-                    if not explicit_identity and not stateful else None)
+        semantic = identify_semantic_event(observation.title) if not explicit_identity and not stateful else None
         if semantic is not None:
-            incident_key = (semantic.notification_key()
-                            if isinstance(semantic, WeatherEventIdentity)
-                            else semantic.notification_key(published))
+            incident_key = semantic.notification_key(published)
         else:
             normalized = explicit_identity or normalized
             incident_key = hashlib.sha256(
@@ -83,13 +78,12 @@ class WeightedTextRule:
         section = str(observation.attributes.get("section", "")).strip()
         source_label = observation.publisher if not section else f"{observation.publisher} · {section}"
         summary = truncate(observation.summary, 700)
-        reason_text = "、".join(dict.fromkeys(reasons))
-        body_parts = [part for part in (summary, f"来源：{source_label}", f"判断依据：{reason_text}") if part]
+        body_parts = [part for part in (summary, f"来源：{source_label}") if part]
         return AlertCandidate(
             rule_id=self.config.id,
             dedupe_key=dedupe_key,
             title=truncate(f"{self.config.notification_title}：{observation.title}", 250),
-            message="\n\n".join(body_parts),
+            message="\n".join(body_parts),
             priority=self.config.priority,
             tags=self.config.tags,
             click_url=observation.url,

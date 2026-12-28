@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import tempfile
 import unittest
@@ -65,17 +66,13 @@ class BoardParsingTests(unittest.TestCase):
     def test_catalogue_entry_builds_a_collector(self) -> None:
         raw = NEWS_SOURCE_CATALOG.source_template("hot_douyin", "board", "hot_douyin_board", enabled=True, user_confirmed=True)
 
-        class Response:
-            headers = {"Content-Encoding": ""}
-            def read(self, limit): return b'{"word_list":[{"word":"\xe5\xad\xa6\xe6\xa0\xa1\xe9\xa5\xad\xe5\x8d\xa1\xe6\xb8\x85\xe9\x9b\xb6"}]}'  # type: ignore[no-untyped-def]  # noqa: E704
-            def __enter__(self): return self  # type: ignore[no-untyped-def]  # noqa: E704
-            def __exit__(self, *_): return None  # type: ignore[no-untyped-def]  # noqa: E704
-
-        opener = type("Opener", (), {"open": lambda self, request, timeout: Response()})()
+        response = io.BytesIO('{"word_list":[{"word":"学校饭卡清零"},{"word":"大地震"}]}'.encode())
+        response.headers = {"Content-Encoding": ""}  # type: ignore[attr-defined]
+        opener = type("Opener", (), {"open": lambda self, request, timeout: response})()
         collector = HotBoardCollector(parse_source_config(raw), opener, lambda *args, **kwargs: [(0, 0, 0, "", ("1.1.1.1", 443))])
         result = collector.fetch(SourceState("x", False, None, None, None, None, 0, False, None))
         self.assertEqual((), result.observations)
-        self.assertEqual("学校饭卡清零", result.hot_entries[0].title)
+        self.assertEqual(["学校饭卡清零", "大地震"], [entry.title for entry in result.hot_entries])
 
 
 class TopicPolicyTests(unittest.TestCase):

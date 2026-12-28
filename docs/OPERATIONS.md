@@ -210,6 +210,10 @@ timeouts, invalid JSON, and invalid digest citations advance to the next model.
 only content already retained under its source rights policy; it never triggers
 an extra crawl or bypasses a paywall.
 
+Reviewed source changes are previewed with `activate_news_sources.py --coverage` or
+`--audit`, both with `--expect-revision N`; add `--apply` only after every new source
+probe succeeds. Verify the applied revision and the first baseline of each new source.
+
 The Tibo reset-announcement subscription is an ordinary managed source and rule.
 What it covers and what it does not is in [`TIBO_RESETS.md`](TIBO_RESETS.md).
 
@@ -322,12 +326,7 @@ sources use `username_env` and `password_env`. The names must start with `X_` or
 Alpaca requests go only to their own API hosts: a source cannot send the
 credentials of another service, or its own, anywhere else.
 
-Host checks can be enabled with `kind = "host"` and a `settings` table containing
-`paths`, `units`, `disk_used_percent`, `inode_used_percent`,
-`memory_used_percent`, `load1`, `allowed_listen_ports`, and
-`required_listen_ports`. This probe is
-transition-based and intentionally low frequency; use node_exporter,
-smartctl_exporter and blackbox_exporter for continuous metrics.
+Host checks can be enabled with `kind = "host"`; `CONFIGURATION.md` lists the settings.
 
 Provider variables referenced by managed sources belong in
 `/etc/argus/providers.env` with mode `0640`, owner `root`, and group
@@ -335,15 +334,11 @@ Provider variables referenced by managed sources belong in
 main service after changing this file. Never paste the values into the web form,
 managed export, logs, or this document.
 
-## Optional heartbeat and devices
+## Optional heartbeat
 
 `argus.heartbeat.HeartbeatSender` is outbound-only and intentionally not
 enabled by the production config. A systemd timer can call it with a URL and
-token from a root-owned environment file; it sends no host metadata. The MQTT
-module normalizes ESPHome/Zigbee2MQTT state messages and validates device
-commands against an explicit device/action allowlist, expiry, and idempotency
-key. Add Mosquitto/Home Assistant only after selecting the broker and device
-fail-safe behavior; do not expose a generic MQTT or control port publicly.
+token from a root-owned environment file; it sends no host metadata.
 
 ## Safe restart
 

@@ -64,8 +64,8 @@ collectors -> normalized observations -> triage -> rules -> incidents -> SQLite 
   escalate an item to immediate delivery. Invalid, slow, or unavailable
   analyzers fall back to the deterministic result.
 
-These contracts allow future adapters for market APIs, X, host events, webhooks,
-and MQTT without changing delivery reliability.
+These contracts allow future adapters for market APIs, X, host events and webhooks
+without changing delivery reliability.
 
 Administrator-created events are a control-plane input to the same durable
 domain pipeline. The API validates a `ManualEventSpec`, then creates its
@@ -281,17 +281,15 @@ generated draft. Public feeds selected this way default to enabled; providers
 that require credentials remain disabled until credentials and stable IDs exist.
 See `docs/PROVIDERS.md` for the extension contract and catalog policy.
 
-`kind = "host"` is an opt-in low-frequency local probe for disk/inode,
-memory, load and selected systemd units. It emits transitions (including
-recovery) rather than storing every sample. For CPU, temperature, SMART,
-network rates and certificate age, use Prometheus exporters and forward only
+`kind = "host"` is an opt-in low-frequency local probe for disk/inode, memory, load,
+systemd units, the age of the backup and the console's certificate. It emits
+transitions (including recovery) rather than storing every sample. For CPU,
+temperature, SMART and network rates, use Prometheus exporters and forward only
 alert events.
 
 Continuous host metrics should be collected by Prometheus exporters and sent as
-already-evaluated incidents. EyeOfSauron also includes outbound heartbeat,
-MQTT sensor normalization, and an allowlisted command policy for future
-devices; neither opens an inbound public control port nor persists high-rate
-telemetry in SQLite.
+already-evaluated incidents. EyeOfSauron also includes an outbound heartbeat; it opens
+no inbound public control port and persists no high-rate telemetry in SQLite.
 
 ## Security
 

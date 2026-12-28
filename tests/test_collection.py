@@ -145,27 +145,6 @@ class FirstPollTests(unittest.TestCase):
         self.assertEqual("archive", rows["1"])
         self.assertNotEqual("archive", rows["2"])
 
-    def test_outage_messages_are_proportionate(self) -> None:
-        start = int(NOW.timestamp())
-        for index in range(3):
-            self.assertFalse(self.database.record_source_failure("one", "down", 3, "eos", start + index * 120, min_outage_seconds=3600))
-        self.assertTrue(self.database.record_source_failure("one", "down", 3, "eos", start + 3700, min_outage_seconds=3600))
-        self.database.sync_source_runtime([(f"s{number}", "rss", True, 60) for number in range(12)] + [("fed", "rss", True, 60)],
-                                          {f"s{number}" for number in range(12)}, config_revision=None, now=start)
-        for number in range(12):
-            for index in range(4):
-                self.database.record_source_failure(f"s{number}", "down", 3, "eos", start + index * 1300, min_outage_seconds=3600)
-        titles = [row[0] for row in self.database.connection.execute("SELECT title FROM alerts WHERE rule_id='system.source_failure' ORDER BY id")]
-        self.assertEqual(1, titles.count("Argus 多个数据源同时异常"))
-        self.assertLessEqual(len(titles), 7)
-        # Feeds that have been gone for long do not disguise a new outage.
-        later = start + 5 * 86400
-        for index in range(4):
-            self.database.record_source_failure("fed", "down", 3, "eos", later + index * 1300, min_outage_seconds=3600)
-        self.assertIn("fed", self.database.connection.execute("SELECT message FROM alerts ORDER BY id DESC LIMIT 1").fetchone()[0])
-        for number in range(12):
-            self.database.record_source_success(f"s{number}", FeedFetchResult((), None, None), RuleSet(()), later + 9000, "eos")
-        self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM alerts WHERE title='Argus 多个数据源已恢复'").fetchone()[0])
 
     def test_service_reads_a_hot_board_into_topics(self) -> None:
         from argus.models import HotEntry

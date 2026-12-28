@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import difflib
 import re
 import json
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -20,6 +22,7 @@ from .regions import normalize_region
 from .notifications import NotificationPolicy, parse_notification_policy, validate_notification_topics
 
 
+LOGGER = logging.getLogger("argus")
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 _ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -61,11 +64,6 @@ class NtfyConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class SecretRef:
-    environment_variable: str
-
-
-@dataclass(frozen=True, slots=True)
 class SourceConfig:
     id: str
     kind: str
@@ -81,7 +79,6 @@ class SourceConfig:
     allowed_hosts: tuple[str, ...] = ()
     enabled: bool = True
     settings: Mapping[str, Any] = field(default_factory=dict)
-    credential_refs: Mapping[str, SecretRef] = field(default_factory=dict)
     region: str = "GLOBAL"
     source_tier: str = "secondary"
     default_importance: int = 3
@@ -304,11 +301,37 @@ def _parse_ntfy(raw: Any) -> NtfyConfig:
 
 
 
+# The catalogue writes these beside the settings of every collector.
+_COMMON_SETTINGS = frozenset({
+    "catalog_entry", "catalog_feed", "content_policy", "max_content_age_seconds", "topic", "user_confirmed_official_url"})
+
+
+def _check_settings(source_id: str, kind: str, settings: Mapping[str, Any], registry: ProviderRegistry) -> None:
+    """A mistyped setting must not leave the owner believing that it works."""
+    known = {field.name for field in registry.require(kind).settings} | _COMMON_SETTINGS
+    for name in sorted(set(settings) - known):
+        close = difflib.get_close_matches(name, sorted(known), n=1)
+        raise ConfigError(f"来源 {source_id} 的设置里有不认识的项目 {name}" + (f"，是不是想写 {close[0]}？" if close else ""))
+    if kind == "host":
+        from .host import port_spec
+        for name in ("allowed_listen_ports", "required_listen_ports"):
+            for value in settings.get(name, []):
+                if port_spec(value) is None:
+                    raise ConfigError(f"来源 {source_id} 的 {name} 里“{value}”不是有效端口，应写成 443、tcp:443 或 tcp:ipv4:443")
+    elif kind == "quotes":
+        from .quotes import parse_watch
+        try:
+            parse_watch(settings.get("watch", []))
+        except ValueError as exc:
+            raise ConfigError(f"来源 {source_id}：{exc}") from exc
+
+
 def _parse_source(
     raw: Any,
     index: int,
     *,
     provider_registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
+    strict: bool = True,
 ) -> SourceConfig:
     location = f"sources[{index}]"
     data = _mapping(raw, location)
@@ -353,11 +376,16 @@ def _parse_source(
         )
     except ProviderConfigError as exc:
         raise ConfigError(str(exc)) from exc
+    if enabled:
+        try:
+            _check_settings(source_id, kind, settings, provider_registry)
+        except ConfigError as exc:
+            if strict:
+                raise
+            # Saving refuses such a setting. A service that starts must not go
+            # dark over one it has been ignoring all along.
+            LOGGER.warning("source_setting_ignored source=%s detail=%s", source_id, exc)
     normalized_settings = dict(provider_validation.settings)
-    credential_refs = {
-        key: SecretRef(environment_variable)
-        for key, environment_variable in provider_validation.credential_refs.items()
-    }
     publisher = _required(data, "publisher", str, location).strip()
     section = _required(data, "section", str, location).strip()
     dedupe_scope = _identifier(
@@ -392,7 +420,6 @@ def _parse_source(
         max_response_bytes=max_response_bytes,
         enabled=enabled,
         settings=normalized_settings,
-        credential_refs=credential_refs,
         region=region,
         source_tier=source_tier,
         default_importance=default_importance,
@@ -718,7 +745,7 @@ def load_config(
         if "notifications" in managed:
             notifications_raw = managed["notifications"]
     sources = tuple(
-        _parse_source(source, index, provider_registry=provider_registry)
+        _parse_source(source, index, provider_registry=provider_registry, strict=False)
         for index, source in enumerate(source_rows)
     )
     rules = tuple(_parse_rule(rule, index) for index, rule in enumerate(rule_rows))

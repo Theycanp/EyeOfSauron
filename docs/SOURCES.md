@@ -38,11 +38,10 @@ such as major emergencies, material monetary-policy changes, severe disasters,
 or embassy security alerts. A source being primary does not mean every item is
 urgent.
 
-The JMA nationwide feed is a deliberately stricter exception. It is sampled
-every twelve hours at importance 1, local advisories are discarded before storage,
-and retained globally significant evidence is never directly notification-eligible.
-USGS significant earthquakes and independently reviewed global reporting decide
-whether a disaster has enough international impact to interrupt the user.
+USGS significant earthquakes, GDACS alerts and independently reviewed global
+reporting decide whether a disaster has enough international impact to interrupt
+the user. The JMA weather stream was retired on 2026-12-28: it never carried the
+earthquake and tsunami bulletins it had been subscribed for.
 
 ## Source diagnostics and long-term quality
 
@@ -150,19 +149,59 @@ Europe, The Times of Israel, Al Arabiya, Arab News, IMF, OPEC, NHC and China Cus
   cause a push, and undated ones stay out of the day entirely.
 - An unchanged answer (HTTP 304) is trusted while the newest item seen is within the
   feed's freshness limit, so freshness no longer costs a full download every poll.
-- A news source is reported as failing after three failures *and* an hour. Six or more
-  failing together produce one message about the connection instead.
+- A news source is reported as failing after three failures *and* six hours, with the
+  others that are nearly there in the same message. Six or more that fail together for
+  an hour produce one message about the connection instead; when it is over, whatever
+  stays broken is judged by the ordinary rule again.
 - The region of a report follows the countries in its headline; the desk's region is
   only a fallback.
 
+## 2026-12-28: findings of the audit
+
+`activate_news_sources.py --audit` applies the configuration part (idempotent, operator
+choices are kept): JMA retired; freshness limits for the feeds that had none; the source
+`market_quotes` with its rule `market_moves`; the server checks for backup, certificate,
+failed units and a half-hour patience for load.
+
+**One item, one decision.** `sqlite_ingest.py` sorts every listed item before it takes the
+write lock: *new*, *revised*, *seen* or *too old*.
+
+- Spellings of one address are one item: `http`/`https`, and the time of the last edit
+  that gov.uk appends (`#2026-12-23T10:00:00Z`) or the edition the BBC counts (`#3`).
+- `seen_items` remembers what is listed, refreshed once a day, for a month after the item
+  left the list (400 days without a date). Retention can delete a report without making
+  it new again; dated items older than the retention period are skipped.
+- A changed headline of an item younger than three days is a *revision* when it says
+  something else: other figures, less than half of the words kept, or a clearly higher
+  salience. The new version becomes a report of its own, dated when it was first seen,
+  with `attributes.revises`, `earlier_title` and `first_published_at`; the earlier row
+  stays as evidence. Polish, "live update" prefixes and wordings of another section are
+  only remembered. At most six headlines count for one item.
+
+**Silence.** A source that answers but brings nothing new for three times its longest
+pause of the last 90 days (at least a day, at most 60; without the hours this server
+was away) is told once at low priority and listed by `database.source_problems()`.
+Hot lists count as silent when their entries stop moving for 12 hours. Replayed over the
+three recorded months this finds one pause, of the Federal Reserve's speeches.
+
+**Pages.** Texts are kept 21 days, longer only when a digest or notification cites the
+item; one text for each address; at most 40,000 characters. The first real paragraph
+becomes the summary of announcements that arrive as bare titles. Not fetched: USGS event
+pages, Commission fact sheets, and any site that refused five pages in a row (tried again
+after a week). The same short text behind several addresses is a notice, not a text.
+
+**Market quotes** (`quotes.py`) need no key. Tencent's quote service and the public
+statistics of the Coinbase exchange answer automated readers. Sina refuses them (403) and
+Stooq excludes them in robots.txt, so neither is used. Thresholds for each instrument come
+from five years of daily closes; the table is in the module.
+
+Removed from the catalogue because they never worked for this collector: WHO headquarters
+(stopped in February 2026), the Australian Prime Minister (403) and UN OCHA (406).
+
 ## 2026-09-15 additions
 
-- U.S. Embassy and Consulates in China official Alerts RSS remains a reviewed
-  catalog candidate. It previously returned parseable items, but on 2026-09-16
-  consistently returned HTTP 403 to the bounded EOS collector. It is excluded
-  from the default atomic rollout because one broken endpoint would roll back
-  every otherwise healthy source addition. The dedicated security rule remains
-  available for a future stable official endpoint.
+- U.S. Embassy and Consulates in China official Alerts RSS. It refused the
+  collector for a day in September and has answered 99% of all polls since.
 - NVIDIA Newsroom official RSS:
   `https://nvidianews.nvidia.com/rss.xml`. It provides first-party AI,
   semiconductor, product, and corporate announcements and is added to the daily
@@ -177,25 +216,18 @@ instead adds the verified NVIDIA primary feed and retains its pluggable catalog
 for future current Chinese technology sources. A source must be genuinely live;
 headline relevance alone is not enough to waive freshness and licensing checks.
 
-The UN OCHA RSS candidate is handled the same way: its endpoint returned HTTP
-406 (bot-activity rejection) to the EOS collector on 2026-09-16. It remains in
-the reviewed catalog but is not part of the default activation set.
-
-The Australian Prime Minister RSS candidate returned HTTP 403 during the
-production atomic rollout on 2026-09-16. It also remains catalog-only; the
-failed probe made no configuration change and the other verified sources were
-re-probed before a new rollout attempt.
-
 ## Activation and change control
 
 The [Tibo reset-announcement subscription](TIBO_RESETS.md) uses a reviewed
 third-party Atom relay and a narrow rule of its own. Completion confirmation,
 upstream-heartbeat checks and dual-source failover remain deferred.
 
-Sources are added on the sources page, which tests them first. The broad coverage of
-December 2026 has a script, `activate_news_sources.py --coverage`: without `--apply` it
-lists and probes every addition, with it one validated configuration revision is
-written. Then wait for Argus to acknowledge that revision and check the new baselines.
+Use `scripts/operations/activate_news_sources.py --coverage` or `--audit` with the
+active configuration revision. Run without `--apply` first; it lists additions and probes every one.
+The planner is idempotent and extends existing reviewed rules without replacing
+operator-edited thresholds or patterns. With `--apply`, one validated immutable
+configuration revision is written. Then wait for Argus to acknowledge that exact
+revision and verify every new source baseline and failure counter.
 
 Disabling a source is an operator choice and rollout code must preserve it. A feed
 that becomes stale, forbidden, or structurally invalid should be disabled or

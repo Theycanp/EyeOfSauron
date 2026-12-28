@@ -374,7 +374,7 @@ class OutboxStore:
         with self.unit_of_work():
             self.preferences.set(_MORNING, span[1], "engine", now)
             titles = [str(row[0]) for row in self.connection.execute(
-                "SELECT title FROM alerts WHERE notification_category='news' AND priority<=2 AND event_key IS NOT NULL AND created_at>=? "
+                "SELECT title FROM alerts WHERE notification_category='news' AND priority<=2 AND rule_id NOT LIKE 'digest.%' AND created_at>=? "
                 "AND created_at<? AND status IN ('pending','sending','delivered') ORDER BY confidence DESC,created_at", span)]
             if not titles:
                 return False

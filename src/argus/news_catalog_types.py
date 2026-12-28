@@ -24,7 +24,6 @@ class IntegrationMode(StrEnum):
     VERIFIED_RSS = "verified_rss"
     VERIFIED_OFFICIAL_LIST = "verified_official_list"
     VERIFIED_HOT_BOARD = "verified_hot_board"
-    USER_CONFIRMED_OFFICIAL_URL = "user_confirmed_official_url"
     LICENSED_PROVIDER = "licensed_provider"
 
 
