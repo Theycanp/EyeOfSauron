@@ -150,38 +150,38 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(2, second.attempts)
 
     def test_source_outage_and_recovery_are_each_queued_once(self) -> None:
-        for attempt in range(1, 6):
+        for hour in range(9):
             queued = self.database.record_source_failure(
                 "bloomberg_markets",
                 "network unavailable",
                 threshold=3,
                 default_topic="eos",
-                now=NOW + attempt,
+                now=NOW + hour * 3600,
             )
-            self.assertEqual(attempt == 3, queued)
+            self.assertEqual(hour == 6, queued)
         incident = self.database.list_incidents()[0]
         self.assertEqual("stateful", incident["kind"])
         self.assertEqual("open", incident["status"])
-        self.assertEqual("Argus 数据源异常", incident["latest_title"])
+        self.assertIn("已 6 小时读不到", incident["latest_title"])
         report = self.database.record_source_success(
             "bloomberg_markets",
             FeedFetchResult((), None, None, not_modified=True),
             self.rules,
-            NOW + 10,
+            NOW + 36000,
             "eos",
         )
         self.assertTrue(report.recovery_queued)
         self.assertEqual(2, self.database.status()["outbox"]["pending"])
         incident = self.database.list_incidents()[0]
         self.assertEqual("recovered", incident["status"])
-        self.assertEqual(NOW + 10, incident["recovered_at"])
-        self.assertEqual("Argus 数据源已恢复", incident["latest_title"])
+        self.assertEqual(NOW + 36000, incident["recovered_at"])
+        self.assertIn("已恢复", incident["latest_title"])
 
     def test_disabling_source_resolves_outage_without_notification(self) -> None:
-        for attempt in range(1, 4):
+        for hour in range(7):
             self.database.record_source_failure(
                 "bloomberg_markets", "network unavailable", threshold=3,
-                default_topic="eos", now=NOW + attempt,
+                default_topic="eos", now=NOW + hour * 3600,
             )
         self.assertEqual("open", self.database.list_incidents()[0]["status"])
         self.database.sync_source_runtime(

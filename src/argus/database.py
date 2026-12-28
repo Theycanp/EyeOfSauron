@@ -16,15 +16,7 @@ from typing import Any, Mapping, Sequence
 
 from .analysis import AnalysisAttempt, InformationAnalysis
 from .coverage_model import CoverageModel
-from .content import (
-    ContentDocumentDraft,
-    ContentFetchRequest,
-    ContentFetchWorkItem,
-    ContentLevel,
-    content_availability,
-    content_fetch_host,
-    content_host_backoff_seconds,
-)
+from .content import ContentDocumentDraft, ContentLevel, content_availability
 from .digest import (
     DIGEST_RETRY_INTERVAL_SECONDS, DigestCluster, DigestDocument, DigestEventFacts,
     DigestRetryState, SourceCoverage, freeze_digest_event_facts,
@@ -40,7 +32,9 @@ from .sqlite_ai import SQLiteAi, migrate_ai
 from .sqlite_attention import SQLiteAttention, assessment_json, migrate_attention
 from .social_topics import DigestTopic
 from .sqlite_briefs import EventBriefs
+from .sqlite_content import ContentStore
 from .sqlite_ingest import IngestStore
+from .sqlite_markets import SQLiteMarkets
 from .sqlite_outbox import OutboxStore
 from .sqlite_preferences import SQLitePreferences
 from .sqlite_social import SQLiteSocial, migrate_social
@@ -48,7 +42,6 @@ from .sqlite_upgrade import upgrade_34
 from .sqlite_weather import SQLiteWeather, migrate_weather
 from .sqlite_weather_policy import SQLiteWeatherPolicy
 from .sqlite_event_quality import SQLiteEventQuality
-from .sqlite_content_admin import SQLiteContentAdministration
 from .sqlite_event_corrections import SQLiteEventCorrections
 from .events import (
     EventEvidenceGraph,
@@ -148,7 +141,7 @@ def _digest_message(digest: DigestDocument) -> str:
     return summary + topics
 
 
-class Database(OutboxStore, IngestStore):
+class Database(OutboxStore, IngestStore, ContentStore):
     def __init__(self, path: Path) -> None:
         self.notification_router: NotificationRouter | None = None
         self.coverage_model: CoverageModel | None = None
@@ -2003,252 +1996,6 @@ class Database(OutboxStore, IngestStore):
     def unit_of_work(self, *, immediate: bool = True) -> SQLiteUnitOfWork:
         return SQLiteUnitOfWork(self.connection, immediate=immediate)
 
-    def _insert_content_document(
-        self,
-        observation_id: int,
-        document: ContentDocumentDraft,
-        now: int,
-    ) -> bool:
-        cursor = self.connection.execute(
-            """
-            INSERT OR IGNORE INTO content_documents(
-                observation_id, level, source_method, body, media_type, canonical_url,
-                content_hash, rights_policy, language, metadata_json, fetched_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                observation_id,
-                document.level.value,
-                document.source_method,
-                document.body,
-                document.media_type,
-                document.canonical_url,
-                document.sha256,
-                document.rights_policy,
-                document.language,
-                json.dumps(dict(document.metadata), ensure_ascii=False, sort_keys=True),
-                now,
-                now,
-            ),
-        )
-        return cursor.rowcount == 1
-
-    def _insert_default_content_document(
-        self,
-        observation_id: int,
-        observation: Observation,
-        now: int,
-    ) -> None:
-        level = ContentLevel.EXCERPT if observation.summary.strip() else ContentLevel.METADATA
-        document = ContentDocumentDraft(
-            level,
-            "normalized_observation",
-            observation.summary or observation.title,
-            canonical_url=observation.url,
-            rights_policy="source_terms_apply",
-        )
-        self._insert_content_document(observation_id, document, now)
-
-    def _enqueue_content_fetch(
-        self,
-        observation_id: int,
-        request: ContentFetchRequest,
-        now: int,
-    ) -> None:
-        self.connection.execute(
-            """
-            INSERT OR IGNORE INTO content_fetch_jobs(
-                observation_id, url, allowed_hosts_json, max_response_bytes,
-                timeout_seconds, status, attempts, next_attempt_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-            """,
-            (
-                observation_id,
-                request.url,
-                json.dumps(list(request.allowed_hosts), ensure_ascii=False),
-                request.max_response_bytes,
-                request.timeout_seconds,
-                now,
-                now,
-                now,
-            ),
-        )
-
-    def claim_content_fetch(
-        self,
-        now: int,
-        lease_seconds: int = 60,
-    ) -> ContentFetchWorkItem | None:
-        if not 1 <= lease_seconds <= 3600:
-            raise ValueError("content fetch lease is out of range")
-        lease_token = uuid.uuid4().hex
-        with self.unit_of_work():
-            self.connection.execute(
-                """
-                UPDATE content_fetch_jobs
-                SET status = 'retry', lease_token = NULL, lease_until = NULL,
-                    next_attempt_at = ?, updated_at = ?,
-                    last_error = COALESCE(last_error, 'worker lease expired'),
-                    failure_kind = COALESCE(failure_kind, 'lease_expired')
-                WHERE status = 'leased' AND lease_until <= ?
-                """,
-                (now, now, now),
-            )
-            candidates = self.connection.execute(
-                """
-                SELECT id, url, status FROM content_fetch_jobs
-                WHERE status IN ('pending', 'retry') AND next_attempt_at <= ?
-                ORDER BY next_attempt_at, id LIMIT 50
-                """,
-                (now,),
-            ).fetchall()
-            if not candidates:
-                return None
-            # Failure rows are the durable source of short host pauses. This uses
-            # existing task state, including after a restart, without a second queue.
-            host_pauses: dict[str, int] = {}
-            for failure in self.connection.execute(
-                "SELECT url, failure_kind, updated_at FROM content_fetch_jobs "
-                "WHERE updated_at > ? AND status IN ('dead', 'retry') "
-                "AND failure_kind IS NOT NULL",
-                (now - 3600,),
-            ):
-                seconds = content_host_backoff_seconds(str(failure["failure_kind"]))
-                until = int(failure["updated_at"]) + seconds
-                host = content_fetch_host(str(failure["url"]))
-                if seconds and until > now:
-                    host_pauses[host] = max(host_pauses.get(host, 0), until)
-            row = None
-            for candidate in candidates:
-                until = host_pauses.get(content_fetch_host(str(candidate["url"])), 0)
-                if until > now:
-                    # Do not alter retry.updated_at: that is the failure timestamp,
-                    # and changing it would keep extending the pause indefinitely.
-                    self.connection.execute(
-                        "UPDATE content_fetch_jobs SET next_attempt_at = MAX(next_attempt_at, ?), "
-                        "failure_kind = CASE WHEN status = 'pending' THEN 'host_backoff' ELSE failure_kind END "
-                        "WHERE id = ? AND status IN ('pending', 'retry')",
-                        (until, int(candidate["id"])),
-                    )
-                    continue
-                row = candidate
-                break
-            if row is None:
-                return None
-            job_id = int(row["id"])
-            updated = self.connection.execute(
-                """
-                UPDATE content_fetch_jobs
-                SET status = 'leased', attempts = attempts + 1, lease_token = ?,
-                    lease_until = ?, updated_at = ?
-                WHERE id = ? AND status IN ('pending', 'retry')
-                """,
-                (lease_token, now + lease_seconds, now, job_id),
-            )
-            if updated.rowcount != 1:
-                return None
-            claimed = self.connection.execute(
-                "SELECT * FROM content_fetch_jobs WHERE id = ? AND lease_token = ?",
-                (job_id, lease_token),
-            ).fetchone()
-        if claimed is None:
-            return None
-        try:
-            allowed_hosts_value = json.loads(claimed["allowed_hosts_json"])
-            allowed_hosts = tuple(str(item) for item in allowed_hosts_value)
-        except (TypeError, ValueError):
-            allowed_hosts = ()
-        try:
-            request = ContentFetchRequest(
-                str(claimed["url"]),
-                allowed_hosts,
-                max_response_bytes=int(claimed["max_response_bytes"]),
-                timeout_seconds=int(claimed["timeout_seconds"]),
-            )
-        except (TypeError, ValueError) as exc:
-            with self.connection:
-                self.connection.execute(
-                    """
-                    UPDATE content_fetch_jobs
-                    SET status = 'dead', lease_token = NULL, lease_until = NULL,
-                        last_error = ?, failure_kind = 'invalid_job', updated_at = ?, dead_at = ?
-                    WHERE id = ? AND lease_token = ?
-                    """,
-                    (sanitize_error(exc), now, now, int(claimed["id"]), lease_token),
-                )
-            return None
-        return ContentFetchWorkItem(
-            id=int(claimed["id"]),
-            observation_id=int(claimed["observation_id"]),
-            request=request,
-            lease_token=lease_token,
-            attempts=int(claimed["attempts"]),
-        )
-
-    def complete_content_fetch(
-        self,
-        item: ContentFetchWorkItem,
-        document: ContentDocumentDraft,
-        now: int,
-    ) -> bool:
-        with self.unit_of_work():
-            active = self.connection.execute(
-                "SELECT 1 FROM content_fetch_jobs WHERE id = ? AND status = 'leased' "
-                "AND lease_token = ? AND observation_id = ?",
-                (item.id, item.lease_token, item.observation_id),
-            ).fetchone()
-            if active is None:
-                return False
-            self._insert_content_document(item.observation_id, document, now)
-            updated = self.connection.execute(
-                """
-                UPDATE content_fetch_jobs
-                SET status = 'completed', lease_token = NULL, lease_until = NULL,
-                    last_error = NULL, failure_kind = NULL, updated_at = ?, completed_at = ?
-                WHERE id = ? AND status = 'leased' AND lease_token = ?
-                """,
-                (now, now, item.id, item.lease_token),
-            )
-        return updated.rowcount == 1
-
-    def fail_content_fetch(
-        self,
-        item: ContentFetchWorkItem,
-        error: BaseException | str,
-        now: int,
-        next_attempt_at: int,
-        *,
-        retryable: bool,
-        failure_kind: str,
-        max_attempts: int = 5,
-    ) -> str | None:
-        if max_attempts < 1:
-            raise ValueError("content fetch attempt limit must be positive")
-        terminal = not retryable or item.attempts >= max_attempts
-        status = "dead" if terminal else "retry"
-        with self.connection:
-            updated = self.connection.execute(
-                """
-                UPDATE content_fetch_jobs
-                SET status = ?, lease_token = NULL, lease_until = NULL,
-                    next_attempt_at = ?, last_error = ?, failure_kind = ?, updated_at = ?,
-                    dead_at = CASE WHEN ? = 'dead' THEN ? ELSE NULL END
-                WHERE id = ? AND status = 'leased' AND lease_token = ?
-                """,
-                (
-                    status,
-                    next_attempt_at if not terminal else now,
-                    sanitize_error(error),
-                    failure_kind[:128],
-                    now,
-                    status,
-                    now,
-                    item.id,
-                    item.lease_token,
-                ),
-            )
-        return status if updated.rowcount == 1 else None
-
     def register_engine(
         self,
         instance_id: str,
@@ -2963,28 +2710,8 @@ class Database(OutboxStore, IngestStore):
         documents: list[dict[str, Any]] = []
         content_fetch = None
         if row["observation_id"] is not None:
-            for document_row in self.connection.execute(
-                """
-                SELECT id, observation_id, level, source_method, body, media_type,
-                       canonical_url, content_hash, rights_policy, language,
-                       metadata_json, fetched_at, created_at
-                FROM content_documents
-                WHERE observation_id = ?
-                ORDER BY CASE level
-                    WHEN 'document' THEN 1
-                    WHEN 'full_text' THEN 2
-                    WHEN 'analysis' THEN 3
-                    WHEN 'excerpt' THEN 4
-                    ELSE 5 END, id DESC
-                """,
-                (row["observation_id"],),
-            ):
-                document = dict(document_row)
-                try:
-                    document["metadata"] = json.loads(document.pop("metadata_json"))
-                except (TypeError, ValueError):
-                    document["metadata"] = {}
-                documents.append(document)
+            if observation is not None:
+                documents = self._documents_of(int(row["observation_id"]), observation)
             fetch_row = self.connection.execute(
                 """
                 SELECT status, attempts, next_attempt_at, last_error, failure_kind,
@@ -3346,29 +3073,6 @@ class Database(OutboxStore, IngestStore):
             item['attributes'] = attributes if isinstance(attributes, dict) else {}
             result.append(item)
         return result
-
-    def get_analysis_text(self, observation_id: int, *, max_chars: int) -> str:
-        """Read bounded, already acquired content; never fetch on model demand."""
-        row = self.connection.execute(
-            "SELECT substr(body, 1, ?) FROM content_documents WHERE observation_id = ? "
-            "AND level IN ('full_text', 'document') ORDER BY id DESC LIMIT 1",
-            (max_chars, observation_id),
-        ).fetchone()
-        return str(row[0]) if row else ""
-
-    def backfill_default_topics(self, topics: Mapping[str, str]) -> int:
-        """Repair legacy generic topics without replacing item-specific values."""
-        changed = 0
-        with self.unit_of_work():
-            for source_id, topic in topics.items():
-                if not source_id or not topic or topic == "general":
-                    continue
-                cursor = self.connection.execute(
-                    "UPDATE observations SET topic = ? WHERE source_id = ? AND topic = 'general'",
-                    (topic[:80], source_id),
-                )
-                changed += cursor.rowcount
-        return changed
 
     def claim_analysis_observations(
         self, now: int, *, limit: int, lease_seconds: int
@@ -4166,6 +3870,10 @@ class Database(OutboxStore, IngestStore):
         return EventBriefs(self)
 
     @property
+    def markets(self) -> SQLiteMarkets:
+        return SQLiteMarkets(self)
+
+    @property
     def preferences(self) -> SQLitePreferences:
         return SQLitePreferences(self)
 
@@ -4648,12 +4356,6 @@ class Database(OutboxStore, IngestStore):
         self, now: int, *, version: int, lease_seconds: int = 60,
     ) -> EventFactWorkItem | None:
         return SQLiteEventFacts(self).claim_event_fact_job(now, version=version, lease_seconds=lease_seconds)
-
-    def list_content_fetch_jobs(self, source_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
-        return SQLiteContentAdministration(self).list(source_id, limit=limit)
-
-    def retry_content_parser_jobs(self, ids: Sequence[int], *, reason: str, actor: str, now: int) -> int:
-        return SQLiteContentAdministration(self).retry(ids, reason=reason, actor=actor, now=now)
 
     def preview_event_fact_correction(
         self, event_key: str, old_claim_key: str, new_claim_key: str, report_id: int,

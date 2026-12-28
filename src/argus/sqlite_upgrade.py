@@ -15,9 +15,12 @@ if TYPE_CHECKING:
 
 def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_briefs import create_brief_tables
+    from .sqlite_content import create_content_url_index
+    from .sqlite_ingest import create_ingest_tables
+    from .sqlite_markets import create_market_tables
     from .sqlite_preferences import create_preferences_table
 
-    return (create_preferences_table, create_brief_tables)
+    return (create_preferences_table, create_brief_tables, create_ingest_tables, create_content_url_index, create_market_tables)
 
 
 def upgrade_34(database: Database) -> None:

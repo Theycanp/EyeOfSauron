@@ -73,6 +73,18 @@ class HotEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class Quote:
+    """The latest price of one watched instrument, with its move of the day."""
+
+    symbol: str
+    name: str
+    price: float
+    change_percent: float
+    quoted_at: int
+    threshold: float
+
+
+@dataclass(frozen=True, slots=True)
 class FeedFetchResult:
     observations: tuple[Observation, ...]
     etag: str | None
@@ -81,6 +93,7 @@ class FeedFetchResult:
     cursor: str | None = None
     warnings: tuple[str, ...] = ()
     hot_entries: tuple[HotEntry, ...] = ()
+    quotes: tuple[Quote, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,18 +136,3 @@ class OutboxMessage:
     rule_id: str = ""
     category: str = "news"
     routing_revision: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Incident:
-    id: int
-    incident_key: str
-    kind: str
-    status: str
-    first_seen_at: int
-    last_seen_at: int
-    recovered_at: int | None
-    confidence: float
-    evidence: tuple[str, ...]
-    source_ids: tuple[str, ...]
-    observation_count: int
