@@ -5,6 +5,13 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-28
+
+### Fixed
+
+- Hours that are already over show the measured temperature instead of a forecast, so the
+  chart no longer starts with a false jump.
+
 ## [0.32.0] - 2026-12-28
 
 The weather module was rewritten and checked against two years of past forecasts and

@@ -235,6 +235,9 @@ def blend(members: Sequence[ForecastMember], observations: Mapping[int, float], 
                    for at in times}
     _match_daily_range(temperature, member_days, zone)
     _nudge(temperature, now, current)
+    for at, value in observations.items():
+        if at in temperature and at <= now:
+            temperature[at] = value  # What was measured needs no forecast.
     amounts = {member.name: {hour.at: hour.precipitation for hour in member.hours
                              if hour.precipitation is not None} for member in usable}
     hours_out = _blend_hours(times, temperature, future, gusts, tuple(amounts.values()))
