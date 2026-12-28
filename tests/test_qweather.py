@@ -5,6 +5,7 @@ import gzip
 import json
 import tempfile
 import unittest
+from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,14 @@ from argus.weather import WeatherSubscription
 
 
 NOW = 1_790_000_000
+
+
+def iso(at: int) -> str:
+    return datetime.fromtimestamp(at, UTC).isoformat()
+
+
+def clock():  # type: ignore[no-untyped-def]
+    return patch("argus.qweather.time.time", return_value=NOW)
 
 
 class QWeatherTests(unittest.TestCase):
@@ -86,8 +95,6 @@ class QWeatherTests(unittest.TestCase):
             self.provider._request("/v7/minutely/5m")
 
     def test_minutely_normalizes_and_rejects_stale_series(self) -> None:
-        from datetime import UTC, datetime
-        iso = lambda at: datetime.fromtimestamp(at, UTC).isoformat()
         payload = {"code": "200", "updateTime": iso(NOW), "minutely": [
             {"fxTime": iso(NOW + index * 300), "precip": "0.1", "type": "rain"}
             for index in range(24)
@@ -126,42 +133,68 @@ class QWeatherTests(unittest.TestCase):
             with self.assertRaises(QWeatherError):
                 self.provider.fetch_alerts(self.subscription)
 
-    def test_hourly_normalizes_units_and_keeps_missing_gust_and_icon_unknown(self) -> None:
-        from datetime import UTC, datetime
-        iso = lambda at: datetime.fromtimestamp(at, UTC).isoformat()
+    def reply(self, *payloads: object):  # type: ignore[no-untyped-def]
+        return patch.object(self.provider, "_request", side_effect=payloads)
+
+    def test_current_reading_is_typed_and_rejected_when_stale(self) -> None:
+        now = {"obsTime": iso(NOW - 600), "temp": "-4", "text": "晴", "precip": "0.0", "humidity": "44", "windSpeed": "13",
+               "wind360": "45", "feelsLike": "-8", "vis": "30"}
+        with self.reply({"now": now}), clock():
+            value = self.provider.fetch_current(self.subscription)
+        self.assertEqual((-4.0, "晴", 0.0, 13.0, -8.0), (value.temperature, value.text, value.precipitation, value.wind_speed, value.feels_like))
+        for broken in ({**now, "obsTime": iso(NOW - 7300)}, {**now, "temp": ""}, None):
+            with self.subTest(broken=broken), self.reply({"now": broken}), clock(), self.assertRaises(QWeatherError):
+                self.provider.fetch_current(self.subscription)
+
+    def test_history_uses_the_resolved_station(self) -> None:
+        with self.reply({"location": [{"id": "101010700"}]}):
+            self.assertEqual("101010700", self.provider.resolve_station(self.subscription))
+        with self.reply({"location": [{"id": "../etc"}]}), self.assertRaises(QWeatherError):
+            self.provider.resolve_station(self.subscription)
+        rows = [{"time": iso(NOW + index * 3600), "temp": str(index), "precip": "0.1"} for index in range(24)]
+        with self.reply({"weatherHourly": [*rows, {"time": iso(NOW), "temp": ""}]}) as request:
+            values = self.provider.fetch_history(self.subscription, "101010700", date(2026, 9, 25))
+        self.assertIn("location=101010700&date=20260925", request.call_args.args[0])
+        self.assertEqual(24, len(values))
+
+    def test_hourly_becomes_a_model_member_without_invented_gusts(self) -> None:
         start = NOW // 3600 * 3600 + 3600
         payload = {"updateTime": iso(NOW), "hourly": [
-            {"fxTime": iso(start + index * 3600), "temp": "-2.5", "precip": "0.2",
-             "pop": "70", "windSpeed": "100", "windDir": "北风", "wind360": "0"}
-            for index in range(24)
-        ]}
-        with patch.object(self.provider, "_request", return_value=payload) as request, patch("argus.qweather.time.time", return_value=NOW):
+            {"fxTime": iso(start + index * 3600), "temp": "-2.5", "precip": "0.2", "icon": "404"} for index in range(72)]}
+        with self.reply(payload) as request, clock():
             result = self.provider.fetch_hourly(self.subscription)
-        self.assertIn("/v7/weather/24h?", request.call_args.args[0])
-        self.assertEqual("QWeather", result.provider)
-        self.assertEqual("metric", result.units)
-        self.assertEqual("hourly_forecast", result.conditions_basis)
-        self.assertEqual(NOW, result.observed_at)
-        self.assertEqual(-2.5, result.temperature)
-        self.assertIsNone(result.weather_code)
-        self.assertIsNone(result.hours[0].wind_gust)
-        self.assertEqual(0, result.wind_direction)
-        from argus.weather import weather_signals
-        self.assertEqual((), weather_signals(result, NOW))
-
-        with patch.object(self.provider, "_request", return_value={**payload, "updateTime": iso(NOW - 7201)}), patch("argus.qweather.time.time", return_value=NOW):
-            from argus.weather import WeatherError
-            with self.assertRaisesRegex(WeatherError, "stale"):
+        self.assertIn("/v7/weather/72h?", request.call_args.args[0])
+        self.assertEqual(("qweather", 72), (result.name, len(result.hours)))
+        self.assertEqual((-2.5, 0.2, None, 68), (result.hours[0].temperature, result.hours[0].precipitation,
+                                                result.hours[0].wind_gust, result.hours[0].weather_code))
+        gap = {**payload, "hourly": payload["hourly"][:30] + payload["hourly"][31:]}
+        for broken in ({**payload, "updateTime": iso(NOW - 7201)}, gap, {**payload, "hourly": payload["hourly"][:5]}):
+            with self.reply(broken), clock(), self.assertRaises(QWeatherError):
                 self.provider.fetch_hourly(self.subscription)
 
-    def test_astronomy_budget_callback_counts_each_http_request(self) -> None:
-        from argus.weather import WeatherRequestDenied
-        budget = Mock(side_effect=[None, WeatherRequestDenied("limit")])
-        with patch.object(self.provider, "_request", return_value={}) as request:
-            with self.assertRaises(WeatherRequestDenied):
-                self.provider.fetch_astronomy_budgeted(self.subscription, "20260926", budget)
-        self.assertEqual(2, budget.call_count)
-        self.assertEqual(1, request.call_count)
+    def test_daily_carries_the_sky_calendar(self) -> None:
+        day = {"fxDate": "2026-12-28", "tempMin": "-5", "tempMax": "4", "precip": "0.0", "textDay": "晴", "textNight": "多云",
+               "uvIndex": "2", "sunrise": "07:36", "sunset": "16:56", "moonrise": "", "moonset": "10:37", "moonPhase": "亏凸月"}
+        with self.reply({"daily": [day] * 7}):
+            value = self.provider.fetch_daily(self.subscription)[0]
+        self.assertEqual((-5.0, 4.0, 2.0, "07:36", None, "亏凸月"),
+                         (value.low, value.high, value.uv_index, value.sunrise, value.moonrise, value.moon_phase))
+        with self.reply({"daily": [{**day, "tempMin": None}] * 7}), self.assertRaises(QWeatherError):
+            self.provider.fetch_daily(self.subscription)
+
+    def test_air_quality_uses_the_chinese_index_and_survives_a_missing_forecast(self) -> None:
+        index = {"code": "cn-mee", "aqi": 160, "category": "中度污染", "primaryPollutant": {"name": "PM 2.5"}}
+        now = {"indexes": [{"code": "us-epa", "aqi": 90}, index],
+               "pollutants": [{"code": "pm2p5", "concentration": {"value": 121.0}}]}
+        hours = {"hours": [{"forecastTime": "2026-12-28T01:00Z", "indexes": [{**index, "aqi": 210}]}]}
+        with self.reply(now, hours):
+            value = self.provider.fetch_air_quality(self.subscription)
+        self.assertEqual((160, "中度污染", "PM 2.5", 121.0, "cn"), (value.aqi, value.category, value.pollutant, value.pm2_5, value.scale))
+        self.assertEqual([210], [hour.aqi for hour in value.hours])
+        with self.reply(now, QWeatherError("down")):
+            self.assertEqual((), self.provider.fetch_air_quality(self.subscription).hours)
+        with self.reply({"indexes": []}), self.assertRaises(QWeatherError):
+            self.provider.fetch_air_quality(self.subscription)
 
     def test_host_is_not_an_arbitrary_credential_destination(self) -> None:
         with self.assertRaisesRegex(QWeatherError, "host"):
@@ -171,41 +204,6 @@ class QWeatherTests(unittest.TestCase):
                 QWeatherProvider.from_environment()
         with patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(QWeatherProvider.from_environment())
-
-    def test_astronomy_parses_sun_moon_phase_and_angles(self) -> None:
-        payloads = [
-            {"code": "200", "sunrise": "2026-09-26T06:06+08:00", "sunset": "2026-09-26T18:06+08:00"},
-            {"code": "200", "moonrise": "2026-09-26T17:41+08:00", "moonset": "2026-09-26T05:22+08:00",
-             "moonPhase": [{"fxTime": "2026-09-26T12:00+08:00", "name": "满月", "illumination": "99"}]},
-            {"code": "200", "solarElevationAngle": "-2.54", "solarAzimuthAngle": "270.40"},
-            {"code": "200", "solarElevationAngle": "48.61", "solarAzimuthAngle": "180.02"},
-        ]
-        with patch.object(self.provider, "_request", side_effect=payloads) as request:
-            with patch("argus.qweather.datetime") as clock:
-                from datetime import datetime
-                from zoneinfo import ZoneInfo
-                clock.now.return_value = datetime(2026, 9, 26, 18, 15, tzinfo=ZoneInfo("Asia/Shanghai"))
-                clock.fromisoformat.side_effect = datetime.fromisoformat
-                clock.fromtimestamp.side_effect = datetime.fromtimestamp
-                result = self.provider.fetch_astronomy(self.subscription, "20260926")
-        self.assertEqual("满月", result.moon_phase)
-        self.assertEqual(99, result.moon_illumination)
-        self.assertEqual(-2.54, result.solar_elevation)
-        self.assertEqual(48.61, result.solar_noon_elevation)
-        self.assertEqual("12:06", datetime.fromtimestamp(result.solar_noon_at, ZoneInfo("Asia/Shanghai")).strftime("%H:%M"))
-        self.assertIn("time=1815", request.call_args_list[2].args[0])
-        self.assertIn("time=1206", request.call_args.args[0])
-        self.assertIn("tz=0800&alt=0", request.call_args.args[0])
-        with patch.object(self.provider, "_request", side_effect=[*payloads[:2], QWeatherError("angle unavailable"), QWeatherError("noon unavailable")]):
-            with patch("argus.qweather.datetime") as clock:
-                clock.now.return_value = datetime(2026, 9, 26, 18, 15, tzinfo=ZoneInfo("Asia/Shanghai"))
-                clock.fromisoformat.side_effect = datetime.fromisoformat
-                clock.fromtimestamp.side_effect = datetime.fromtimestamp
-                without_angle = self.provider.fetch_astronomy(self.subscription, "20260926")
-        self.assertIsNone(without_angle.solar_elevation)
-        self.assertIsNone(without_angle.solar_noon_elevation)
-        self.assertIsNone(without_angle.solar_noon_at)
-        self.assertEqual("满月", without_angle.moon_phase)
 
 
 if __name__ == "__main__":

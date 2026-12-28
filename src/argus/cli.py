@@ -280,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if arguments.command == "weather-test":
                 base_url = config.admin.public_base_url or config.digest.public_base_url
-                queued = database.enqueue_weather_test(
+                queued = database.weather.enqueue_test(
                     topic=config.ntfy.default_topic,
                     click_url=f"{base_url}/#/weather" if base_url else "",
                     now=now_epoch(),

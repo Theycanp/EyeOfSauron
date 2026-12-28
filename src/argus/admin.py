@@ -1373,7 +1373,7 @@ def make_handler(
                            else {"timezone": timezone})
                 return
             if path == "/api/weather":
-                self._json(HTTPStatus.OK, database.get_weather_status())
+                self._json(HTTPStatus.OK, database.weather.status())
                 return
             if path == "/api/content-jobs":
                 source_id = query.get("source_id", [""])[0]
@@ -1681,8 +1681,12 @@ def make_handler(
                         self._json(HTTPStatus.OK, {"occurrence": occurrence, "restart_required": False})
                     return
                 if path == "/api/weather":
-                    saved = database.update_weather_subscription(data, actor=actor, now=int(time.time()))
+                    saved = database.weather.update_subscription(data, actor=actor, now=int(time.time()))
                     self._json(HTTPStatus.OK, {"subscription": asdict(saved), "restart_required": False})
+                    return
+                if path == "/api/weather/settings":
+                    settings = database.weather.update_settings(data, actor=actor, now=int(time.time()))
+                    self._json(HTTPStatus.OK, {"settings": asdict(settings), "restart_required": False})
                     return
                 if path == "/api/content-jobs/retry":
                     ids, reason = data.get("ids"), data.get("reason")

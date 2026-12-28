@@ -4,8 +4,8 @@ import { AdminApi, ApiError } from '../../shared/api'
 import type { WeatherProviderPolicy } from '../../shared/types'
 import { formatDate } from '../../shared/utils'
 
-const channels: Record<string, string> = { forecast: '日预报', air_quality: '空气质量', minutely: '临近雨雪', alerts: '官方预警', astronomy: '天文', hourly: '小时兜底' }
-const statuses: Record<string, string> = { disabled: '已关闭', not_configured: '未配置', budget_exhausted: '今日预算已用完', error: '查询失败', awaiting_engine: '等待引擎检查', conditional_standby: '条件性待命', enabled: '已启用' }
+const channels: Record<string, string> = { forecast: '十个气象模型', air_quality: '空气质量', current: '实况', minutely: '临近雨雪', alerts: '官方预警', hourly: '逐小时预报', daily: '每日预报与日月', history: '历史实况补齐' }
+const statuses: Record<string, string> = { disabled: '已关闭', not_configured: '未配置', budget_exhausted: '今日预算已用完', error: '查询失败', awaiting_engine: '等待引擎检查', enabled: '已启用' }
 
 export function WeatherProvidersPanel({ api, canWrite, onUnauthorized }: { api: AdminApi; canWrite: boolean; onUnauthorized: () => void }) {
   const [policies, setPolicies] = useState<WeatherProviderPolicy[]>([])

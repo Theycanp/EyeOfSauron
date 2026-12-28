@@ -19,52 +19,109 @@ export interface WeatherSubscription {
   revision: number
 }
 
-export interface WeatherStatus {
-  subscription: WeatherSubscription
-  latest: {
-    condition: string
-    low: number | null
-    high: number | null
-    rain_mm: number
-    rain_probability: number
-    uv_index_max?: number | null
-    wind_gust_kmh: number | null
-    conditions_basis?: 'observation' | 'hourly_forecast'
-    temperature_now: number | null
-    humidity?: number | null
-    wind_speed_kmh?: number | null
-    wind_direction_name?: string
-    sunrise?: number | null
-    sunset?: number | null
-    air_quality?: { observed_at: number; pm2_5: number | null; pm10: number | null; european_aqi: number | null; us_aqi: number | null } | null
-    astronomy?: { date: string; sunrise: number | null; sunset: number | null; moonrise: number | null; moonset: number | null; moon_phase: string | null; moon_illumination: number | null; solar_elevation: number | null; solar_azimuth: number | null; solar_noon_elevation: number | null; solar_noon_at: number | null; updated_at: number } | null
-    calendar?: { lunar: string; festivals: string }
-    hourly?: WeatherHour[]
-    forecast_hours?: WeatherHour[]
-    window_start_at?: number
-    window_end_at?: number
-    window_complete?: boolean
-    tomorrow_early_rain_mm?: number
-    tomorrow_early_rain_probability?: number
-    observed_at: number
-    is_today: boolean
+export interface WeatherAlertSettings {
+  evening_enabled: boolean
+  evening_time: string
+  nowcast_enabled: boolean
+  quiet_start: string
+  quiet_end: string
+  cold_drop: number
+  revision: number
+}
+
+export interface WeatherDay {
+  date: string
+  weekday: string
+  condition: string
+  low: number
+  high: number
+  precipitation: number
+  snow_amount: number
+  wet_chance: number
+  wind_gust: number | null
+  gust_scale: number | null
+  weather_code: number | null
+  uv_index: number | null
+  wet_from: number | null
+  wet_until: number | null
+}
+
+export interface WeatherHazard {
+  kind: 'rain' | 'snow' | 'cold' | 'wind' | 'heat' | 'air'
+  date: string
+  level: number
+  phrase: string
+  detail: string
+}
+
+export interface WeatherSnapshot {
+  issued_at: number
+  generated_at: number
+  date: string
+  sources: string[]
+  current: {
+    observed_at: number; temperature: number; text: string; precipitation: number | null; humidity: number | null
+    wind_speed: number | null; wind_scale: number | null; wind_direction_name: string; feels_like: number | null
+    visibility: number | null
   } | null
+  hours: WeatherHour[]
+  days: WeatherDay[]
+  hazards: WeatherHazard[]
+  air_quality: { observed_at: number; aqi: number; category: string; pollutant: string; pm2_5: number | null; pm10: number | null; scale: 'cn' | 'us' } | null
+  sun: { sunrise: number | null; sunset: number | null; noon_at: number; noon_elevation: number; elevation: number; azimuth: number }
+  moon: { phase: string | null; moonrise: string | null; moonset: string | null } | null
+  calendar: { lunar: string; festivals: string }
+  nowcast: { issued_at: number; total: number; slots: Array<[number, number]> } | null
+}
+
+export interface WeatherNoticeRecord {
+  id: number
+  kind: string
+  level: number
+  title: string
+  created_at: number
+  outcome: 'true' | 'partly' | 'false' | null
+}
+
+export interface WeatherAccuracyRow {
+  provider: string
+  lead_days: number
+  days: number
+  low: number
+  high: number
+  rain_hit: number
+  rain_missed: number
+  rain_false: number
+}
+
+export interface WeatherChannelState {
+  provider: WeatherProvider
+  kind: WeatherProviderChannel
   last_success_at: number | null
-  last_daily_date: string | null
   last_error: string | null
   consecutive_failures: number
-  rain_expected: boolean | null
-  qweather?: Record<string, { last_success_at: number | null; last_error: string | null; consecutive_failures: number }>
+}
+
+export interface WeatherStatus {
+  subscription: WeatherSubscription
+  settings: WeatherAlertSettings
+  latest: WeatherSnapshot | null
+  last_success_at: number | null
+  last_daily_date: string | null
+  channels: WeatherChannelState[]
+  accuracy: { since: string; measured_days: number; providers: WeatherAccuracyRow[] }
+  notices: WeatherNoticeRecord[]
+  warnings: Array<{ title: string; level: number; expires_at: number }>
 }
 
 export type WeatherProvider = 'open_meteo' | 'qweather'
-export type WeatherProviderChannel = 'forecast' | 'air_quality' | 'minutely' | 'alerts' | 'astronomy' | 'hourly'
+export type WeatherProviderChannel = 'forecast' | 'air_quality' | 'current' | 'minutely' | 'alerts' | 'hourly' | 'daily' | 'history'
 
 export interface WeatherProviderPolicy extends JsonRecord {
   subscription_id?: string
   provider: WeatherProvider
   kind: WeatherProviderChannel
-  status?: 'disabled' | 'not_configured' | 'budget_exhausted' | 'error' | 'awaiting_engine' | 'conditional_standby' | 'enabled'
+  status?: 'disabled' | 'not_configured' | 'budget_exhausted' | 'error' | 'awaiting_engine' | 'enabled'
   configured?: number | null
   configuration_checked_at?: number | null
   budget_day?: string
@@ -118,7 +175,8 @@ export interface WeatherHour {
   rain_probability: number | null
   wind_gust?: number | null
   weather_code?: number | null
-  precipitation_type?: 'rain' | 'snow' | 'sleet' | 'none' | null
+  phase?: 'rain' | 'snow' | 'sleet'
+  condition?: string
 }
 
 export interface WeatherPlace {

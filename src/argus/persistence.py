@@ -23,7 +23,7 @@ from .manual_events import ManualEventSpec
 from .reminders import ReminderSpec
 from .rules import RuleSet
 from .source_health import SourceHealthRepository
-from .weather import WeatherPolicyRepository, WeatherRepository
+from .weather_engine import WeatherStore
 
 
 class RevisionConflictError(RuntimeError):
@@ -68,7 +68,7 @@ class SQLiteUnitOfWork:
 class RuntimeRepository(
     AnalysisRepository, DigestInputRepository, DigestRepository, DigestNotificationRepository,
     DigestRetryRepository, DigestRunRepository, EventRepository, EventPoolRepository,
-    EventWorkspaceRepository, EventFactWorkRepository, WeatherRepository, WeatherPolicyRepository, Protocol
+    EventWorkspaceRepository, EventFactWorkRepository, WeatherStore, Protocol
 ):
     """Persistence port used by the always-on application service."""
 
@@ -262,7 +262,7 @@ class ControlPlaneRepository(
     ManagedConfigRepository, PromptRepository, DigestReaderRepository,
     EventPageRepository, DigestRunRepository,
     EventRepository, EventEvidenceRepository, EventWorkspaceRepository, SourceHealthRepository,
-    WeatherRepository, WeatherPolicyRepository, ContentAdministrationRepository,
+    WeatherStore, ContentAdministrationRepository,
     EventFactAdministrationRepository, EventFactCorrectionRepository, EventQualityRepository, Protocol
 ):
     """Narrow persistence port used by the local administration API."""

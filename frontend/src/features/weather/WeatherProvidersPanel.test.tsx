@@ -28,11 +28,11 @@ describe('WeatherProvidersPanel', () => {
   it('shows a UTC budget day and distinguishes unconfigured and standby channels', async () => {
     const api = { weatherProviderPolicies: vi.fn().mockResolvedValue({ policies: [
       { ...policy, status: 'not_configured', budget_day: '2026-09-27' },
-      { ...policy, kind: 'hourly', status: 'conditional_standby' },
+      { ...policy, kind: 'hourly', status: 'enabled' },
     ] }) } as unknown as AdminApi
     render(<WeatherProvidersPanel api={api} canWrite={false} onUnauthorized={vi.fn()} />)
     expect(await screen.findByText('预算日期 2026-09-27（UTC）')).toBeInTheDocument()
     expect(screen.getByText('尚无请求 · 未配置')).toBeInTheDocument()
-    expect(screen.getByText('尚无请求 · 条件性待命')).toBeInTheDocument()
+    expect(screen.getByText('尚无请求 · 已启用')).toBeInTheDocument()
   })
 })

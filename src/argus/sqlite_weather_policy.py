@@ -6,17 +6,14 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from .sqlite_weather import CHANNEL_DEFAULTS
 from .util import sanitize_error
 
 if TYPE_CHECKING:
     from .database import Database
 
 
-CHANNELS = frozenset({
-    ("open_meteo", "forecast"), ("open_meteo", "air_quality"),
-    ("qweather", "minutely"), ("qweather", "alerts"),
-    ("qweather", "astronomy"), ("qweather", "hourly"),
-})
+CHANNELS = frozenset(CHANNEL_DEFAULTS)
 
 
 class SQLiteWeatherPolicy:
@@ -50,7 +47,7 @@ class SQLiteWeatherPolicy:
                 "budget_exhausted" if item["requests"] >= item["daily_budget"] else
                 "error" if item["last_error"] else
                 "awaiting_engine" if item["configured"] is None else
-                "conditional_standby" if item["kind"] == "hourly" else "enabled"
+                "enabled"
             )
             results.append(item)
         return results
@@ -92,9 +89,10 @@ class SQLiteWeatherPolicy:
         return next(item for item in self.list(subscription_id)
                     if item["provider"] == provider and item["kind"] == kind)
 
-    def reserve(self, provider: str, kind: str, *, now: int, subscription_id: str = "home") -> bool:
-        if now < 0:
-            raise ValueError("weather request time is invalid")
+    def reserve(self, provider: str, kind: str, *, now: int, subscription_id: str = "home", count: int = 1) -> bool:
+        """Count ``count`` requests against today's budget before they are made."""
+        if now < 0 or not 1 <= count <= 20:
+            raise ValueError("weather request time or count is invalid")
         day = datetime.fromtimestamp(now, UTC).date().isoformat()
         with self.database.unit_of_work():
             policy = self.connection.execute(
@@ -108,9 +106,9 @@ class SQLiteWeatherPolicy:
                 "VALUES(?,?,?,?)", (subscription_id, provider, kind, day),
             )
             changed = self.connection.execute(
-                "UPDATE weather_provider_usage SET requests=requests+1,last_request_at=?,last_error=NULL "
-                "WHERE subscription_id=? AND provider=? AND kind=? AND budget_day=? AND requests < ?",
-                (now, subscription_id, provider, kind, day, int(policy["daily_budget"])),
+                "UPDATE weather_provider_usage SET requests=requests+?,last_request_at=?,last_error=NULL "
+                "WHERE subscription_id=? AND provider=? AND kind=? AND budget_day=? AND requests+? <= ?",
+                (count, now, subscription_id, provider, kind, day, count, int(policy["daily_budget"])),
             )
             return changed.rowcount == 1
 
