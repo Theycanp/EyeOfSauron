@@ -14,7 +14,7 @@ from .weather import (
     CurrentWeather, WeatherAlertSettings, WeatherError, WeatherNotice, WeatherSubscription,
     parse_alert_settings, parse_weather_subscription,
 )
-from .weather_blend import DayOutlook, daily_extremes
+from .weather_blend import DayOutlook, daily_extremes, day_start, weather_date
 from .weather_rules import WeatherMemory, warning_stands
 
 if TYPE_CHECKING:
@@ -291,9 +291,9 @@ class SQLiteWeather:
     def accuracy(self, subscription: WeatherSubscription, now: int, days: int = 30) -> dict[str, Any]:
         """How yesterday's promises turned out, for the last ``days`` complete days."""
         zone = subscription.zone
-        today = datetime.fromtimestamp(now, zone).date()
+        today = weather_date(now, zone)
         start = today - timedelta(days)
-        since = int(datetime.combine(start - timedelta(1), datetime.min.time(), zone).timestamp())
+        since = day_start(start, zone)
         rows = self.connection.execute(
             "SELECT at,temperature,precipitation FROM weather_observations WHERE subscription_id=? AND at>=?",
             (subscription.id, since)).fetchall()
@@ -301,7 +301,7 @@ class SQLiteWeather:
         rain: dict[date, float] = {}
         for row in rows:
             if row["precipitation"] is not None:
-                day = datetime.fromtimestamp(int(row["at"]) - 1, zone).date()
+                day = weather_date(int(row["at"]) - 1, zone)  # a reading reports the hour before it
                 rain[day] = rain.get(day, 0.0) + float(row["precipitation"])
         table: dict[tuple[str, int], dict[str, Any]] = {}
         for row in self.connection.execute(
@@ -400,15 +400,15 @@ def _verdict(claim: str, row: Any, readings: Sequence[Any], measured: Mapping[da
         if row["kind"] == "nowcast":
             start, end = int(row["starts_at"]) - 1800, int(row["starts_at"]) + 3 * 3600
         else:
-            midnight = int(datetime.combine(day, datetime.min.time(), zone).timestamp())
-            start, end = max(midnight, int(row["created_at"])), midnight + 86400
+            begins = day_start(day, zone)
+            start, end = max(begins, int(row["created_at"])), begins + 86400
         if now < end + 3600:
             return None
         # A reading reports the rain of the hour before it.
         amounts = [float(item["precipitation"]) for item in readings
                    if start < int(item["at"]) <= end and item["precipitation"] is not None]
         return any(amount > 0 for amount in amounts) if amounts else None
-    if kind == "cold" and day in measured and day < datetime.fromtimestamp(now, zone).date():
+    if kind == "cold" and day in measured and day < weather_date(now, zone):
         drops = [max(measured[earlier][0] - measured[day][0], measured[earlier][1] - measured[day][1])
                  for back in (1, 2) if (earlier := day - timedelta(back)) in measured]
         return max(drops) >= 4 if drops else None

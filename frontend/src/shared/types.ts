@@ -31,6 +31,7 @@ export interface WeatherAlertSettings {
 
 export interface WeatherDay {
   date: string
+  starts_at: number
   weekday: string
   condition: string
   low: number
@@ -58,6 +59,7 @@ export interface WeatherSnapshot {
   issued_at: number
   generated_at: number
   date: string
+  weather_date: string
   sources: string[]
   current: {
     observed_at: number; temperature: number; text: string; precipitation: number | null; humidity: number | null

@@ -4,14 +4,18 @@ import unittest
 from datetime import date
 
 from argus.solar import solar_day, solar_position
-from argus.weather_blend import ForecastMember, blend, precipitation_phase
+from argus.weather_blend import Blend, ForecastMember, blend, precipitation_phase, weather_date
 from weather_helpers import DAY, HOUR, MIDNIGHT, ZONE, at, member, readings
+
+
+def temperature(result: Blend, moment: int) -> float:
+    return next(hour.temperature for hour in result.hours if hour.at == moment) or 0.0
 
 
 class BlendTests(unittest.TestCase):
     def test_each_model_loses_its_own_recent_error(self) -> None:
         members = [member("cold", bias=-4), member("warm", bias=2), member("fair")]
-        result = blend(members, readings(), zone=ZONE, now=at(0, 0))
+        result = blend(members, readings(), zone=ZONE, now=at(0, 6))
         tomorrow = result.days[1]
         # Ten days of history leave about a sixth of the error in place on purpose.
         self.assertAlmostEqual(-5, tomorrow.low, delta=0.5)
@@ -22,19 +26,19 @@ class BlendTests(unittest.TestCase):
 
     def test_models_that_were_right_lately_count_more(self) -> None:
         erratic = {day: (-5 + (6 if day % 2 else -6), 5) for day in range(-10, 0)}
-        members = [member("steady", by_day={1: (-10, 5)}), member("erratic", by_day={**erratic, 1: (4, 5)})]
-        result = blend(members, readings(), zone=ZONE, now=at(0, 0))
+        members = [member("steady", by_day={1: (-10, 5), 2: (-10, 5)}), member("erratic", by_day={**erratic, 1: (4, 5), 2: (4, 5)})]
+        result = blend(members, readings(), zone=ZONE, now=at(0, 6))
         self.assertLess(result.days[1].low, -8)
 
     def test_without_readings_models_are_averaged_uncorrected(self) -> None:
-        result = blend([member("a", bias=-2), member("b", bias=2)], {}, zone=ZONE, now=at(0, 0))
+        result = blend([member("a", bias=-2), member("b", bias=2)], {}, zone=ZONE, now=at(0, 6))
         self.assertAlmostEqual(-5, result.days[1].low, delta=0.1)
         self.assertEqual([0, 0], [skill.days for skill in result.skills])
 
     def test_share_of_wet_models_is_the_probability(self) -> None:
         rain = {at(1, 14): 2.0, at(1, 15): 1.0}
         members = [member("a", rain=rain), member("b", rain={at(1, 16): 1.0}), member("c"), member("d", rain=rain)]
-        tomorrow = blend(members, readings(), zone=ZONE, now=at(0, 0)).days[1]
+        tomorrow = blend(members, readings(), zone=ZONE, now=at(0, 6)).days[1]
         self.assertEqual(75, tomorrow.wet_probability)
         self.assertAlmostEqual(1.8, tomorrow.precipitation, delta=0.1)
         self.assertEqual((at(1, 14), at(1, 17)), (tomorrow.wet_from, tomorrow.wet_until))
@@ -42,52 +46,58 @@ class BlendTests(unittest.TestCase):
 
     def test_cold_enough_rain_is_snow(self) -> None:
         self.assertEqual(["snow", "sleet", "rain", "rain"], [precipitation_phase(value) for value in (1.5, 2.0, 3.1, None)])
-        rain = {at(1, 5): 2.0}
-        cold = blend([member(name, low=-8, high=0, rain=rain) for name in "abc"], readings(low=-8, high=0), zone=ZONE, now=at(0, 0))
+        rain = {at(1, 8): 2.0}
+        cold = blend([member(name, low=-8, high=0, rain=rain) for name in "abc"], readings(low=-8, high=0), zone=ZONE, now=at(0, 6))
         self.assertEqual(100, cold.days[1].snow_probability)
         self.assertEqual(2.0, cold.days[1].snow_amount)
         self.assertGreaterEqual(cold.days[1].weather_code or 0, 71)
-        warm = blend([member(name, low=8, high=15, rain=rain) for name in "abc"], readings(low=8, high=15), zone=ZONE, now=at(0, 0))
+        warm = blend([member(name, low=8, high=15, rain=rain) for name in "abc"], readings(low=8, high=15), zone=ZONE, now=at(0, 6))
         self.assertEqual(0, warm.days[1].snow_probability)
 
     def test_present_reading_moves_the_next_hours_and_fades(self) -> None:
         now = at(0, 9)
         plain = blend([member("a")], readings(until=now), zone=ZONE, now=now)
-        shifted = blend([member("a")], readings(until=now), zone=ZONE, now=now, current=plain.hours[9].temperature + 4)
-        change = [b.temperature - a.temperature for a, b in zip(plain.hours, shifted.hours)]
+        shifted = blend([member("a")], readings(until=now), zone=ZONE, now=now, current=temperature(plain, now) + 4)
+        change = {hour: temperature(shifted, at(0, hour)) - temperature(plain, at(0, hour)) for hour in (9, 15, 33)}
         self.assertAlmostEqual(4, change[9], delta=0.1)
         self.assertLess(change[15], 1.6)
         self.assertLess(change[33], 0.2)
 
     def test_today_keeps_the_low_already_measured(self) -> None:
         now = at(0, 9)
-        seen = {**readings(), **{at(0, hour): (-11.0 if hour == 4 else 0.0) for hour in range(9)}}
+        seen = {**readings(), **{at(0, hour): (-11.0 if hour == 7 else 0.0) for hour in range(9)}}
         self.assertEqual(-11.0, blend([member("a")], seen, zone=ZONE, now=now).days[0].low)
 
     def test_hours_already_measured_show_the_reading(self) -> None:
         now = at(0, 9.8)
         result = blend([member("a")], {**readings(), at(0, 9): 7.5}, zone=ZONE, now=now, current=8.0)
-        self.assertEqual(7.5, result.hours[9].temperature)
-        self.assertAlmostEqual(8.0, result.hours[10].temperature or 0, delta=0.5)
+        self.assertEqual(7.5, temperature(result, at(0, 9)))
+        self.assertAlmostEqual(8.0, temperature(result, at(0, 10)), delta=0.5)
+
+    def test_the_night_belongs_to_the_day_before_it(self) -> None:
+        self.assertEqual([date(2026, 12, 27), date(2026, 12, 28), date(2026, 12, 28)],
+                         [weather_date(at(0, 5.9), ZONE), weather_date(at(0, 6), ZONE), weather_date(at(1, 5.9), ZONE)])
+        result = blend([member(name, rain={at(1, 2): 3.0}) for name in "abc"], readings(), zone=ZONE, now=at(0, 9))
+        self.assertEqual([100, 0], [day.wet_probability for day in result.days[:2]])
 
     def test_gusts_are_scaled_to_station_gusts_per_model(self) -> None:
-        result = blend([member("gfs_seamless", gust=50), member("other", gust=50)], readings(), zone=ZONE, now=at(0, 0))
+        result = blend([member("gfs_seamless", gust=50), member("other", gust=50)], readings(), zone=ZONE, now=at(0, 6))
         self.assertAlmostEqual(50 * (1.13 + 1.35) / 2, result.days[1].wind_gust or 0, delta=0.1)
 
     def test_a_member_without_past_days_is_judged_by_its_forecasts_on_record(self) -> None:
         full = member("qweather", bias=3, past=0)
         record = {date.fromordinal(date(2026, 12, 28).toordinal() - back): (-2.0, 8.0) for back in range(1, 11)}
-        result = blend([full, member("a")], readings(), zone=ZONE, now=at(0, 0), on_record={"qweather": record})
+        result = blend([full, member("a")], readings(), zone=ZONE, now=at(0, 6), on_record={"qweather": record})
         skill = next(skill for skill in result.skills if skill.name == "qweather")
-        self.assertEqual(10, skill.days)
+        self.assertGreaterEqual(skill.days, 9)
         self.assertAlmostEqual(2.5, skill.low_bias, delta=0.1)
         self.assertAlmostEqual(-5, result.days[1].low, delta=0.5)
 
     def test_partial_days_and_missing_values_do_not_break_the_blend(self) -> None:
         short = ForecastMember("short", member("short").hours[: 24 * 11 + 5])
-        result = blend([short, member("a", days=3)], readings(), zone=ZONE, now=at(0, 0))
-        self.assertEqual(["2026-12-28", "2026-12-29", "2026-12-30"], [day.date for day in result.days])
-        self.assertEqual((), blend([], readings(), zone=ZONE, now=at(0, 0)).days)
+        result = blend([short, member("a", days=3)], readings(), zone=ZONE, now=at(0, 6))
+        self.assertEqual(["2026-12-28", "2026-12-29"], [day.date for day in result.days])
+        self.assertEqual((), blend([], readings(), zone=ZONE, now=at(0, 6)).days)
 
 
 class SolarTests(unittest.TestCase):

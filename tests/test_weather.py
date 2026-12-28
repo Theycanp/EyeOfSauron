@@ -115,7 +115,7 @@ class WeatherStoreTests(unittest.TestCase):
     def test_accuracy_compares_forecasts_on_record_with_readings(self) -> None:
         self.store.record_observations(self.place, [
             current(at(day, hour), -5 if hour < 12 else 5, precipitation=1.0 if (day, hour) == (1, 15) else 0.0)
-            for day in range(0, 3) for hour in range(24)])
+            for day in range(0, 4) for hour in range(24)])
         today = date(2026, 12, 28)
         days = [outlook("2026-12-29", low=-6.0, high=7.0, wet_probability=80), outlook("2026-12-30", low=-5.0, high=5.0, wet_probability=80)]
         self.store.log_forecast(self.place, "eos", days, today, at(0, 20))

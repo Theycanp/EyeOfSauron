@@ -89,9 +89,9 @@ class HazardTests(unittest.TestCase):
     def test_wind_and_haze(self) -> None:
         self.assertEqual([1, 2, 3], [hazards(days(d1=dict(wind_gust=gust)))[0].level for gust in (52, 67, 92)])
         self.assertIn("8–9 级", hazards(days(d1=dict(wind_gust=67)))[0].phrase)
-        air = AirQuality(at(0, 9), 60, "良", hours=tuple(AirHour(at(1, hour), 230, "重度污染") for hour in range(5)))
+        air = AirQuality(at(0, 9), 60, "良", hours=tuple(AirHour(at(1, hour), 230, "重度污染") for hour in range(8, 13)))
         self.assertEqual([("air", 2, "2026-12-29")], [(item.kind, item.level, item.date) for item in hazards(PLAIN, air=air)])
-        spike = replace(air, hours=(AirHour(at(1, 3), 230, ""), AirHour(at(1, 4), 60, ""), AirHour(at(1, 5), 60, "")))
+        spike = replace(air, hours=(AirHour(at(1, 9), 230, ""), AirHour(at(1, 10), 60, ""), AirHour(at(1, 11), 60, "")))
         self.assertEqual([], hazards(PLAIN, air=spike))
 
 
@@ -107,6 +107,14 @@ class TimingTests(unittest.TestCase):
         self.assertIn("气温 1~9℃", notice.message)
         self.assertEqual(3, notice.priority)
         self.assertIsNone(evening_notice(hazards(items), items, memory, SETTINGS, PLACE, ZONE, at(0, 20.7)))
+
+    def test_rain_later_tonight_is_part_of_the_evening_message(self) -> None:
+        mild = {"low": 5, "high": 12}
+        items = days(d0={**WET, **mild, "wet_from": at(1, 1), "wet_until": at(1, 5)}, d1=mild, d2=mild, d3=mild)
+        notice = evening_notice(hazards(items), items, WeatherMemory(), SETTINGS, PLACE, ZONE, at(0, 20.6))
+        assert notice is not None
+        self.assertEqual("今晚有雨 · 昌平", notice.title)
+        self.assertIn("1–5 点", notice.message)
 
     def test_evening_message_is_not_sent_late_or_when_switched_off(self) -> None:
         items = days(d1=WET)
@@ -195,11 +203,11 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(1, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5), minute_rain=False)))
 
     def test_before_the_morning_message_only_severe_weather_is_told(self) -> None:
-        snow = {**WET, "wet_from": at(0, 3), "wet_until": at(0, 8), "snow_probability": 100}
+        snow = {**WET, "wet_from": at(1, 3), "wet_until": at(1, 6), "snow_probability": 100}
         for amount, count in ((3.0, 0), (12.0, 1)):
             items = hazards(days(d0={**snow, "snow_amount": amount, "precipitation": amount}))
             with self.subTest(amount=amount):
-                self.assertEqual(count, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 1), minimum_level=3)))
+                self.assertEqual(count, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(1, 1), minimum_level=3)))
 
     def test_evening_time_close_to_midnight_still_works(self) -> None:
         items = days(d1=WET)

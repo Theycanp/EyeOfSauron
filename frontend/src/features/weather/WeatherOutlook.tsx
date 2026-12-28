@@ -16,11 +16,11 @@ function nowcastText(latest: WeatherSnapshot, timezone: string): string {
 export function CurrentPanel({ status }: { status: WeatherStatus }) {
   const latest = status.latest
   const timezone = status.subscription.timezone
-  const today = latest?.days.find(day => day.date === latest.date)
+  const today = latest?.days.find(day => day.date === latest.weather_date)
   const current = latest?.current
   if (!latest || !today) return <section className="weather-current" aria-label="当前天气"><div className="weather-current-icon"><CloudSun size={34} /></div>
     <div><h3>还没有数据</h3><p>新地点保存后，几秒内会取到第一份预报。</p></div></section>
-  const notes = latest.hazards.filter(hazard => hazard.date === latest.date && hazard.level >= 1)
+  const notes = latest.hazards.filter(hazard => hazard.date === latest.weather_date && hazard.level >= 1)
   return <>
     <section className="weather-current" aria-label="当前天气">
       <div className="weather-current-icon"><CloudSun size={34} /></div>
@@ -38,11 +38,11 @@ export function CurrentPanel({ status }: { status: WeatherStatus }) {
   </>
 }
 
-function DayRow({ day, today, low, high, notes }: { day: WeatherDay; today: string; low: number; high: number; notes: string[] }) {
+function DayRow({ day, today, low, high, notes, selected, onSelect }: { day: WeatherDay; today: string; low: number; high: number; notes: string[]; selected: boolean; onSelect: () => void }) {
   const span = Math.max(1, high - low)
   const wet = day.wet_chance >= 30 && day.precipitation >= 0.2
   const Icon = day.snow_amount >= 0.2 && wet ? Snowflake : wet ? CloudRain : (day.weather_code ?? 0) <= 1 ? Sun : CloudSun
-  return <li className="weather-day">
+  return <li><button type="button" className="weather-day" aria-pressed={selected} onClick={onSelect}>
     <strong>{dayLabel(day.date, today, day.weekday)}<small>{Number(day.date.slice(5, 7))}/{Number(day.date.slice(8))}</small></strong>
     <span className="weather-day-sky"><Icon size={17} />{day.condition}</span>
     <span className="weather-day-rain">{wet ? `${day.wet_chance}% · ${day.precipitation} mm` : ''}</span>
@@ -52,15 +52,15 @@ function DayRow({ day, today, low, high, notes }: { day: WeatherDay; today: stri
       <span>{wholeDegrees(day.high)}°</span>
     </span>
     <span className="weather-day-notes">{notes.join('，') || (day.gust_scale != null && day.gust_scale >= 5 ? `阵风 ${day.gust_scale} 级` : '')}</span>
-  </li>
+  </button></li>
 }
 
-export function DaysPanel({ latest }: { latest: WeatherSnapshot }) {
+export function DaysPanel({ latest, selected, onSelect }: { latest: WeatherSnapshot; selected: string; onSelect: (date: string) => void }) {
   const low = Math.min(...latest.days.map(day => day.low))
   const high = Math.max(...latest.days.map(day => day.high))
   return <section className="weather-days" aria-label="未来几天">
-    <div className="weather-section-heading"><CloudSun size={19} /><h3>未来几天</h3></div>
-    <ul>{latest.days.map(day => <DayRow key={day.date} day={day} today={latest.date} low={low} high={high}
+    <div className="weather-section-heading"><CloudSun size={19} /><h3>未来几天</h3><small>每天从 6 点算到次日 6 点，点一天看逐小时</small></div>
+    <ul>{latest.days.map(day => <DayRow key={day.date} day={day} today={latest.weather_date} low={low} high={high} selected={day.date === selected} onSelect={() => onSelect(day.date)}
       notes={latest.hazards.filter(hazard => hazard.date === day.date && hazard.level >= 1 && !['rain', 'snow'].includes(hazard.kind)).map(hazard => hazard.phrase)} />)}</ul>
   </section>
 }

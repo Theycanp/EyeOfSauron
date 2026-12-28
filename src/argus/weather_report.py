@@ -13,7 +13,7 @@ from .weather import (
     AirQuality, CurrentWeather, ProviderDay, WeatherNotice, WeatherSubscription, degrees, format_clock,
     uv_level, weather_description, wind_direction_name, wind_scale,
 )
-from .weather_blend import Blend, DayOutlook, precipitation_phase
+from .weather_blend import Blend, DayOutlook, day_start, precipitation_phase, weather_date
 from .weather_rules import WEEKDAYS, Hazard, chance, day_name
 
 
@@ -49,7 +49,10 @@ def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], 
     if current is not None and current.feels_like is not None and abs(current.feels_like - current.temperature) >= 3:
         now_text.append(f"体感 {degrees(current.feels_like)}℃")
     if current is not None and current.wind_speed is not None:
-        now_text.append(f"{wind_direction_name(current.wind_direction)}风 {wind_scale(current.wind_speed)} 级")
+        direction = wind_direction_name(current.wind_direction) if current.wind_direction is not None else ""
+        now_text.append(f"{direction}风 {wind_scale(current.wind_speed)} 级")
+    if current is not None and current.humidity is not None:
+        now_text.append(f"湿度 {current.humidity:.0f}%")
     lines.append("，".join(now_text) + _compared(day, past.get((today - timedelta(1)).isoformat())) if now_text
                  else _compared(day, past.get((today - timedelta(1)).isoformat())).lstrip("，"))
     life = []
@@ -75,6 +78,7 @@ def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], 
     festival = calendar["festivals"].removeprefix("节日：").rstrip("。")
     lines.append(" · ".join(part for part in (
         f"日出 {format_clock(sun.sunrise, zone)} 日落 {format_clock(sun.sunset, zone)}",
+        provided.moon_phase or "" if provided is not None else "",
         calendar["lunar"].split("年")[-1].join(("农历", "")), festival) if part))
     level = max((hazard.level for hazard in mine), default=0)
     return WeatherNotice(kind="daily", key=f"daily:{day.date}", level=level, title=title,
@@ -107,20 +111,20 @@ def snapshot(subscription: WeatherSubscription, blend: Blend, hazards: Sequence[
     days = []
     for day in blend.days:
         value = date.fromisoformat(day.date)
-        if value < today:
+        if value < weather_date(now, zone):
             continue
         extra = provided.get(day.date)
-        days.append({**asdict(day), "wet_chance": chance(day.wet_probability), "condition": _sky(day, hazards), "weekday": f"周{WEEKDAYS[value.weekday()]}",
+        days.append({**asdict(day), "starts_at": day_start(value, zone), "wet_chance": chance(day.wet_probability), "condition": _sky(day, hazards), "weekday": f"周{WEEKDAYS[value.weekday()]}",
                      "gust_scale": None if day.wind_gust is None else wind_scale(day.wind_gust),
                      "uv_index": None if extra is None else extra.uv_index})
     return {
-        "issued_at": issued_at, "generated_at": now, "date": today.isoformat(), "sources": list(sources),
+        "issued_at": issued_at, "generated_at": now, "date": today.isoformat(), "weather_date": weather_date(now, zone).isoformat(), "sources": list(sources),
         "current": None if current is None else {
             **asdict(current), "wind_scale": None if current.wind_speed is None else wind_scale(current.wind_speed),
             "wind_direction_name": wind_direction_name(current.wind_direction)},
         "hours": [{**asdict(hour), "phase": precipitation_phase(hour.temperature),
                    "condition": weather_description(hour.weather_code)}
-                  for hour in blend.hours if hour.at < now + 72 * 3600],
+                  for hour in blend.hours if hour.at < now + 7 * 86400],
         "days": days,
         "hazards": [asdict(hazard) for hazard in hazards],
         "air_quality": None if air is None else asdict(air),

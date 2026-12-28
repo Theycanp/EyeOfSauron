@@ -236,7 +236,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         await self.until(9, step=600)
         self.assertEqual(["daily"], [item.split(":")[0] for item in self.sent()])
         message, priority = self.database.connection.execute("SELECT message,priority FROM alerts").fetchone()
-        self.assertIn("提前注意：周四（12月31日）降温", message)
+        self.assertIn("提前注意：后天（周三）降温", message)
         self.assertEqual(4, priority)
 
     async def test_severe_weather_that_appears_at_night_does_not_wait_for_the_morning(self) -> None:
@@ -260,7 +260,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("上海", self.sent()[1])
 
     async def test_lost_hourly_air_forecast_keeps_the_last_one(self) -> None:
-        hours = tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(6))
+        hours = tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(8, 14))
         self.local.replies["fetch_air_quality"] = lambda now: AirQuality(now, 90, "良", hours=hours)
         await self.engine.step()
         self.local.replies["fetch_air_quality"] = lambda now: AirQuality(now, 95, "良")
@@ -359,11 +359,11 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_evening_forecasts_go_on_record_once(self) -> None:
         await self.until(20.9, step=1200)
         rows = self.database.connection.execute("SELECT provider,COUNT(*) FROM weather_forecast_log GROUP BY provider").fetchall()
-        self.assertEqual({"eos": 3, "qweather": 2, "single_model": 3}, {row[0]: row[1] for row in rows})
+        self.assertEqual({"eos": 3, "qweather": 1, "single_model": 3}, {row[0]: row[1] for row in rows})
 
     async def test_bad_air_forecast_for_tomorrow(self) -> None:
         self.local.replies["fetch_air_quality"] = lambda now: AirQuality(
-            now, 90, "良", hours=tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(6)))
+            now, 90, "良", hours=tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(8, 14)))
         await self.until(20.6, step=1200)
         self.assertIn("空气重度污染", " ".join(self.sent()))
 

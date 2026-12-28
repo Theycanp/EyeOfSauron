@@ -18,7 +18,7 @@ from .weather import (
     AirQuality, OfficialWeatherAlert, WeatherAlertSettings, WeatherNotice, WeatherNowcast,
     aqi_category, clock_time, degrees, format_clock, wind_scale,
 )
-from .weather_blend import SLEET_CELSIUS, SNOW_CELSIUS, DayOutlook
+from .weather_blend import SLEET_CELSIUS, SNOW_CELSIUS, DayOutlook, weather_date
 
 HOUR = 3600
 WEEKDAYS = "一二三四五六日"
@@ -135,8 +135,11 @@ def span_text(starts_at: int | None, ends_at: int | None, zone: ZoneInfo) -> str
     if ends_at is None or ends_at - starts_at <= HOUR:
         return f"{start.hour} 点前后"
     end = datetime.fromtimestamp(ends_at, zone)
-    hour = 24 if end.hour == 0 and end.date() > start.date() else end.hour
-    return "全天" if start.hour <= 1 and hour >= 23 else f"{start.hour}–{hour} 点"
+    if ends_at - starts_at >= 21 * HOUR:
+        return "全天"
+    if end.date() > start.date() and end.hour > 0:
+        return f"{start.hour} 点到次日 {end.hour} 点"
+    return f"{start.hour}–{end.hour or 24} 点"
 
 
 def rain_word(amount: float) -> str:
@@ -252,8 +255,8 @@ def find_hazards(days: Sequence[DayOutlook], past: Mapping[str, tuple[float, flo
 def _air_hazards(air: AirQuality, zone: ZoneInfo, today: date) -> list[Hazard]:
     by_day: dict[date, list[int]] = {}
     for hour in air.hours:
-        by_day.setdefault(datetime.fromtimestamp(hour.at, zone).date(), []).append(hour.aqi)
-    by_day.setdefault(datetime.fromtimestamp(air.observed_at, zone).date(), []).append(air.aqi)
+        by_day.setdefault(weather_date(hour.at, zone), []).append(hour.aqi)
+    by_day.setdefault(weather_date(air.observed_at, zone), []).append(air.aqi)
     result = []
     for day, values in sorted(by_day.items()):
         # A single bad hour is noise; the third-highest hour is not.
@@ -312,17 +315,19 @@ def _due(now: int, zone: ZoneInfo, at: str) -> bool:
 def evening_notice(hazards: Sequence[Hazard], days: Sequence[DayOutlook], memory: WeatherMemory,
                    settings: WeatherAlertSettings, place: str, zone: ZoneInfo, now: int) -> WeatherNotice | None:
     """One message about tomorrow, and only when tomorrow needs one."""
-    today = datetime.fromtimestamp(now, zone).date()
+    today = weather_date(now, zone)
     if (not settings.evening_enabled or memory.evening_date == today.isoformat()
             or not _due(now, zone, settings.evening_time)):
         return None
     memory.evening_date = today.isoformat()
     tomorrow = (today + timedelta(1)).isoformat()
     relevant = sorted((hazard for hazard in hazards if hazard.date == tomorrow), key=lambda hazard: -hazard.level)
-    if not any(hazard.level >= 1 and not _continues(hazard, hazards) for hazard in relevant):
+    tonight = [hazard for hazard in hazards if hazard.date == today.isoformat() and hazard.kind in ("rain", "snow")
+               and hazard.level >= 1 and (hazard.starts_at or 0) > now]
+    if not tonight and not any(hazard.level >= 1 and not _continues(hazard, hazards) for hazard in relevant):
         return None
     outlook = {day.date: day for day in days}
-    lines = [f"• {hazard.detail}" for hazard in relevant]
+    lines = [f"• 今晚：{hazard.detail}" for hazard in tonight] + [f"• {hazard.detail}" for hazard in relevant]
     if tomorrow in outlook and not any(hazard.kind == "cold" for hazard in relevant):
         day = outlook[tomorrow]
         lines.append(f"• 气温 {degrees(day.low)}~{degrees(day.high)}℃")
@@ -330,10 +335,13 @@ def evening_notice(hazards: Sequence[Hazard], days: Sequence[DayOutlook], memory
     fresh = [hazard for hazard in relevant if memory.told_level(hazard, hazards, today) < hazard.level]
     lines += [f"再往后：{day_name(hazard.date, today)}{hazard.phrase}" for hazard in beyond[:2]]
     # Serious weather that was already announced early is a reminder now, not an alarm.
-    level = max((hazard.level for hazard in relevant if hazard in fresh or hazard.level >= 3), default=1)
-    notice = _notice("evening", f"evening:{tomorrow}", relevant,
-                     f"明天{'，'.join(hazard.phrase for hazard in relevant[:3])} · {place}", lines, min(4, max(3, _priority(level))))
-    for hazard in relevant + beyond[:2]:
+    level = max((hazard.level for hazard in relevant + tonight if hazard in fresh + tonight or hazard.level >= 3), default=1)
+    parts = [f"今晚{hazard.phrase}" for hazard in tonight]
+    if relevant:
+        parts.append(f"明天{'，'.join(hazard.phrase for hazard in relevant[:3])}")
+    notice = _notice("evening", f"evening:{tomorrow}", tonight + relevant, f"{'；'.join(parts)} · {place}", lines,
+                     min(4, max(3, _priority(level))))
+    for hazard in tonight + relevant + beyond[:2]:
         memory.tell(hazard, now, "evening")
     return notice
 
@@ -353,7 +361,7 @@ def _covered(hazard: Hazard, official: Mapping[str, int]) -> bool:
 def early_notices(hazards: Sequence[Hazard], memory: WeatherMemory, settings: WeatherAlertSettings,
                   place: str, zone: ZoneInfo, now: int, official: Mapping[str, int] | None = None) -> list[WeatherNotice]:
     """Serious weather up to three days ahead in one message, as soon as two forecasts agree."""
-    today = datetime.fromtimestamp(now, zone).date()
+    today = weather_date(now, zone)
     if settings.quiet(now, zone):
         return []
     local = datetime.fromtimestamp(now, zone)
@@ -398,7 +406,7 @@ def today_notices(hazards: Sequence[Hazard], memory: WeatherMemory, settings: We
     ``minute_rain`` says whether the minute forecast is there to announce showers;
     ``minimum_level`` is 3 before the morning message, which will tell the rest.
     """
-    today = datetime.fromtimestamp(now, zone).date()
+    today = weather_date(now, zone)
     if settings.quiet(now, zone):
         minimum_level = 3
     group = []
@@ -487,7 +495,7 @@ def nowcast_notice(nowcast: WeatherNowcast, memory: WeatherMemory, settings: Wea
         kind="nowcast", key=f"nowcast:{phase}:{now // 60}", level=level, title=title, priority=priority,
         message=f"{when}，{strength}，{lasts}{ice}。\n未来两小时累计约 {total:.1f} 毫米。",
         tags=(ICONS["snow" if phase == "snow" else "rain"],), starts_at=start, ends_at=end,
-        claims=(f"{'snow' if phase == 'snow' else 'rain'}:{datetime.fromtimestamp(start, zone).date()}",))
+        claims=(f"{'snow' if phase == 'snow' else 'rain'}:{weather_date(start, zone)}",))
 
 
 def _phase(wet: Sequence[Any], temperature: float | None) -> str:

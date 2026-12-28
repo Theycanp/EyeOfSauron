@@ -13,6 +13,8 @@
 .weather-attention span { color: var(--text-soft); }
 .weather-days { margin-bottom: 24px; }
 .weather-days ul { list-style: none; margin: 0; padding: 0; }
+.weather-days button { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.weather-days button[aria-pressed="true"] { background: var(--accent-soft); border-radius: 6px; }
 .weather-day { display: grid; grid-template-columns: 92px minmax(96px, 1fr) minmax(104px, 1fr) minmax(170px, 2fr) minmax(90px, 1.3fr); align-items: center; gap: 10px; padding: 11px 2px; border-bottom: 1px solid var(--border); font-size: 13px; }
 .weather-day small { margin-left: 7px; color: var(--text-faint); font-weight: 400; }
 .weather-day-sky { display: flex; align-items: center; gap: 7px; }
@@ -66,7 +68,11 @@
 .weather-hour-picker input { flex: 1; min-width: 0; height: 24px; padding: 0; accent-color: #e08546; }
 .weather-hour-picker input:focus-visible, .weather-chart-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .precip-bar { opacity: .82; }
-.precip-bar.unlikely { opacity: .35; }
+.precip-bar.unlikely, .precip-bar.past { opacity: .35; }
+.legend-line.range { border-top: 1px dashed #c78254; opacity: .65; }
+.temperature-reference { stroke: #c78254; stroke-width: 1; stroke-dasharray: 4 5; opacity: .6; }
+.temperature-reference-label { fill: #ac6f4c; font-size: 10px; stroke: var(--surface); stroke-width: 3px; paint-order: stroke fill; }
+.chart-wet-label { fill: #3f8ba4; font-size: 11px; font-weight: 600; }
 .precip-bar.rain { fill: #4a9bb5; }
 .precip-bar.snow { fill: #8798c7; }
 .precip-bar.sleet { fill: #7b91a2; }

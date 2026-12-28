@@ -32,6 +32,17 @@ describe('WeatherPage', () => {
     expect(screen.getByRole('list', { name: '今天需要注意' })).toHaveTextContent('有中雪')
   })
 
+  it('shows the hours of the day that was picked', async () => {
+    show(weatherStatus('snow'))
+    const user = userEvent.setup()
+    const days = within(await screen.findByRole('region', { name: '未来几天' })).getAllByRole('button')
+    expect(screen.getByText('今天 06:00—次日 06:00')).toBeVisible()
+    await user.click(days[1]!)
+    expect(days[1]).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('明天 06:00—次日 06:00')).toBeVisible()
+    expect(screen.getByText('无明显降水')).toBeVisible()
+  })
+
   it('puts official warnings first and says until when they last', async () => {
     show({ ...weatherStatus('rain'), warnings: [{ title: '暴雨橙色预警', level: 3, expires_at: NOW + 7200 }] })
     const items = within(await screen.findByRole('list', { name: '今天需要注意' })).getAllByRole('listitem')

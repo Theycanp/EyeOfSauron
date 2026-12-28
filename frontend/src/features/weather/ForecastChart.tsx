@@ -2,18 +2,32 @@ import { useRef, useState } from 'react'
 import type { WeatherHour } from '../../shared/types'
 import { localClock, localDate, localWeekday, precipitationKind } from './weatherPresentation'
 
-const HOURS = 48
+const HOURS = 24
 const finite = (value: number | null | undefined): value is number => value != null && Number.isFinite(value)
 const temperatureText = (value: number) => `${Number(value.toFixed(1))}°`
 const phaseLabels = { rain: '雨', snow: '雪', sleet: '雨夹雪', none: '无降水' }
 
-interface Props { hours: WeatherHour[]; timezone: string; now: number }
+interface Props { hours: WeatherHour[]; timezone: string; now: number; start: number; title: string }
 
-/** The next two days: one time axis, separate scales; missing hours stay missing. */
-export function ForecastChart({ hours, timezone, now }: Props) {
+/** Words for a run of wet hours, by its strongest hour. */
+function wetSpells(hours: WeatherHour[]): Array<{ from: number; to: number; label: string }> {
+  const spells: Array<{ from: number; to: number; peak: number; kind: 'rain' | 'snow' | 'sleet' }> = []
+  for (const hour of hours) {
+    const kind = precipitationKind(hour)
+    if ((hour.precipitation ?? 0) < 0.05 || kind === 'none') continue
+    const last = spells.at(-1)
+    if (last && last.to === hour.at && last.kind === kind) { last.to = hour.at + 3600; last.peak = Math.max(last.peak, hour.precipitation ?? 0) }
+    else spells.push({ from: hour.at, to: hour.at + 3600, peak: hour.precipitation ?? 0, kind })
+  }
+  return spells.map(({ from, to, peak, kind }) => ({ from, to,
+    label: kind === 'sleet' ? '雨夹雪' : `${kind === 'snow' ? peak >= 1 ? '大' : peak >= 0.4 ? '中' : '小' : peak >= 8 ? '大' : peak >= 2.5 ? '中' : '小'}${kind === 'snow' ? '雪' : '雨'}` }))
+}
+
+/** One weather day, 06:00 to 06:00: one time axis, separate scales; missing hours stay missing. */
+export function ForecastChart({ hours, timezone, now, start, title }: Props) {
   const [selectedAt, setSelectedAt] = useState<number | null>(null)
   const plotRef = useRef<HTMLDivElement>(null)
-  const firstAt = Math.floor(now / 3600) * 3600
+  const firstAt = start
   const lastAt = firstAt + HOURS * 3600
   const visible = hours.filter(hour => finite(hour.at) && hour.at >= firstAt && hour.at < lastAt).sort((a, b) => a.at - b.at)
   const firstHour = visible[0]
@@ -40,18 +54,18 @@ export function ForecastChart({ hours, timezone, now }: Props) {
   }
   if (points.length) segments.push(points.join(' '))
   const nearest = (at: number) => visible.reduce((best, hour) => Math.abs(hour.at - at) < Math.abs(best.at - at) ? hour : best, firstHour)
-  const closest = nearest(selectedAt ?? now)
+  const closest = nearest(selectedAt != null && selectedAt >= firstAt && selectedAt < lastAt ? selectedAt : now)
   const wet = visible.some(hour => (hour.precipitation ?? 0) >= 0.05)
   const ticks = Array.from({ length: HOURS + 1 }, (_, index) => firstAt + index * 3600)
-    .filter(at => Number(localClock(at, timezone).slice(0, 2)) % 6 === 0)
+    .filter(at => Number(localClock(at, timezone).slice(0, 2)) % 3 === 0)
   const midnights = ticks.filter(at => localClock(at, timezone).startsWith('00'))
-  const label = (at: number) => `${localDate(at, timezone) === localDate(now, timezone) ? '今天' : localWeekday(at, timezone)} ${localClock(at, timezone)}`
+  const label = (at: number) => `${localDate(at, timezone) === localDate(now, timezone) ? '今天' : localWeekday(at, timezone)} ${localClock(at, timezone)}${at < now - 3600 ? '（已过）' : ''}`
   const pickHour = (event: React.PointerEvent<SVGSVGElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect()
     setSelectedAt(nearest(firstAt + ((event.clientX - bounds.left) / bounds.width * width - left) / chartWidth * (lastAt - firstAt)).at)
   }
   return <div className="weather-chart">
-    <div className="weather-chart-heading"><strong>未来 48 小时</strong><span><i className="legend-line" />气温 <i className="legend-dot rain" />雨雪量</span></div>
+    <div className="weather-chart-heading"><strong>{title} 06:00—次日 06:00</strong><span><i className="legend-line" />气温 <i className="legend-line range" />最高/最低 <i className="legend-dot rain" />雨雪量</span></div>
     <div className="weather-chart-plot" ref={plotRef} tabIndex={0} role="region" aria-label="天气时间轴">
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="按小时显示降水量、雨雪类型与气温" onPointerDown={pickHour}>
         <text x={left} y="13" className="chart-unit">气温 · °C</text>
@@ -61,6 +75,8 @@ export function ForecastChart({ hours, timezone, now }: Props) {
           <line x1={left} x2={width - right} y1={top + ratio * tempHeight} y2={top + ratio * tempHeight} className="chart-grid" />
           <text x={left - 8} y={top + ratio * tempHeight + 4} textAnchor="end" className="chart-scale">{Number((maxTemp - ratio * (maxTemp - minTemp)).toFixed(1))}°</text>
         </g>)}
+        {high != null && <g><line x1={left} x2={width - right} y1={yTemp(high)} y2={yTemp(high)} className="temperature-reference" /><text x={width - right - 2} y={yTemp(high) - 7} textAnchor="end" className="temperature-reference-label">最高 {temperatureText(high)}</text></g>}
+        {low != null && <g><line x1={left} x2={width - right} y1={yTemp(low)} y2={yTemp(low)} className="temperature-reference" /><text x={width - right - 2} y={yTemp(low) + 14} textAnchor="end" className="temperature-reference-label">最低 {temperatureText(low)}</text></g>}
         {segments.map((segment, index) => <polyline key={index} points={segment} fill="none" className="temperature-line" />)}
         {visible.map(hour => finite(hour.temperature) && <circle key={`t-${hour.at}`} cx={x(hour.at)} cy={yTemp(hour.temperature)} r={hour.at === closest.at ? 4.5 : 1.6} className="temperature-point" />)}
         <text x={left} y={precipTop - 19} className="chart-unit">雨雪 · mm/h</text>
@@ -71,9 +87,10 @@ export function ForecastChart({ hours, timezone, now }: Props) {
           if (!finite(hour.precipitation) || hour.precipitation < 0.05) return null
           const barHeight = Math.max(2, hour.precipitation / maxPrecip * precipHeight)
           const faint = (hour.rain_probability ?? 0) < 45
-          return <rect key={hour.at} x={x(hour.at)} y={precipTop + precipHeight - barHeight} width={chartWidth / HOURS * .75} height={barHeight} rx="1.5" className={`precip-bar ${precipitationKind(hour)}${faint ? ' unlikely' : ''}`} />
+          return <rect key={hour.at} x={x(hour.at)} y={precipTop + precipHeight - barHeight} width={chartWidth / HOURS * .75} height={barHeight} rx="1.5" className={`precip-bar ${precipitationKind(hour)}${faint ? ' unlikely' : ''}${hour.at < now - 3600 ? ' past' : ''}`} />
         })}
-        {!wet && <text x={width / 2} y={precipTop + precipHeight / 2} textAnchor="middle" className="chart-dry-label">未来 48 小时无明显降水</text>}
+        {wetSpells(visible).map(spell => <text key={`w-${spell.from}`} x={(x(spell.from) + x(spell.to)) / 2} y={precipTop - 5} textAnchor="middle" className="chart-wet-label">{spell.label}</text>)}
+        {!wet && <text x={width / 2} y={precipTop + precipHeight / 2} textAnchor="middle" className="chart-dry-label">无明显降水</text>}
         <line x1={x(closest.at)} x2={x(closest.at)} y1={top} y2={precipTop + precipHeight} className="chart-selection" />
         {ticks.map(at => <text key={at} x={x(at)} y={height - 12} textAnchor="middle" className="chart-time">{localClock(at, timezone)}</text>)}
       </svg>

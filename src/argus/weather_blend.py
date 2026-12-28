@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
@@ -65,7 +65,7 @@ class BlendedHour:
 
 @dataclass(frozen=True, slots=True)
 class DayOutlook:
-    """One local calendar day; ``low`` and ``high`` include hours already observed."""
+    """One weather day, 06:00 to 06:00; ``low`` and ``high`` include hours already observed."""
 
     date: str
     low: float
@@ -106,15 +106,24 @@ def _mean(values: Iterable[float]) -> float:
     return sum(items) / len(items)
 
 
-def local_date(at: int, zone: ZoneInfo) -> date:
-    return datetime.fromtimestamp(at, zone).date()
+DAY_STARTS = 6
+
+
+def weather_date(at: int, zone: ZoneInfo) -> date:
+    """The user's weather day runs from 06:00 to 06:00: a night belongs to the day before it."""
+    local = datetime.fromtimestamp(at, zone)
+    return local.date() if local.hour >= DAY_STARTS else local.date() - timedelta(1)
+
+
+def day_start(day: date, zone: ZoneInfo) -> int:
+    return int(datetime.combine(day, time(DAY_STARTS), zone).timestamp())
 
 
 def daily_extremes(hours: Iterable[tuple[int, float]], zone: ZoneInfo,
                    minimum: int = MINIMUM_DAY_HOURS) -> dict[date, tuple[float, float]]:
     days: dict[date, list[float]] = {}
     for at, value in hours:
-        days.setdefault(local_date(at, zone), []).append(value)
+        days.setdefault(weather_date(at, zone), []).append(value)
     return {day: (min(values), max(values)) for day, values in days.items() if len(values) >= minimum}
 
 
@@ -190,7 +199,7 @@ def blend(members: Sequence[ForecastMember], observations: Mapping[int, float], 
     ``on_record`` holds earlier day-ahead lows and highs of members whose reply
     contains no past days, so that they are judged and corrected as well.
     """
-    today = local_date(now, zone)
+    today = weather_date(now, zone)
     observed = daily_extremes(observations.items(), zone)
     usable = [member for member in members if member.hours]
     record = on_record or {}
@@ -205,7 +214,7 @@ def blend(members: Sequence[ForecastMember], observations: Mapping[int, float], 
         skill = skills[member.name]
         by_day: dict[date, list[MemberHour]] = {}
         for hour in member.hours:
-            day = local_date(hour.at, zone)
+            day = weather_date(hour.at, zone)
             if day < today:
                 continue
             by_day.setdefault(day, []).append(hour)
@@ -251,7 +260,7 @@ def _match_daily_range(temperature: dict[int, float],
     """Averaging models that peak at different hours flattens the day; undo that."""
     by_day: dict[date, list[int]] = {}
     for at in temperature:
-        by_day.setdefault(local_date(at, zone), []).append(at)
+        by_day.setdefault(weather_date(at, zone), []).append(at)
     for day, times in by_day.items():
         rows = member_days.get(day)
         if not rows or len(times) < MINIMUM_DAY_HOURS:
@@ -311,8 +320,8 @@ def _blend_days(hours: Sequence[BlendedHour],
                 observations: Mapping[int, float], zone: ZoneInfo, today: date, now: int) -> tuple[DayOutlook, ...]:
     by_day: dict[date, list[BlendedHour]] = {}
     for hour in hours:
-        by_day.setdefault(local_date(hour.at, zone), []).append(hour)
-    seen = {at: value for at, value in observations.items() if local_date(at, zone) == today}
+        by_day.setdefault(weather_date(hour.at, zone), []).append(hour)
+    seen = {at: value for at, value in observations.items() if weather_date(at, zone) == today}
     result = []
     for day in sorted(by_day):
         rows = by_day[day]

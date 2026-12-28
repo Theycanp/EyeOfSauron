@@ -10,6 +10,7 @@ import { CurrentPanel, DaysPanel, LifePanel } from './WeatherOutlook'
 import { WeatherPlaceForm } from './WeatherPlaceForm'
 import { WeatherProvidersPanel } from './WeatherProvidersPanel'
 import { WeatherRecord } from './WeatherRecord'
+import { dayLabel } from './weatherPresentation'
 
 const STALE_SECONDS = 3 * 3600
 const channelNames: Record<string, string> = {
@@ -32,6 +33,7 @@ export function WeatherPage({ api, canWrite, onUnauthorized }: Props) {
   const [status, setStatus] = useState<WeatherStatus | null>(null)
   const [loadedAt, setLoadedAt] = useState(0)
   const [showProviders, setShowProviders] = useState(false)
+  const [picked, setPicked] = useState('')
   const [error, setError] = useState('')
 
   const accept = useCallback((value: WeatherStatus) => {
@@ -55,6 +57,7 @@ export function WeatherPage({ api, canWrite, onUnauthorized }: Props) {
     : <div className="loading-state"><RefreshCw className="spin" size={20} />正在读取天气…</div>
 
   const latest = status.latest
+  const shown = latest?.days.find(day => day.date === picked) ?? latest?.days[0]
   const timezone = status.subscription.timezone
   const stale = latest != null && loadedAt - latest.issued_at > STALE_SECONDS
   const broken = status.channels.filter((channel: WeatherChannelState) => channel.consecutive_failures >= 3)
@@ -66,11 +69,12 @@ export function WeatherPage({ api, canWrite, onUnauthorized }: Props) {
     {stale && <div className="partial-error" role="status">这份预报是 {formatDate(latest.issued_at)} 的，之后没有取到新数据。</div>}
     {broken.length > 0 && <div className="partial-error" role="status">{broken.map(channel => `${channelNames[`${channel.provider}:${channel.kind}`] ?? channel.kind}连续 ${channel.consecutive_failures} 次没取到`).join('；')}，正在自动重试。</div>}
     <CurrentPanel status={status} />
-    {latest && latest.days.length > 0 && <>
-      <DaysPanel latest={latest} />
+    {latest && shown && <>
+      <DaysPanel latest={latest} selected={shown.date} onSelect={setPicked} />
       <section className="weather-precipitation" aria-label="逐小时天气预报">
         <div className="weather-section-heading"><CloudRain size={19} /><h3>逐小时</h3></div>
-        <ForecastChart hours={latest.hours} timezone={timezone} now={Math.max(latest.generated_at, Math.min(loadedAt, latest.generated_at + STALE_SECONDS))} />
+        <ForecastChart hours={latest.hours} timezone={timezone} start={shown.starts_at} title={dayLabel(shown.date, latest.weather_date, shown.weekday)}
+          now={Math.max(latest.generated_at, Math.min(loadedAt, latest.generated_at + STALE_SECONDS))} />
       </section>
       <LifePanel latest={latest} timezone={timezone} />
     </>}
