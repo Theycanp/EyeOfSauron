@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 # Everything above this value is worth a reader's evening; below it an entry is
 # only used to keep a very quiet day from being empty.
-WORTHY_VALUE = 48.0
+WORTHY_VALUE = 46.0
 QUIET_VALUE = 26.0
 QUIET_DAY_ITEMS = 6
 STORY_PENALTY = 80.0
