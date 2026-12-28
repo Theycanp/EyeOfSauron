@@ -5,6 +5,28 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-28
+
+### Added
+
+- Prices one can take in at a glance, right below the weather: colour says which way, its
+  depth how rare such a move is for that instrument, and a small line how it got there, for
+  the day or the last month. Fear has a scale and a word. Red rises; the settings offer the
+  other custom. On a phone the indices stand alone until all are unfolded, so that the
+  messages stay on the first screen.
+- Every price read is kept for eight days and one a day after that, for good
+  (`market_history`); v0.34 ignores the table.
+- A calendar for the digests with the days that have one, and the issue before and after.
+  Weekly, monthly and yearly reports get the same once there are any
+  (`GET /api/digest-dates`, `GET /api/digests?kind=`).
+
+### Changed
+
+- Hot topics from home and abroad are read through each other, on their page, on the first
+  page and in the digest, instead of everything from home first. The page can be narrowed to
+  either side and shows thirty at a time.
+- The headline of an event names its main fact, not the last reaction to it.
+
 ## [0.34.0] - 2026-12-28
 
 What the owner asked for on 28 December: the markets, only the most important; a busy

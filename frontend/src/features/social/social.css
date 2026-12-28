@@ -1,8 +1,9 @@
-.social-page { display: grid; gap: 14px; justify-items: start; }
+.social-page { display: grid; gap: 14px; }
 .social-page > * { min-width: 0; max-width: 100%; }
-.social-page > :not(.segmented, .social-filter) { width: 100%; }
-.social-groups { display: grid; gap: 18px; }
-.social-group-title { margin-bottom: 8px; color: var(--text-soft); font-size: 15px; font-weight: 650; }
+.social-tools, .social-count { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+.social-count p { color: var(--text-faint); font-size: 14px; }
+.social-more { justify-self: center; }
+.status-pill.abroad { color: light-dark(#2b5c93, #9cc4f0); background: light-dark(#e6effa, #1b2c40); }
 .social-list { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .social-list > li { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 14px 14px 14px 16px; }
 .social-list > li + li { border-top: 1px solid var(--border); }

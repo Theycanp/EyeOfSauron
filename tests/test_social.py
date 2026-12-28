@@ -22,7 +22,7 @@ from argus.config import parse_source_config
 from argus.provider_validation import HOT_BOARD_FORMATS
 from argus.rss import FeedError
 from argus.social_topics import (
-    GROUP_PROMPT, SocialDesk, SocialVerdict, incident_without_model, parse_social, present_topic, same_phrase, select_for_digest, topic_shape,
+    GROUP_PROMPT, SocialDesk, SocialVerdict, incident_without_model, mix_regions, parse_social, present_topic, same_phrase, select_for_digest, topic_shape,
 )
 
 NOW = 1_800_000_000
@@ -240,6 +240,17 @@ class SocialDeskTests(unittest.TestCase):
         topics = [replace(item, value=4) for item in self.store.list_unjudged(since=0, limit=40)]
         chosen = select_for_digest([*topics, replace(topics[0], topic_id=999, value=2)])
         self.assertEqual((6, 4), (sum(present_topic(item).region == "CN" for item in chosen), sum(present_topic(item).region == "INTL" for item in chosen)))
+        self.assertEqual(["CN", "INTL", "CN", "INTL", "CN", "CN", "INTL", "CN", "INTL", "CN"], [present_topic(item).region for item in chosen])
+
+    def test_home_and_abroad_are_read_through_each_other(self) -> None:
+        self.read("百度", *(WORDS[number] * 3 for number in range(9)))
+        self.read("纽约时报", *(f"{name * 2} {name * 3} {name * 4} {name * 5}" for name in "abc"), region="INTL")
+        topics = self.store.list_unjudged(since=0, limit=40)
+        home, abroad = ([item for item in topics if present_topic(item).region == region] for region in ("CN", "INTL"))
+        mixed = mix_regions([*home, *abroad])
+        self.assertEqual([0, 4, 8], [mixed.index(item) - 1 for item in abroad], "spread over the list, the first right after the first from home")
+        self.assertEqual(home, [item for item in mixed if item in home], "each side keeps its order")
+        self.assertEqual(home, mix_regions(home))
 
     def test_a_refused_topic_that_grows_is_judged_again(self) -> None:
         self.read("百度", "某地通报一起事件")

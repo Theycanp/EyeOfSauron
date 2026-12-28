@@ -1,6 +1,6 @@
 import type {
   AdminAuthAuditResponse, AdminJob, AdminUserResponse, AiJob, AiSettings, AiSnapshot, AlertDetailResponse, AttentionSettings, AttentionSnapshot,
-  AuthResponse, ConfigResponse, DigestDetailResponse, DigestPage, DigestRun, EventDetail, JobResponse, ManualEventDraft, MessagePage, MutationResponse,
+  AuthResponse, ConfigResponse, DigestDates, DigestDetailResponse, DigestKind, DigestPage, DigestRun, EventDetail, JobResponse, ManualEventDraft, MessagePage, MutationResponse,
   NewsCatalogResponse, NewsEventResponse, NewsEventSort, NotificationPolicy, NotificationSettings, OutboxResponse, OutboxStatus, ReminderOccurrence,
   ReminderPreview, ReminderResponse, RevisionResponse, SocialSnapshot, SourceHealth, SourceReport, SourceTestResult, StatusResponse, TodayResponse, Verdict,
   WeatherAlertSettings, WeatherPlace, WeatherPlaceResolution, WeatherProvider, WeatherProviderChannel, WeatherProviderPoliciesResponse, WeatherStatus,
@@ -245,9 +245,10 @@ export class AdminApi {
   sourceHealth(sourceId: string): Promise<{ health: SourceHealth }> {
     return this.request(`/api/source-health/${encodeURIComponent(sourceId)}`)
   }
-  digests(before?: string | null): Promise<DigestPage> {
-    return this.request(`/api/digests?${new URLSearchParams({ limit: '30', ...(before ? { before } : {}) })}`)
+  digests(before?: string | null, kind: DigestKind = 'daily'): Promise<DigestPage> {
+    return this.request(`/api/digests?${new URLSearchParams({ limit: '30', ...(kind === 'daily' ? {} : { kind }), ...(before ? { before } : {}) })}`)
   }
+  digestDates(): Promise<{ dates: DigestDates }> { return this.request('/api/digest-dates') }
   digest(key: string): Promise<DigestDetailResponse> { return this.request(`/api/digests/${encodeURIComponent(key)}`) }
   digestRuns(): Promise<{ runs: DigestRun[] }> {
     return this.request('/api/digest-runs?limit=30')

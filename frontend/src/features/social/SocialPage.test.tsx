@@ -17,16 +17,41 @@ const snapshot: SocialSnapshot = {
 describe('SocialPage', () => {
   beforeEach(() => window.history.replaceState(null, '', '/#/social'))
 
-  it('separates home from abroad and says where a topic was seen', async () => {
+  it('shows home and abroad in one list and says where a topic was seen', async () => {
     renderPage(<SocialPage />, { social: vi.fn().mockResolvedValue(snapshot) })
-    const home = await screen.findByRole('region', { name: '国内' })
-    expect(within(home).getByText('湖北一超市用猪肉冒充卤牛腱')).toBeInTheDocument()
-    expect(within(home).getByText(/知乎热榜 第 8 · 澎湃热榜 第 12/)).toBeInTheDocument()
-    expect(within(home).getByText('反映一类问题')).toBeInTheDocument()
-    const abroad = screen.getByRole('region', { name: '国外' })
-    expect(within(abroad).getByText('未经 AI 筛选')).toBeInTheDocument()
-    expect(within(abroad).queryByRole('link')).toBeNull()
+    const [home, abroad] = within(await screen.findByRole('list', { name: '社会热点' })).getAllByRole('listitem')
+    expect(home).toHaveTextContent('湖北一超市用猪肉冒充卤牛腱')
+    expect(home).toHaveTextContent('知乎热榜 第 8 · 澎湃热榜 第 12')
+    expect(home).toHaveTextContent('反映一类问题')
+    expect(home).not.toHaveTextContent('国外')
+    expect(abroad).toHaveTextContent('国外')
+    expect(abroad).toHaveTextContent('未经 AI 筛选')
+    expect(within(abroad!).queryByRole('link')).toBeNull()
     expect(screen.getByText(/看过 95 个上榜话题，收录 2 个/)).toBeInTheDocument()
+  })
+
+  it('narrows to one side and keeps that for another window', async () => {
+    const social = vi.fn().mockResolvedValue(snapshot)
+    renderPage(<SocialPage />, { social })
+    await screen.findByText('湖北一超市用猪肉冒充卤牛腱')
+    await userEvent.click(screen.getByRole('button', { name: '国外' }))
+    expect(screen.queryByText('湖北一超市用猪肉冒充卤牛腱')).toBeNull()
+    expect(screen.getByText('共 1 条，重要的在前')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '三天' }))
+    await waitFor(() => expect(social).toHaveBeenLastCalledWith(72))
+    expect(window.location.hash).toBe('#/social?hours=72&place=abroad')
+    expect(screen.getByRole('button', { name: '国外' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('shows thirty at first and more when asked', async () => {
+    const topics = Array.from({ length: 70 }, (_, index) => topic(index + 1, { title: `话题 ${index + 1}` }))
+    renderPage(<SocialPage />, { social: vi.fn().mockResolvedValue({ ...snapshot, topics }) })
+    const rows = () => within(screen.getByRole('list', { name: '社会热点' })).getAllByRole('listitem')
+    await userEvent.click(await screen.findByRole('button', { name: '再看 30 条' }))
+    expect(rows()).toHaveLength(60)
+    await userEvent.click(screen.getByRole('button', { name: '再看 10 条' }))
+    expect(rows()).toHaveLength(70)
+    expect(screen.queryByRole('button', { name: /再看/ })).toBeNull()
   })
 
   it('filters by category and reloads for another window', async () => {
@@ -42,7 +67,7 @@ describe('SocialPage', () => {
     let answerWeek: (value: SocialSnapshot) => void = () => undefined
     const social = vi.fn((hours: number) => hours === 168 ? new Promise<SocialSnapshot>((resolve) => { answerWeek = resolve }) : Promise.resolve(snapshot))
     renderPage(<SocialPage />, { social })
-    await screen.findByRole('region', { name: '国内' })
+    await screen.findByText('湖北一超市用猪肉冒充卤牛腱')
     await userEvent.click(screen.getByRole('button', { name: '一周' }))
     await userEvent.click(screen.getByRole('button', { name: '今天' }))
     await act(async () => { answerWeek({ ...snapshot, topics: [topic(3, { title: '上周的话题' })] }); await Promise.resolve() })

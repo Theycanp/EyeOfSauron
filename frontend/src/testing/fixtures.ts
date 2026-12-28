@@ -1,7 +1,7 @@
 import { weatherStatus } from '../features/weather/weatherFixture'
 import type {
-  AlertDetailResponse, ConfigResponse, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, NewsSection, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
-  SourceReport, StatusResponse, TodayResponse,
+  AlertDetailResponse, ConfigResponse, DigestDates, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, NewsSection, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
+  MarketMove, MarketTile, SourceReport, StatusResponse, TodayResponse,
 } from '../shared/types'
 
 /** Answers of every endpoint the reading pages use, in the agreed form. All of it is invented. */
@@ -39,8 +39,17 @@ export function eventDetail(now: number, change: Partial<EventDetail> = {}): Eve
 }
 
 /** “名称 价格 涨跌”, with an exclamation mark behind an unusual move. */
-function quotes(...rows: string[]): TodayResponse['markets'][number]['items'] {
-  return rows.map((row) => { const [name, price, change, mark] = row.split(' '); return { name: name!, price: price!, change: change!.replace('_', ' '), unusual: mark === '!' } })
+function quotes(...rows: string[]): MarketTile[] {
+  return rows.map((row, index) => {
+    const [name = '', price = '', written = '', mark] = row.split(' ')
+    const change = written.replace('_', ' ')
+    const direction = change.startsWith('+') ? 1 : change.startsWith('-') ? -1 : 0
+    const move = (days: number): MarketMove => ({
+      change, direction, heat: mark ? 1 : Math.min(1, 0.2 + Math.abs(parseFloat(change)) / 5), base: 50,
+      points: Array.from({ length: days }, (_, step): [number, number] => [Math.round(step * 100 / (days - 1)), Math.round(50 + direction * step * 34 / days + 12 * Math.sin(step * 0.9 + index))]),
+    })
+    return { code: name, name, title: name, price, at: Math.floor(Date.now() / 1000) - 240, live: index % 3 === 0, unusual: mark === '!', day: move(40), month: move(22), mood: name === '恐慌指数' ? { position: 12, word: '平静' } : null }
+  })
 }
 
 export function today(now: number, change: Partial<TodayResponse> = {}): TodayResponse {
@@ -135,6 +144,12 @@ export function digestPage(before: string | null = null): DigestPage {
     return { digest_key: `daily:${date}`, date, title: '每日情报摘要', headlines: ['利雅得遭导弹袭击，两人死亡', '规模以上工业企业利润增长 14.8%', 'SK 海力士提前量产 HBM4E', '欧盟通过新的移民规则'], generated_at: newest / 1000 }
   })
   return { items, next_before: before ? null : items.at(-1)!.date, total: 60 }
+}
+
+/** Sixty evenings without two of them, and the longer reports that ended in that time. */
+export function digestDates(): DigestDates {
+  const daily = Array.from({ length: 60 }, (_, index) => new Date(Date.parse('2026-12-27T00:00Z') - index * 1000 * DAY).toISOString().slice(0, 10)).filter((date) => !['2026-12-24', '2026-11-30'].includes(date))
+  return { daily, weekly: ['2026-12-27', '2026-12-20', '2026-12-06'], monthly: ['2026-11-30', '2026-10-31'] }
 }
 
 export function digest(now: number): DigestDetail {

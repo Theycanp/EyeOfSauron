@@ -42,6 +42,7 @@ export async function mockApi(page: Page, { signedIn = true, answers = {} }: { s
       '/api/news-events': { events: sample.newsEvents(at), pagination: { next_cursor: null, has_more: false } },
       '/api/news-events/truce': sample.eventDetail(at),
       '/api/news-events/truce-first': sample.eventDetail(at, { event_key: 'truce-first', title: 'US and China Announce Truce', brief: null, pushed: [] }),
+      '/api/digest-dates': { dates: sample.digestDates() },
       '/api/digests': sample.digestPage(url.searchParams.get('before')), '/api/digests/daily:2026-12-27': { digest: sample.digest(at) },
       '/api/social': sample.social(at, Number(url.searchParams.get('hours'))),
       '/api/weather': sample.weatherStatus('snow', at),

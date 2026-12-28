@@ -995,6 +995,30 @@ export interface TodayEvent {
   pushed: boolean
 }
 
+/** How far and along which line, both axes from 0 to 100; `base` is the height of the price it is compared with. */
+export interface MarketMove {
+  change: string
+  direction: -1 | 0 | 1
+  heat: number
+  points: Array<[number, number]>
+  base: number
+}
+
+export interface MarketTile {
+  code: string
+  name: string
+  title: string
+  price: string
+  at: number
+  live: boolean
+  unusual: boolean
+  day: MarketMove
+  month: MarketMove | null
+  mood: { position: number; word: string } | null
+}
+
+export interface MarketGroup { id: string; name: string; items: MarketTile[] }
+
 export interface TodayResponse {
   generated_at: number
   weather: {
@@ -1008,7 +1032,7 @@ export interface TodayResponse {
   events: TodayEvent[]
   social: Array<{ key: string | number; title: string; reason: string; heat: number }>
   /** Prices as they are read; the server knows which of them are yields. */
-  markets: Array<{ id: string; name: string; items: Array<{ name: string; price: string; change: string; unusual: boolean }> }>
+  markets: MarketGroup[]
   agenda: Array<{ when: string; text: string }>
   digest: { digest_key: string; date: string; title: string; headlines: string[] } | null
   reminders: Array<{ id: string; title: string; next_at: number }>
@@ -1041,6 +1065,10 @@ export interface EventDetail {
   section: string
   verdict: Verdict | null
 }
+
+export type DigestKind = 'daily' | 'weekly' | 'monthly' | 'yearly'
+/** The last day of every published report of a kind, newest first. */
+export type DigestDates = Partial<Record<DigestKind, string[]>>
 
 export interface DigestSummary {
   digest_key: string

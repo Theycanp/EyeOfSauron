@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { chooseTheme, startTheme } from './theme'
+import { chooseRise, chooseTheme, startTheme } from './theme'
 
 afterEach(() => { localStorage.clear(); delete document.documentElement.dataset.theme })
 
@@ -13,6 +13,17 @@ describe('theme', () => {
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
     chooseTheme('system')
     expect(document.documentElement).not.toHaveAttribute('data-theme')
+    expect(localStorage).toHaveLength(0)
+  })
+
+  it('lets prices rise in red until green is chosen', () => {
+    startTheme()
+    expect(document.documentElement).not.toHaveAttribute('data-rise')
+    chooseRise('green')
+    startTheme()
+    expect(document.documentElement).toHaveAttribute('data-rise', 'green')
+    chooseRise('red')
+    expect(document.documentElement).not.toHaveAttribute('data-rise')
     expect(localStorage).toHaveLength(0)
   })
 })

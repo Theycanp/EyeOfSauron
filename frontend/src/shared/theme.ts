@@ -1,8 +1,11 @@
 import { useSyncExternalStore } from 'react'
 
 export type ThemeChoice = 'system' | 'light' | 'dark'
+/** The colour of a rising price. */
+export type RiseColour = 'red' | 'green'
 
 const KEY = 'eosThemeChoice'
+const RISE = 'eosRiseColour'
 const CHANGED = 'eos:theme'
 const bars = { light: '#ffffff', dark: '#191c1e' }
 
@@ -15,7 +18,11 @@ function read(): ThemeChoice {
   return saved === 'light' || saved === 'dark' ? saved : 'system'
 }
 
+function readRise(): RiseColour { return localStorage.getItem(RISE) === 'green' ? 'green' : 'red' }
+
 function apply(): void {
+  if (readRise() === 'green') document.documentElement.dataset.rise = 'green'
+  else delete document.documentElement.dataset.rise
   const choice = read()
   // Without the attribute the style sheet follows the system by itself.
   if (choice === 'system') delete document.documentElement.dataset.theme
@@ -38,9 +45,17 @@ export function chooseTheme(choice: ThemeChoice): void {
   window.dispatchEvent(new Event(CHANGED))
 }
 
-export function useTheme(): ThemeChoice {
-  return useSyncExternalStore((listener) => {
-    window.addEventListener(CHANGED, listener)
-    return () => window.removeEventListener(CHANGED, listener)
-  }, read)
+export function chooseRise(colour: RiseColour): void {
+  if (colour === 'red') localStorage.removeItem(RISE)
+  else localStorage.setItem(RISE, colour)
+  apply()
+  window.dispatchEvent(new Event(CHANGED))
 }
+
+function subscribe(listener: () => void): () => void {
+  window.addEventListener(CHANGED, listener)
+  return () => window.removeEventListener(CHANGED, listener)
+}
+
+export function useTheme(): ThemeChoice { return useSyncExternalStore(subscribe, read) }
+export function useRise(): RiseColour { return useSyncExternalStore(subscribe, readRise) }

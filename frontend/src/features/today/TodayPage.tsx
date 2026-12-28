@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { AlertTriangle, BellRing, CalendarClock, ChevronRight, CloudSun, FileText, Flame, LineChart, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, BellRing, CalendarClock, ChevronRight, CloudSun, FileText, Flame, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
 import type { TodayEvent, TodayResponse } from '../../shared/types'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
@@ -8,6 +8,7 @@ import { dateHeading, shortTime } from '../../shared/time'
 import { Link } from '../../shared/ui/Link'
 import { ResourceView } from '../../shared/ui/ResourceView'
 import { MessageRow } from '../messages/MessageRow'
+import { Markets } from './Markets'
 import { ProblemList } from './ProblemList'
 
 export function TodayPage() {
@@ -44,22 +45,15 @@ function TodayContent({ today }: { today: TodayResponse }) {
         {weather.warnings.map((warning) => <p className="today-warning" key={warning.title}><AlertTriangle size={15} />{warning.title}，到 {shortTime(warning.ends_at)}</p>)}
         <small>{weather.place} · {shortTime(weather.as_of)} 更新</small></div><ChevronRight size={18} />
     </Link></section>}
-    {digest && <Section area="digest" title="日报" icon={FileText} href={hrefTo('digests')} all="往期">
-      <Link className="read-row today-digest-row" href={hrefTo('digests', digest.digest_key)}><strong>{dateHeading(digest.date)}</strong>
-        <ol>{digest.headlines.map((headline) => <li key={headline}>{headline}</li>)}</ol></Link>
-    </Section>}
-    {today.markets.length > 0 && <section className="today-section" aria-label="行情">
-      <header><h2><LineChart size={17} />行情</h2></header>
-      <div className="market-groups">{today.markets.map((group) => <div key={group.id}>
-        <h3 id={`market-${group.id}`}>{group.name}</h3>
-        <ul aria-labelledby={`market-${group.id}`}>{group.items.map((item) => <li key={item.name} className={item.unusual ? 'unusual' : undefined}>
-          <span>{item.name}</span><strong>{item.price}</strong> <small>{item.change}</small></li>)}</ul>
-      </div>)}</div>
-    </section>}
+    {today.markets.length > 0 && <Markets groups={today.markets} />}
     {today.agenda.length > 0 && <section className="today-section" aria-label="接下来">
       <header><h2><CalendarClock size={17} />接下来</h2></header>
       <ul className="agenda-list">{today.agenda.map((item) => <li key={`${item.when} ${item.text}`}><time>{item.when}</time> <span>{item.text}</span></li>)}</ul>
     </section>}
+    {digest && <Section area="digest" title="日报" icon={FileText} href={hrefTo('digests')} all="往期">
+      <Link className="read-row today-digest-row" href={hrefTo('digests', digest.digest_key)}><strong>{dateHeading(digest.date)}</strong>
+        <ol>{digest.headlines.map((headline) => <li key={headline}>{headline}</li>)}</ol></Link>
+    </Section>}
     {today.social.length > 0 && <Section area="social" title="社会热点" icon={Flame} href={hrefTo('social')} all="全部热点">
       <ul className="read-list">{today.social.map((topic) => <li key={topic.key}><Link className="read-row" href={hrefTo('social')}><strong>{topic.title}</strong>{topic.reason && <p>{topic.reason}</p>}</Link></li>)}</ul>
     </Section>}
