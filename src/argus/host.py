@@ -445,7 +445,7 @@ class HostHealthCollector:
             data = {}
         if not isinstance(data, dict):
             data = {}
-        checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
+        checks: dict[str, Any] = data["checks"] if isinstance(data.get("checks"), dict) else {}
         if isinstance(data.get("active"), list):
             # Written before schema 34: these were told under a fixed incident.
             since = data.get("updated_at") if type(data.get("updated_at")) is int else now

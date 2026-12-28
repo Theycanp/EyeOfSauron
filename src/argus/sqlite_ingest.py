@@ -722,6 +722,9 @@ class IngestStore:
                     """,
                     (now, now, json.dumps(evidence, ensure_ascii=False), int(incident["id"])),
                 )
+            self.connection.execute(
+                "UPDATE source_watch SET report_key=NULL,report_after=0,quiet_since=NULL,quiet_usual=NULL,quiet_reported=0 "
+                "WHERE source_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(explicitly_disabled)),))
 
     def mark_source_runtime(
         self,
