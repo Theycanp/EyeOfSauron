@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -148,16 +149,24 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(self.database.queue_morning_news("eos", at(5, 7.1)), "a quiet night")
 
     def test_a_relapse_is_told_and_a_needless_recovery_is_not(self) -> None:
-        def host(key: str, *, recovery: bool = False) -> bool:
-            return self.put(alert(key, rule="host", category="system", incident_key="host:ssh", incident_kind="stateful", recovery=recovery))
+        def host(key: str, *, recovery: bool = False, title: str = "") -> bool:
+            item = alert(key, rule="host", category="system", incident_key="host:ssh", incident_kind="stateful", recovery=recovery)
+            return self.put(replace(item, title=title or key[:3]))
         self.assertFalse(host("恢复0", recovery=True), "nothing was wrong")
         self.assertTrue(host("故障1"))
         self.assertFalse(host("故障1b"), "still the same failure")
+        self.assertTrue(host("故障1c", title="故障更严重"), "the disk went from 91 to 96 percent")
         self.now += 300
         self.assertTrue(host("恢复1", recovery=True))
         self.assertFalse(host("恢复1b", recovery=True))
         self.now += 300
         self.assertTrue(host("故障2"), "broken again ten minutes later")
+
+    def test_a_follow_up_is_not_taken_for_a_repetition(self) -> None:
+        """The policy waits ten minutes before a turn is told; the queue used to swallow it for thirty."""
+        self.assertTrue(self.put(alert("戒严", event_key="e", incident_key="attention:e")))
+        self.now += 900
+        self.assertTrue(self.put(alert("续报：戒严解除", event_key="e", incident_key="attention:e")))
 
     def test_an_invalid_message_is_an_error_not_a_duplicate(self) -> None:
         import sqlite3

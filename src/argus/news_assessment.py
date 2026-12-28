@@ -395,6 +395,8 @@ def extract_casualties(text: str) -> int:
     for expression in _CASUALTY_RES:
         for match in expression.finditer(text):
             stated = match.group(1)
+            if best and not any(char.isdigit() for char in stated):
+                continue  # "24 killed, dozens missing" states one number
             number = _count(stated)
             # "2020 blast dead" names a year; "2,000 people dead" and "2000 people" do not.
             if stated.isdigit() and 1900 <= number <= 2100 and not re.match(
@@ -471,12 +473,23 @@ def _kind(title: str, summary: str, source_id: str, tier: str) -> str:
     return KIND_EVENT
 
 
+# War is declared on a country; on seaweed, plastic bags or inflation it is a figure of speech.
+_WAR_ON_RE = re.compile(r"\b(?:declares?|declared) war (?:on|against) ([^,;:]{2,60})", re.IGNORECASE)
+_QUAKE_RE = _rx(r"\b(?:M|magnitude|mag\.?)[ -]?((?:7|8|9)\.\d)\b|\b((?:7|8|9)\.\d)[- ]magnitude\b|((?:7|8|9)\.\d)\s*(?:级|級).{0,6}(?:地震|强震)|マグニチュード((?:7|8|9)\.\d)")
+
+
+def _literal_war(text: str) -> str:
+    def plain(match: re.Match[str]) -> str:
+        return match.group(0) if any(name.startswith("c:") for name in extract_features(match.group(1)).names) else f"campaign against {match.group(1)}"
+    return _WAR_ON_RE.sub(plain, text)
+
+
 def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher: str = "",
                 source_tier: str = "secondary", prior: int = 3,
                 coverage: CoverageModel | None = None) -> NewsAssessment:
     """Assess one report from its own words. Deterministic and side-effect free."""
-    title = normalize_text(title)
-    summary = normalize_text(summary)[:1200]
+    title = _literal_war(normalize_text(title))
+    summary = _literal_war(normalize_text(summary)[:1200])
     kind = _kind(title, summary, source_id, source_tier)
     stated_deaths = extract_casualties(title)
     if stated_deaths >= FACT_CASUALTIES and kind in {KIND_LIFESTYLE, KIND_PREVIEW, KIND_STATEMENT, KIND_ROUNDUP}:
@@ -516,6 +529,10 @@ def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher
         boost = min(38.0, 4.0 + 13.0 * math.log10(1 + casualties))
         impact_points = max(impact_points, boost) + 0.35 * min(impact_points, boost)
         reasons.append(f"伤亡 {casualties} 人")
+    quake = _QUAKE_RE.search(title)
+    if quake is not None:
+        # The scale is logarithmic: 8 is a different disaster from 7.
+        impact_points += 14.0 * (float(next(filter(None, quake.groups()))) - 7.0)
     amount = max(largest_amount_usd_billions(title), 0.6 * largest_amount_usd_billions(lead))
     if amount >= 1.0:
         impact_points += min(14.0, 4.0 + 5.0 * math.log10(amount))

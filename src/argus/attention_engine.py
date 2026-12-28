@@ -17,7 +17,7 @@ from .attention import (
 )
 from .event_judge import JUDGE_PROMPT, EventJudge, JudgeCandidate, ToldItem
 from .sqlite_attention import SQLiteAttention, StoredJudgement
-from .util import now_epoch
+from .util import now_epoch, sanitize_error
 
 
 LOGGER = logging.getLogger("argus.attention")
@@ -174,7 +174,9 @@ class AttentionEngine:
         stored = self.repository.get_judgements(keys)
         events = {}
         for key in keys:
-            reports = self.repository.list_attention_reports(key, since=since)
+            # What was collected late may have been published before this window.
+            reports = (self.repository.list_attention_reports(key, since=since)
+                       or self.repository.list_attention_reports(key, since=since - REPORT_WINDOW_SECONDS))
             if reports and not judgement_is_current(stored.get(key), reports, since=since):
                 events[key] = reports
         waiting = list(events)
@@ -206,7 +208,12 @@ class AttentionEngine:
         pushed = 0
         waiting: list[tuple[_Pending, AttentionDecision]] = []
         for key in keys:
-            pending = self._pending(key, now, settings)
+            try:
+                pending = self._pending(key, now, settings)
+            except Exception as exc:
+                # One event that cannot be read must not silence all others.
+                LOGGER.error("attention_event_skipped event=%s error=%s", key, sanitize_error(exc))
+                continue
             if pending is None:
                 continue
             stored = self.repository.get_judgements([key]).get(key)

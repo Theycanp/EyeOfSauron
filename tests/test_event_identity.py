@@ -28,6 +28,20 @@ class EventIdentityTests(unittest.TestCase):
         })))
         self.assertIsNone(event_occurrences_compatible(first_identity, None))
 
+    def test_a_corrected_earthquake_is_still_the_same_second(self) -> None:
+        def quake(network: str, at: int, **attributes: object) -> dict[str, object]:
+            return {"source_id": "usgs_earthquakes_significant_month", "external_id": f"urn:earthquake-usgs-gov:{network}:6000txpi",
+                    "published_at": at, "title": "M 7.5 - off the coast of Chile", "attributes": attributes}
+        corrected = quake("us", 1_800_000_300, first_published_at=1_800_000_000)
+        self.assertFalse(reports_conflict(corrected, quake("pt", 1_800_000_010)))
+        self.assertTrue(reports_conflict(quake("us", 1_800_000_300), quake("pt", 1_800_000_010)))
+
+    def test_another_bank_or_an_opinion_is_not_the_banks_decision(self) -> None:
+        for title in ("Hong Kong Raises Rates After Fed Hike", "Dalio Says Fed Cut Rates Too Late"):
+            self.assertIsNone(identify_semantic_event(title), title)
+        for title in ("Stocks rise after Fed raises interest rates", "ECB cuts rates, Lagarde says fight is won"):
+            self.assertIsNotNone(identify_semantic_event(title), title)
+
     def test_feed_guid_is_not_an_occurrence_id(self) -> None:
         self.assertIsNone(identify_event_occurrence({
             "source_id": "generic_rss", "source_tier": "secondary",

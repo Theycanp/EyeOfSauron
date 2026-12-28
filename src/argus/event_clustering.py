@@ -314,9 +314,16 @@ def _explicit_entities(item: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(_canonicalize(value, region) for value in values if str(value).strip())
 
 
+def _first_published(item: Mapping[str, Any]) -> int:
+    """A corrected report is dated by its correction, what it is about is not."""
+    attributes = item.get("attributes")
+    first = attributes.get("first_published_at") if isinstance(attributes, Mapping) else None
+    return first if type(first) is int else int(item.get("published_at", 0) or 0)
+
+
 def reports_conflict(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     """Reviewed facts that make two reports different events however similar they read."""
-    left_at, right_at = int(left.get("published_at", 0) or 0), int(right.get("published_at", 0) or 0)
+    left_at, right_at = _first_published(left), _first_published(right)
     if event_occurrences_compatible(identify_event_occurrence(left), identify_event_occurrence(right), apart=abs(left_at - right_at)) is False:
         return True
     # Section headings and recurring columns identify a format, not an event.

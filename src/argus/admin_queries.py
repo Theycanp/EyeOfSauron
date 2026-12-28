@@ -175,7 +175,7 @@ class ConsoleQueries:
         """The first line of what was reported about this machine and is still so."""
         return [str(row["message"]).split("\n", 1)[0] for row in self._rows(
             "SELECT a.message FROM incidents i JOIN alerts a ON a.id=(SELECT MAX(id) FROM alerts WHERE incident_id=i.id) "
-            "WHERE i.kind='stateful' AND i.status='open' AND i.incident_key NOT LIKE 'system:source:%' "
+            "WHERE i.kind='stateful' AND i.status='open' AND i.incident_key NOT LIKE 'system:source%' "
             "AND a.notification_category='system' ORDER BY i.last_seen_at DESC LIMIT 5")]
 
     def weather_updated_at(self, subscription_id: str) -> int | None:

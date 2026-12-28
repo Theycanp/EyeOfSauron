@@ -115,9 +115,12 @@ class OutboxStore:
             if candidate.recovery:
                 return before != "open"
             # Broken again after "recovered" is news, however soon it happens.
+            # So is the same trouble grown worse, which its title says.
             return before == "open" and self.connection.execute(
-                "SELECT 1 FROM alerts WHERE rule_id=? AND incident_key=? AND created_at>=? LIMIT 1",
-                (candidate.rule_id, candidate.incident_key, now - SAME_STATE_SECONDS)).fetchone() is not None
+                "SELECT 1 FROM alerts WHERE rule_id=? AND incident_key=? AND title=? AND created_at>=? LIMIT 1",
+                (candidate.rule_id, candidate.incident_key, candidate.title, now - SAME_STATE_SECONDS)).fetchone() is not None
+        if candidate.event_key is not None:
+            return False  # the policy that follows this event knows what was told, and keeps its own distance
         if candidate.incident_key is not None and candidate.incident_key.startswith("news-event:"):
             strongest = self.connection.execute(
                 "SELECT MAX(priority) FROM alerts WHERE incident_id=? AND topic=? AND created_at>=? "

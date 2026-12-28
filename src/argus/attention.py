@@ -133,6 +133,8 @@ class RecentPush:
     salience: float = 60.0
     # How often the reader was told about this event in the last day.
     times: int = 1
+    # Highest toll known when it was pushed, also from reports too old to be weighed now.
+    toll: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +251,7 @@ def decide_attention(
     if previous_push is not None:
         # The reader already knows; only another situation is worth a second push.
         told, toll = reported_tolls(reports, previous_push.pushed_at)
+        told = max(told, previous_push.toll)
         turned = judgement is not None and judgement.change >= 3 and judgement.importance >= 4
         # Numbers speak for themselves unless a model has read them and disagrees.
         exploded = toll_exploded(told, toll) and (judgement is None or judgement.change >= 2)

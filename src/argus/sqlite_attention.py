@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from .analysis import NEWS_SOURCE_KINDS, InformationAnalysis
@@ -112,6 +112,8 @@ class SQLiteAttention:
         return int(row[0]) if row is not None else None
 
     def set_state(self, name: str, value: str, now: int) -> None:
+        if self.get_state(name) == value:
+            return  # a loop that has nothing new to say writes nothing
         with self.database.unit_of_work():
             self.connection.execute(
                 "INSERT INTO attention_state(name,value,updated_at) VALUES(?,?,?) "
@@ -347,6 +349,16 @@ class SQLiteAttention:
             "push_salience=CASE WHEN COALESCE(event_attention.last_push_at,0)<excluded.last_push_at THEN excluded.push_salience ELSE event_attention.push_salience END,"
             "alert_id=CASE WHEN COALESCE(event_attention.last_push_at,0)<excluded.last_push_at THEN excluded.alert_id ELSE event_attention.alert_id END,"
             "last_push_at=MAX(COALESCE(event_attention.last_push_at,0),excluded.last_push_at)", (int(row[0]), keys))
+        # The newest word of the reader and of the review speaks for the whole event.
+        self.connection.execute(
+            "INSERT INTO event_feedback(event_id,actor,verdict,created_at) SELECT ?,f.actor,f.verdict,f.created_at FROM event_feedback f "
+            "JOIN events e ON e.id=f.event_id WHERE e.event_key IN (SELECT value FROM json_each(?)) ORDER BY f.created_at "
+            "ON CONFLICT(event_id,actor) DO UPDATE SET verdict=excluded.verdict,created_at=excluded.created_at "
+            "WHERE excluded.created_at>event_feedback.created_at", (int(row[0]), keys))
+        self.connection.execute("DELETE FROM event_feedback WHERE event_id IN (SELECT id FROM events WHERE event_key IN (SELECT value FROM json_each(?)))", (keys,))
+        self.connection.execute(
+            "UPDATE OR IGNORE event_judgements SET event_id=? WHERE event_id=(SELECT j.event_id FROM event_judgements j JOIN events e ON e.id=j.event_id "
+            "WHERE e.event_key IN (SELECT value FROM json_each(?)) ORDER BY j.judged_at DESC LIMIT 1)", (int(row[0]), keys))
         self.database.briefs.merge(sources, target)
         # The merged shells own no reports any more and must not be decided again.
         self.connection.execute(
@@ -369,7 +381,13 @@ class SQLiteAttention:
 
     def last_push(self, event_key: str) -> RecentPush | None:
         """The event's own latest push, however long ago: it is still known."""
-        return next((push for push in self.list_recent_pushes(0, event_key=event_key)), None)
+        push = next((push for push in self.list_recent_pushes(0, event_key=event_key)), None)
+        if push is None:
+            return None
+        toll = self.connection.execute(
+            "SELECT MAX(COALESCE(json_extract(o.assessment_json,'$.casualties'),0)) FROM event_reports r JOIN observations o ON o.id=r.observation_id "
+            "JOIN events e ON e.id=r.event_id WHERE e.event_key=? AND r.published_at<=?", (event_key, push.pushed_at)).fetchone()[0]
+        return replace(push, toll=int(toll or 0))
 
     def told_recently(self, since: int, *, limit: int = 24) -> list[tuple[str, int, str]]:
         """What was pushed lately, newest first, one line per event."""
@@ -408,12 +426,13 @@ class SQLiteAttention:
                     click_url=event_url or decision.headline.url, topic=topic, confidence=min(1.0, decision.score / 100.0),
                     evidence=decision.reasons, incident_key=f"attention:{event_key}", category="news", event_key=event_key, wakes=decision.wakes,
                 )
-                if not self.database._insert_alert(candidate, decision.headline.observation_id, now):
-                    return None
-                alert_id = int(self.connection.execute(
-                    "SELECT id FROM alerts WHERE dedupe_key=?", (candidate.dedupe_key,)).fetchone()[0])
-                self.connection.execute(
-                    "UPDATE observations SET handling='immediate' WHERE id=?", (decision.headline.observation_id,))
+                if self.database._insert_alert(candidate, decision.headline.observation_id, now):
+                    alert_id = int(self.connection.execute(
+                        "SELECT id FROM alerts WHERE dedupe_key=?", (candidate.dedupe_key,)).fetchone()[0])
+                    self.connection.execute(
+                        "UPDATE observations SET handling='immediate' WHERE id=?", (decision.headline.observation_id,))
+                else:
+                    decision = replace(decision, outcome="hold", priority=None, reasons=(*decision.reasons, "新闻通知已关闭，没有发送"))
             self.connection.execute(
                 "INSERT INTO event_attention(event_id,outcome,score,priority,publishers,reasons_json,headline,first_push_at,last_push_at,"
                 "push_score,push_salience,alert_id,decided_at,needs_review) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET "

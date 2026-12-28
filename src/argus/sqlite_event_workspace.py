@@ -92,9 +92,10 @@ class SQLiteEventWorkspace:
         if len(reports) > 200 or {report.event_key for report in reports} != set(keys):
             raise ValueError("joining needs 1 to 200 reports in every event")
         occurrences = self.connection.execute(
-            "SELECT er.published_at,ro.occurrence_key,(SELECT json_extract(o.identity_json,'$.kind') FROM event_occurrences o "
+            "SELECT COALESCE(json_extract(ob.attributes_json,'$.first_published_at'),er.published_at) AS published_at,ro.occurrence_key,(SELECT json_extract(o.identity_json,'$.kind') FROM event_occurrences o "
             "WHERE o.occurrence_key=ro.occurrence_key) AS kind FROM event_report_occurrences ro "
-            "JOIN event_reports er ON er.id=ro.report_id WHERE er.event_id IN (SELECT value FROM json_each(?))", (listed,)).fetchall()
+            "JOIN event_reports er ON er.id=ro.report_id JOIN observations ob ON ob.id=er.observation_id "
+            "WHERE er.event_id IN (SELECT value FROM json_each(?))", (listed,)).fetchall()
         moments = [int(row["published_at"]) for row in occurrences]
         if len({row["occurrence_key"] for row in occurrences}) > 1 and (
                 any(row["kind"] != "earthquake" for row in occurrences) or max(moments) - min(moments) > SAME_QUAKE_SECONDS):

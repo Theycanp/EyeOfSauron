@@ -36,6 +36,9 @@ def create_brief_tables(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE digest_items ADD COLUMN note_json TEXT")
 
 
+# A digest names the event it printed; that event may since have joined another.
+_PRINTED_EVENT = "LEFT JOIN event_aliases x ON x.event_id=i.event_id JOIN events e ON e.id=COALESCE(x.target_id,i.event_id)"
+
 class EventBriefs:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -53,7 +56,7 @@ class EventBriefs:
         for row in self.connection.execute(
                 "SELECT event_key,title,created_at AS at FROM alerts WHERE event_key IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('pending','sending','delivered') UNION ALL "
-                "SELECT e.event_key,i.title,d.published_at FROM digest_items i JOIN events e ON e.id=i.event_id "
+                f"SELECT e.event_key,i.title,d.published_at FROM digest_items i {_PRINTED_EVENT} "
                 "JOIN digests d ON d.id=i.digest_id WHERE e.event_key IN (SELECT value FROM json_each(?)) "
                 "AND d.status='published' ORDER BY at", (keys, keys)):
             if before is None or int(row["at"]) < before:
@@ -66,7 +69,7 @@ class EventBriefs:
         chain = self._story_so_far(event_keys)
         keys = json.dumps(sorted({key for members in chain.values() for key in members}))
         seen = {str(row[0]): int(row[1]) for row in self.connection.execute(
-            "SELECT e.event_key,MAX(d.published_at) FROM digest_items i JOIN events e ON e.id=i.event_id JOIN digests d ON d.id=i.digest_id "
+            f"SELECT e.event_key,MAX(d.published_at) FROM digest_items i {_PRINTED_EVENT} JOIN digests d ON d.id=i.digest_id "
             "WHERE e.event_key IN (SELECT value FROM json_each(?)) AND d.status='published' AND d.published_at>=? AND d.digest_key!=? "
             "GROUP BY e.event_key", (keys, since, except_digest))}
         return {key: max(seen[member] for member in members if member in seen)

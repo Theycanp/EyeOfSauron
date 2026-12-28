@@ -219,6 +219,13 @@ _SPECULATION_ONLY = re.compile(
     r"chance|case for|on track|on course|ahead of|(?:ex|former)[- ](?:fed|ecb|boj)|can't|cannot)\b",
     re.IGNORECASE,
 )
+# "Hong Kong raises rates after Fed hike" is Hong Kong's decision, and what an
+# investor says about the bank is an opinion.
+_BANK = r"(?:the )?(?:u\.?s\.? )?(?:fed(?:eral reserve)?|fomc|ecb|european central bank|boj|bank of japan|boe|bank of england|pboc)\b"
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:raises?|raised|hikes?|hiked|cuts?|lowers?|lowered|holds?|held|keeps?|kept)\b[^,;:]{0,40}\brates?\b[^,;:]{0,20}"
+    rf"\b(?:after|following|as|tracking|matching|mirroring|in line with|in step with)\s+{_BANK}|"
+    rf"\b(?:says?|said|argues?|thinks?|believes?)\s+(?:that )?{_BANK}", re.IGNORECASE)
 _MARKET_REACTION = re.compile(
     r"\b(?:dollar|treasur(?:y|ies)|bonds?|yields?|stocks?|equities|markets?|gold|oil)\b"
     r".{0,80}\b(?:after|as|following|on)\b|"
@@ -251,7 +258,7 @@ def identify_semantic_event(
     institution = institutions[0]
     has_action = _RATE_ACTION.search(text) is not None
     has_release = _POLICY_RELEASE.search(text) is not None
-    if _SPECULATION_ONLY.search(text) is not None:
+    if _SPECULATION_ONLY.search(text) is not None or _OTHER_SUBJECT.search(text) is not None:
         return None
     if not has_action and not has_release:
         return None

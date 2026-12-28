@@ -37,7 +37,7 @@ from .persistence import RuntimeRepository
 from .models import FeedFetchResult, Observation, SourceState
 from .notifier import Notifier, delivery_error_details
 from .rules import RuleSet
-from .runtime_io import run_local_call, run_network_call
+from .runtime_io import run_delivery_call, run_local_call, run_network_call
 from .util import now_epoch, sanitize_error
 from .weather_engine import ForecastSource, LocalSource, WeatherEngine
 
@@ -319,7 +319,7 @@ class ArgusService:
             return False
         try:
             note = late_note(alert.created_at, now, self.database.zone)
-            await run_network_call(self.notifier.publish, replace(alert, message=note + alert.message) if note else alert)
+            await run_delivery_call(self.notifier.publish, replace(alert, message=note + alert.message) if note else alert)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

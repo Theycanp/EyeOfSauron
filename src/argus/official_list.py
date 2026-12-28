@@ -47,6 +47,8 @@ class _AnnouncementLinks(HTMLParser):
                 self.group_date = "-".join(marker.groups())
             if "information-item-inner" in (self.anchor.get("class") or "").split():
                 self.date = self.group_date
+        if tag in {"li", "tr", "article"}:
+            self.last_time = ""  # a row without a date has none; it is not its neighbour's
         if tag == "time" and self.anchor is not None:
             self.date = dict(attrs).get("datetime") or ""
             self.in_time = True

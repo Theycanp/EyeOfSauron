@@ -134,7 +134,7 @@ def select_digest_clusters(
         if technology >= TECHNOLOGY_PLACES:
             break
         if values[item.cluster_key] - penalty[item.cluster_key] < TECHNOLOGY_VALUE:
-            break
+            continue  # another part of a story that has its entry; the next one may be about something else
         if any(_similarity(shapes[item.cluster_key], shapes[other.cluster_key]) >= STORY_DUPLICATE for other in selected if other.cluster_key in shapes):
             continue
         if len(selected) >= max_items:

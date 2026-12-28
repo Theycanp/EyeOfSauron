@@ -103,13 +103,12 @@ function RegionSettings({ stored, revision, locked, reload }: SectionProps<Analy
 
 function InterfaceSettings({ stored, revision, locked, reload }: SectionProps<AnalysisConfig>) {
   const { draft, value, edit, action, save } = useSection('/api/analysis', {
-    enabled: Boolean(stored.enabled), api_enabled: Boolean(stored.api_enabled), api_base_url: stored.api_base_url || '', api_key_env: stored.api_key_env || '', timeout_seconds: stored.timeout_seconds ?? 20,
+    enabled: Boolean(stored.enabled), api_enabled: Boolean(stored.api_enabled), api_base_url: stored.api_base_url || '', api_key_env: stored.api_key_env || '',
   }, Boolean(stored.enabled), revision, reload)
   return <Card title="AI 接口" icon={Network}>
     <label className="switch-field"><input type="checkbox" checked={value.enabled && value.api_enabled} disabled={locked} onChange={(event) => edit(event.target.checked ? { enabled: true, api_enabled: true } : { api_enabled: false })} /><span><strong>使用 AI 接口</strong><small>关掉后只用规则判断</small></span></label>
     <label><span>接口地址</span><input type="url" value={value.api_base_url} disabled={locked} onChange={(event) => edit({ api_base_url: event.target.value })} placeholder="https://api.example.com/v1" /></label>
-    <div className="form-grid two"><label><span>密钥所在的环境变量</span><input value={value.api_key_env} disabled={locked} onChange={(event) => edit({ api_key_env: event.target.value.toUpperCase() })} placeholder="API_KEY_ENV" /><small>只填变量名，不要填密钥本身。</small></label>
-      <label><span>最多等几秒</span><input type="number" min="1" max="120" value={value.timeout_seconds} disabled={locked} onChange={(event) => edit({ timeout_seconds: Number(event.target.value) })} /></label></div>
+    <div><label><span>密钥所在的环境变量</span><input value={value.api_key_env} disabled={locked} onChange={(event) => edit({ api_key_env: event.target.value.toUpperCase() })} placeholder="API_KEY_ENV" /><small>只填变量名，不要填密钥本身。</small></label></div>
     <Link className="setting-link" href={hrefTo('ai')}><span>用哪个模型<small>在“AI 模型”页里选</small></span><ChevronRight size={17} /></Link>
     <DraftActions draft={draft} action={action} label="保存接口设置" locked={locked} onSave={save} />
   </Card>

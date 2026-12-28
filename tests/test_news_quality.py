@@ -157,6 +157,19 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual("archive", analyze_observation(item).handling)
 
 
+class FigureTests(unittest.TestCase):
+    def test_a_war_on_seaweed_is_no_war(self) -> None:
+        self.assertLess(assess_news("Mexico Declares War on Seaweed").salience, 30)
+        self.assertGreater(assess_news("Russia declares war on Ukraine").salience, 70)
+
+    def test_a_stronger_earthquake_weighs_more(self) -> None:
+        self.assertGreater(assess_news("M 8.0 - off the coast of Chile").salience, assess_news("M 7.0 - off the coast of Chile").salience + 5)
+
+    def test_a_stated_number_beats_a_vague_one(self) -> None:
+        self.assertEqual(24, extract_casualties("24 killed as ferry sinks, dozens of passengers missing"))
+        self.assertGreater(extract_casualties("Dozens killed as ferry sinks"), 10)
+
+
 class GroupingTests(unittest.TestCase):
     def rows(self, *titles: str, step: int = 600) -> list[dict[str, object]]:
         return [{"id": index, "title": title, "summary": "", "publisher": f"p{index}", "published_at": 1_800_000_000 + index * step}

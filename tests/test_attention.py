@@ -16,7 +16,7 @@ from argus.attention import (
 )
 from argus.attention_engine import AttentionEngine, judgement_is_current
 from argus.database import SCHEMA_VERSION, Database
-from argus.digest import DigestCluster
+from argus.digest import DigestBuilder, DigestCluster, DigestWindow
 from argus.digest_selection import select_digest_clusters
 from argus.ai_models import AiSettings, AiUnavailable, ModelError
 from argus.event_judge import JudgeCandidate, build_judge_payload, parse_judgements
@@ -348,6 +348,62 @@ class AttentionEngineTests(EngineFixture):
         self.assertEqual("印度煤矿爆炸120死", brief["headline"])
         self.assertEqual("死亡人数升至120", brief["developments"][0]["text"])
         self.assertEqual("印度煤矿爆炸18死", brief["developments"][-1]["headline"])
+
+    def test_an_old_toll_repeated_a_day_later_is_no_turn(self) -> None:
+        for publisher in ("FT", "Bloomberg", "NYT"):
+            self.arrive("Missile strike on Kyiv kills 40 civilians", publisher)
+        self.assertEqual(1, self.run_once())
+        for minute, publisher in enumerate(("CNA", "BBC")):
+            self.arrive("Missile strike on Kyiv kills 40 civilians, rescue ends", publisher, at=NOW + 30 * 3600 + minute * 60)
+        self.assertEqual(0, self.run_once(NOW + 30 * 3600 + 300))
+        previous = self.database.attention.last_push(self.alerts()[0]["event_key"])
+        assert previous is not None
+        self.assertEqual(40, previous.toll)
+
+    def test_one_unreadable_event_does_not_silence_the_others(self) -> None:
+        self.arrive("Turkey declares war on Greece", "FT")
+        self.arrive("Bank of Japan raises rates to 31-year high", "CNA")
+        self.projector.project_pending(now=NOW)
+        real, broken = self.engine._pending, self.database.list_events()[0].event_key
+
+        def pending(key, now, settings):  # type: ignore[no-untyped-def]
+            if key == broken:
+                raise ValueError("bad row")
+            return real(key, now, settings)
+
+        self.engine._pending = pending  # type: ignore[method-assign]
+        with self.assertLogs("argus.attention", "ERROR"):
+            self.assertEqual(1, asyncio.run(self.engine.process_once(NOW)))
+
+    def test_muted_news_leaves_its_reason(self) -> None:
+        self.arrive("Turkey declares war on Greece", "FT")
+        self.projector.project_pending(now=NOW)
+        self.database._insert_alert = lambda *args, **kwargs: False  # type: ignore[method-assign]
+        self.assertEqual(0, asyncio.run(self.engine.process_once(NOW)))
+        [decision] = self.database.attention.list_decisions(since=0)
+        self.assertEqual("hold", decision["outcome"])
+        self.assertIn("新闻通知已关闭，没有发送", decision["reasons"])
+
+    def test_a_merge_keeps_what_the_reader_said_and_what_a_digest_printed(self) -> None:
+        self.arrive("Turkey declares war on Greece", "FT")
+        self.arrive("Bank of Japan raises rates to 31-year high", "CNA", at=NOW + 5)
+        self.projector.project_pending(now=NOW + 10)
+        store = self.database.attention
+        rows = self.database.connection.execute(
+            "SELECT e.id,e.event_key,r.published_at FROM events e JOIN event_reports r ON r.event_id=e.id ORDER BY r.published_at").fetchall()
+        kept, joined = str(rows[0]["event_key"]), str(rows[1]["event_key"])
+        store.save_feedback(joined, "owner", "should_push", NOW + 20)
+        store.save_judgements({joined: EventJudgement(4, True, "日本央行加息", "")}, counts={}, model="m", prompt_version=2, now=NOW + 20)
+        builder = DigestBuilder(self.database)
+        draft = builder.build(digest_key="daily:1", window=DigestWindow(NOW - 3600, NOW + 60), title="日报", timezone="UTC", created_at=NOW + 60)
+        self.database.publish_digest("daily:1", self.database.save_digest(draft).version, NOW + 60)
+        self.database.connection.execute("DELETE FROM digest_items WHERE event_id=?", (rows[0]["id"],))
+        self.database.connection.commit()
+        self.assertEqual(kept, self.database.merge_same_events([kept, joined], actor="ai", reason="same", now=NOW + 100))
+        self.assertEqual({kept: NOW + 60}, self.database.briefs.printed([kept], since=0))
+        self.assertIn(kept, self.database.briefs.told([kept]))
+        self.assertEqual("日本央行加息", store.get_judgements([kept])[kept].judgement.headline_zh)
+        self.assertEqual("should_push", store.event_insights([kept])[kept]["feedback"])
 
     def test_a_pushed_event_is_read_again_without_waiting_for_another_report(self) -> None:
         self.enable_review()

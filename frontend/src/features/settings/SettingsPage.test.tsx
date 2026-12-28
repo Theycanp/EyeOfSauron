@@ -20,11 +20,11 @@ describe('SettingsPage', () => {
     const { configMutate } = open()
     await userEvent.click(await screen.findByText('接口、历史和高级设置'))
     const card = await part('AI 接口')
-    await userEvent.clear(card.getByLabelText('最多等几秒'))
-    await userEvent.type(card.getByLabelText('最多等几秒'), '46')
+    await userEvent.clear(card.getByLabelText('接口地址'))
+    await userEvent.type(card.getByLabelText('接口地址'), 'https://other.example.com/v1')
     await userEvent.click(card.getByRole('button', { name: '保存接口设置' }))
     await waitFor(() => expect(configMutate).toHaveBeenCalledOnce())
-    expect(configMutate).toHaveBeenCalledWith('/api/analysis', 'POST', 27, { enabled: true, timeout_seconds: 46 })
+    expect(configMutate).toHaveBeenCalledWith('/api/analysis', 'POST', 27, { enabled: true, api_base_url: 'https://other.example.com/v1' })
   })
 
   it('shows exactly the regions that are stored, and the defaults only when there are none', async () => {

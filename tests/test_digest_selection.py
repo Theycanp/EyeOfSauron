@@ -82,6 +82,15 @@ class DigestSelectionTests(unittest.TestCase):
         weak = [cluster(f"t{number}", f"Nvidia {words('z', number)}", 0.5) for number in range(12)]
         self.assertEqual(0, sum(is_technology(item) for item in self.choose([*news, *weak], 50)))
 
+    def test_a_double_does_not_cost_other_subjects_their_place(self) -> None:
+        first = cluster("a", "Nvidia unveils Rubin GPU for data centres", 2.25)
+        others = [cluster("b", "Nvidia unveils Rubin GPU for data centres in Taipei", 2.2),
+                  cluster("c", "OpenAI releases open source speech model", 2.15), cluster("d", "Apple antitrust App Store ruling software fees", 2.1)]
+        news = [cluster(f"n{number}", f"Quake {number} hits town{number}", 3.5) for number in range(8)]
+        chosen = {item.cluster_key for item in self.choose([*news, first, *others], 50)}
+        self.assertLessEqual({"a", "c", "d"}, chosen)
+        self.assertNotIn("b", chosen)
+
     def test_dismissed_technology_earns_no_place(self) -> None:
         items = [cluster(f"n{number}", f"Quake {number} hits town{number}", 3.5) for number in range(6)] + [cluster("t", "Nvidia opens a gift shop", 1.9)]
         opinion = {"t": EventJudgement(2, False, "英伟达开设礼品店", "")}
