@@ -18,7 +18,7 @@ from .content import parse_content_policy
 
 # Keys of argus.hot_boards.BOARD_FORMATS; repeated because the parsers import
 # the configuration that is validated here.
-INDEX_FORMATS = frozenset({"html", "html_dated", "govcn_json", "sina_roll", "huanqiu"})
+INDEX_FORMATS = frozenset({"html", "html_dated", "govcn_json", "sina_roll", "huanqiu", "wscn_flash"})
 HOT_BOARD_FORMATS = frozenset({
     "baidu", "toutiao", "zhihu", "douyin", "tieba", "thepaper", "tencent", "bluesky", "google_trends", "rss_rank"})
 

@@ -275,6 +275,13 @@ class PhoneTextTests(unittest.TestCase):
         self.assertIn("科技\n· 科技11", text)
         self.assertTrue(text.endswith("还有 2 条，点开看全文"), text[-60:])
 
+    def test_the_markets_get_their_own_lines_with_prices_and_what_comes_next(self) -> None:
+        items = (*(entry(number) for number in range(1, 5)), entry(5, section="markets", title="美债收益率急升"), entry(6, section="technology", title="科技6"))
+        text = phone_message(document(items), market="恒指 22,462（-1.0%）", ahead=("21:30 美国 CPI：预期 3.4%",))
+        self.assertIn("\n\n财经\n恒指 22,462（-1.0%）\n· 美债收益率急升\n\n科技\n· 科技6\n\n接下来\n· 21:30 美国 CPI：预期 3.4%", text)
+        self.assertIn("\n\n财经\n恒指 22,462", phone_message(document(items[:2]), market="恒指 22,462"), "prices are told on a day without market news")
+        self.assertNotIn("财经", phone_message(document(items[:2])))
+
     def test_new_developments_lead(self) -> None:
         self.assertIn("· 第1件大事——死亡人数升至42", phone_message(document((entry(1, news="死亡人数升至42"),))))
 

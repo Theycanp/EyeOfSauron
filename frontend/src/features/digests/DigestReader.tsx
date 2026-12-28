@@ -1,5 +1,5 @@
 import { ArrowUpRight, ShieldCheck } from 'lucide-react'
-import type { DigestDetail, DigestItem } from '../../shared/types'
+import type { DigestDetail, DigestItem, NewsSection } from '../../shared/types'
 import { certainties } from '../../shared/certainty'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
@@ -25,10 +25,9 @@ function Reader({ digest }: { digest: DigestDetail }) {
   const coverage = digest.coverage || []
   // Numbers stay those of the whole digest: the summary cites them.
   const numbered = items.map((item, index) => ({ item, number: index + 1 }))
-  const sections = [
-    { id: 'news', label: '要闻', items: numbered.filter(({ item }) => item.section !== 'technology') },
-    { id: 'technology', label: '科技', items: numbered.filter(({ item }) => item.section === 'technology') },
-  ].filter((section) => section.items.length > 0)
+  const sections = (Object.entries({ news: '要闻', markets: '财经', technology: '科技' }) as [NewsSection, string][])
+    .map(([id, label]) => ({ id, label, items: numbered.filter(({ item }) => (item.section || 'news') === id) }))
+    .filter((section) => section.items.length > 0)
   const working = coverage.filter((item) => ['covered', 'quiet', 'ok', 'healthy'].includes(item.status)).length
   const date = /\d{4}-\d{2}-\d{2}/.exec(digest.digest_key)?.[0]
   return <article className="reader digest-reader" aria-label="日报内容">

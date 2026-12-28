@@ -125,7 +125,7 @@ class AttentionEngine:
         previous = pending.previous
         if previous is None and judgement is not None and judgement.same_as is not None:
             # Another event, but the same story: the reader has been told.
-            previous = self.repository.last_push(judgement.same_as)
+            previous = self.repository.last_push(judgement.same_as) or self.repository.direct_alert(judgement.same_as, now - TOLD_SECONDS)
         return decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
                                 previous_push=previous, judgement=judgement, printed_at=pending.printed_at)
 

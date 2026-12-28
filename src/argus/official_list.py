@@ -178,6 +178,47 @@ def _huanqiu_rows(text: str) -> list[_Row]:
     return result
 
 
+_FLASH_ROUNDUP_RE = re.compile(r"早餐|要闻汇总|盘前你需要了解|重点关注|收评|速评|点击查看|直播中")
+_FLASH_FIGURE_RE = re.compile(r"(?:预期|前值|初值)[^。]{0,24}?\d")
+_FLASH_LEADING_RE = re.compile(r"CPI|PCE|非农|失业率|GDP|利率|PPI|PMI|零售销售")
+# Figures of one release arrive one by one within a minute or so.
+_FLASH_SETTLED_SECONDS = 90
+
+
+def _flash_rows(text: str) -> list[_Row]:
+    """The news flashes of wallstreetcn.com that its own editors grade as important.
+
+    Two or three in a hundred lines carry grade 2 or 3; the rest is chatter about
+    single shares. A statistics office publishes a dozen figures in the same
+    minute: they are one piece of news, told once all of them are there.
+    """
+    rows = json.loads(text)["data"]["items"]
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("index is not a list")
+    now = int(datetime.now(UTC).timestamp())
+    result: list[_Row] = []
+    figures: dict[tuple[int, str], list[tuple[bool, str, str, int]]] = {}
+    for row in rows:
+        body = " ".join(str(row.get("content_text") or "").split())
+        title = " ".join(str(row.get("title") or "").split()) or re.split(r"(?<=。)|(?<=；) ", body, maxsplit=1)[0].rstrip("。；")
+        if int(row["score"]) < 2 or _FLASH_ROUNDUP_RE.search(title):
+            continue
+        moment = int(row["display_time"])
+        if not row.get("title") and len(body) < 160 and _FLASH_FIGURE_RE.search(body):
+            figures.setdefault((moment // 60, body[:2]), []).append(
+                (int(row["score"]) < 3 and not _FLASH_LEADING_RE.search(body), title, str(row["uri"]), moment))
+            continue
+        result.append((str(row["uri"]), title[:160], "", datetime.fromtimestamp(moment, UTC).isoformat(), "", body[:1000]))
+    for (minute, _), lines in figures.items():
+        if now - minute * 60 < 60 + _FLASH_SETTLED_SECONDS:
+            continue
+        lines.sort(key=lambda line: line[0])
+        result.append((min(line[2] for line in lines), "；".join(line[1] for line in lines[:3])[:240], "",
+                       datetime.fromtimestamp(min(line[3] for line in lines), UTC).isoformat(), "",
+                       "；".join(line[1] for line in lines)[:1000] if len(lines) > 1 else ""))
+    return result
+
+
 def _html_rows(text: str) -> list[_Row]:
     parser = _AnnouncementLinks()
     parser.feed(text)
@@ -185,7 +226,8 @@ def _html_rows(text: str) -> list[_Row]:
     return [(*row, "") for row in parser.links]
 
 
-_READERS = {"html": _html_rows, "html_dated": _html_rows, "govcn_json": _govcn_rows, "sina_roll": _sina_rows, "huanqiu": _huanqiu_rows}
+_READERS = {"html": _html_rows, "html_dated": _html_rows, "govcn_json": _govcn_rows, "sina_roll": _sina_rows, "huanqiu": _huanqiu_rows,
+            "wscn_flash": _flash_rows}
 
 
 class OfficialListCollector(RssCollector):
@@ -239,6 +281,8 @@ class OfficialListCollector(RssCollector):
                 ("pubDate", published.isoformat()), ("description", summary),
             ):
                 ET.SubElement(item, tag).text = value
+        if not seen and index_format == "wscn_flash":
+            return ()  # Its reader has seen the list; a calm night has nothing important.
         if not seen:
             raise FeedError("official index contained no dated article links; check layout and prefixes")
         return tuple(

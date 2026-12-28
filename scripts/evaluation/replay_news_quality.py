@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import fcntl
 import hashlib
+import heapq
 import json
 import logging
 import sqlite3
@@ -26,6 +27,7 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
@@ -91,6 +93,18 @@ def source_catalogue(snapshot: sqlite3.Connection) -> tuple[dict[str, tuple[str,
     return sources, weights
 
 
+def extra_reports(path: Path | None, begin: int, end: int) -> list[dict[str, Any]]:
+    """Reports of a source the snapshot does not have yet, one JSON object a line,
+    to see what the pipeline would have made of it."""
+    if path is None:
+        return []
+    found = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    found = sorted((row for row in found if begin <= row["fetched_at"] < end), key=lambda row: row["fetched_at"])
+    return [{"region": "GLOBAL", "topic": "markets", "source_tier": "secondary", "confidence": 0.5, "relevance": 3, "summary": "",
+             "information_type": "report", "attributes_json": "{}", "dedupe_scope": row["source_id"], "external_id": row["url"],
+             **row, "id": 10**9 + begin % 10**8 + number} for number, row in enumerate(found)]
+
+
 async def replay(args: argparse.Namespace) -> None:
     snapshot = sqlite3.connect(f"file:{args.snapshot}?mode=ro", uri=True)
     snapshot.row_factory = sqlite3.Row
@@ -126,8 +140,10 @@ async def replay(args: argparse.Namespace) -> None:
     scheduler.event_reviewer, scheduler.item_reviewer = engine.review_digest_window, engine.review_digest_events
     if args.bundled_prior:
         database.coverage_model = bundled_coverage_model()
-    rows = snapshot.execute(
-        f"SELECT {COLUMNS} FROM observations WHERE fetched_at>=? AND fetched_at<? ORDER BY fetched_at,id", (begin, end))
+    rows = heapq.merge(
+        map(dict, snapshot.execute(
+            f"SELECT {COLUMNS} FROM observations WHERE fetched_at>=? AND fetched_at<? ORDER BY fetched_at,id", (begin, end))),
+        extra_reports(args.extra, begin, end), key=lambda row: row["fetched_at"])
     for name in ("report_watermark", "link_watermark"):
         database.attention.set_state(name, "0", begin)
     step_end = begin + args.step
@@ -150,8 +166,7 @@ async def replay(args: argparse.Namespace) -> None:
         linker.settle_grown(grown, now)
         return pushed
 
-    for record in rows:
-        row = dict(record)
+    for row in rows:
         row["published_at"] = min(row["published_at"], row["fetched_at"])
         while row["fetched_at"] >= step_end:
             if pending:
@@ -198,6 +213,7 @@ async def replay(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", type=Path, required=True)
+    parser.add_argument("--extra", type=Path, help="reports of further sources, one JSON object a line")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--start", required=True, help="first UTC day, YYYY-MM-DD")
     parser.add_argument("--end", required=True, help="exclusive UTC day, YYYY-MM-DD")

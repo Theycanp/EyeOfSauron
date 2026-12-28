@@ -22,7 +22,7 @@ CALL_SECONDS = 120
 DEADLINE_SECONDS = 330
 
 OVERVIEW_PROMPT = PromptTemplate(
-    "digest_overview", 1,
+    "digest_overview", 2,
     """你为一位在中国的读者写当天新闻的综述。他在手机通知里读，只有一两分钟，想知道今天世界上真正发生了什么、意味着什么。
 输入是 JSON：items 数组已按重要程度排好，每项有 id、title、detail、importance（1–5）、media（报道媒体数）、region、section，
 可能有 told（以前告诉过读者的标题）、news（那之后的新进展）、doubt（claimed=只有一方说法，disputed=各方说法不一）。
@@ -30,6 +30,8 @@ OVERVIEW_PROMPT = PromptTemplate(
 
 写法：
 - points：4 到 7 点，最重要的在前。同一件事、互为因果或同一趋势的几条合成一点；不必提到每一条，次要的留给下面的列表。
+- 他很关心金融市场，尤其是港股和美股：当天有央行、利率、国债、重要数据、市场大幅波动或科技巨头的大事时，用一到两点写清楚
+  发生了什么、和预期比怎样、影响哪些资产；没有大事就不必凑。section 为 markets 的条目就是这一类。
 - title：不超过 16 字，说清是什么事。
 - text：一到两句，40 到 90 字。先说发生了什么（谁、做了什么、关键数字），再说为什么重要或直接影响什么。
 - 有 told 的是读者今天或前几天在通知里见过标题的事。日报是全天的总结，重要的照样要写：先用半句交代是什么事，

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Sequence
 
 from .analysis import NEWS_SOURCE_KINDS, InformationAnalysis
 from .attention import AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush
 from .models import AlertCandidate
-from .news_assessment import KIND_DATA, KIND_EVENT
+from .news_assessment import KIND_DATA, KIND_EVENT, news_section
 from .triage import KEPT_SALIENCE, REVIEWED_SALIENCE, Grade, Headline
 
 if TYPE_CHECKING:
@@ -179,11 +179,29 @@ class SQLiteAttention:
                     lifted.append(identifier)
                 self.connection.execute(
                     "UPDATE observations SET triage=?,salience=MAX(salience,?),handling=CASE WHEN handling='archive' AND ? THEN 'digest' "
-                    "ELSE handling END,assessment_json=? WHERE id=?",
-                    (grade.value, floor, int(grade.value >= 3), json.dumps(details, ensure_ascii=False, separators=(",", ":")), identifier))
+                    "ELSE handling END,assessment_json=?,attributes_json=CASE WHEN ?='' THEN attributes_json ELSE json_set(attributes_json,'$.subject',?) END "
+                    "WHERE id=?", (grade.value, floor, int(grade.value >= 3), json.dumps(details, ensure_ascii=False, separators=(",", ":")),
+                                   grade.subject, grade.subject, identifier))
         return [str(row[0]) for row in self.connection.execute(
             "SELECT DISTINCT e.event_key FROM event_reports r JOIN events e ON e.id=r.event_id "
             "WHERE r.observation_id IN (SELECT value FROM json_each(?))", (json.dumps(lifted),))]
+
+    def subjects(self, observation_ids: Collection[int]) -> dict[int, str]:
+        """What the first look took each headline to be about, where it said so."""
+        return {int(row[0]): str(row[1]) for row in self.connection.execute(
+            "SELECT id,json_extract(attributes_json,'$.subject') FROM observations WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND json_extract(attributes_json,'$.subject') IS NOT NULL", (json.dumps(list(observation_ids)),))}
+
+    def sections(self, event_keys: Collection[str]) -> dict[str, str]:
+        """The part of the news each event belongs to."""
+        found: dict[str, tuple[list[str], list[str]]] = {}
+        for row in self.connection.execute(
+                "SELECT e.event_key,r.title,json_extract(o.attributes_json,'$.subject') FROM events e JOIN event_reports r ON r.event_id=e.id "
+                "JOIN observations o ON o.id=r.observation_id WHERE e.event_key IN (SELECT value FROM json_each(?))", (json.dumps(list(event_keys)),)):
+            titles, subjects = found.setdefault(str(row[0]), ([], []))
+            titles.append(str(row[1]))
+            subjects.append(str(row[2] or ""))
+        return {key: news_section(titles[:12], subjects) for key, (titles, subjects) in found.items()}
 
     # --- event pool support ---------------------------------------------------
     def list_recent_event_reports(self, since: int, *, after_id: int = 0, limit: int = 20000) -> list[dict[str, Any]]:
@@ -390,11 +408,14 @@ class SQLiteAttention:
         return replace(push, toll=int(toll or 0))
 
     def told_recently(self, since: int, *, limit: int = 24) -> list[tuple[str, int, str]]:
-        """What was pushed lately, newest first, one line per event."""
+        """What was pushed lately, newest first, one line per event; also what a
+        subscription told directly, such as a market that fell."""
         rows: dict[str, tuple[str, int, str]] = {}
         for row in self.connection.execute(
-                "SELECT event_key,created_at,title FROM alerts WHERE event_key IS NOT NULL AND created_at>=? "
-                "AND status IN ('pending','sending','delivered') ORDER BY created_at DESC", (since,)):
+                "SELECT COALESCE(a.event_key,e.event_key) AS event_key,a.created_at,a.title FROM alerts a "
+                "LEFT JOIN event_reports r ON a.event_key IS NULL AND r.observation_id=a.observation_id LEFT JOIN events e ON e.id=r.event_id "
+                "WHERE COALESCE(a.event_key,e.event_key) IS NOT NULL AND a.created_at>=? "
+                "AND a.status IN ('pending','sending','delivered') ORDER BY a.created_at DESC", (since,)):
             rows.setdefault(str(row[0]), (str(row[0]), int(row[1]), str(row[2]).removeprefix("续报：")))
         return list(rows.values())[:limit]
 

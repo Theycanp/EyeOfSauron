@@ -11,7 +11,8 @@ import math
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
-from .digest_selection import is_technology, repetition_penalty, select_digest_clusters
+from .digest_selection import repetition_penalty, section_of, select_digest_clusters
+from .news_assessment import news_section
 from .event_pool import EventPoolProjector
 from .events import PersistedEventReport
 from .regions import effective_region_weights
@@ -44,7 +45,7 @@ class DigestNote:
     news: str = ""  # what has happened since the reader last read about it
     told: str = ""  # the headline the reader saw then
     certainty: str = "confirmed"
-    section: str = "news"  # news | technology
+    section: str = "news"  # news | markets | technology
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +71,8 @@ class DigestCluster:
     event_id: str | None = None
     reports: tuple[PersistedEventReport, ...] = ()
     note: DigestNote | None = None
+    # news | markets | technology; empty until the builder has asked.
+    section: str = ""
 
     def __post_init__(self) -> None:
         if not self.cluster_key or len(self.cluster_key) > 128:
@@ -283,6 +286,9 @@ class DigestBuilder:
     def select(self, digest_key: str, window: DigestWindow, source_ids: Sequence[str] | None = None) -> tuple[DigestCluster, ...]:
         """The events a digest written now would print, most valuable first."""
         clusters = self._clusters(window, source_ids)
+        subjects = self.repository.attention.subjects([number for item in clusters for number in item.observation_ids])
+        clusters = [replace(item, section=news_section([item.title, *(report.title for report in item.reports[:12])],
+                                                       [subjects.get(number, "") for number in item.observation_ids])) for item in clusters]
         keys = [item.cluster_key for item in clusters]
         judged = self.repository.attention.get_judgements(keys)
         printed = self.repository.briefs.printed(keys, since=window.start - REPEAT_SECONDS, except_digest=digest_key)
@@ -302,7 +308,7 @@ class DigestBuilder:
     @staticmethod
     def _present(cluster: DigestCluster, stored: Any, told: tuple[str, int] | None, window: DigestWindow) -> DigestCluster:
         """Lead with the reviewed Chinese headline, unless it describes an earlier day."""
-        note = DigestNote(section="technology" if is_technology(cluster) else "news", told=told[0] if told else "")
+        note = DigestNote(section=section_of(cluster), told=told[0] if told else "")
         outdated = stored is not None and stored.judged_at < window.start and any(
             report.created_at > stored.judged_at for report in cluster.reports)
         if stored is None or outdated or not stored.judgement.headline_zh:

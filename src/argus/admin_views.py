@@ -21,9 +21,9 @@ from .attention import EventJudgement, blended_score
 from .config import DigestConfig
 from .coverage_model import MODEL_KIND, CoverageModel
 from .digest import DigestDocument
-from .digest_selection import is_technology
+from .digest_selection import section_of
 from .events import EventListItem, PersistedEventReport, event_lifecycle
-from .news_assessment import importance_from_salience, technology_subject
+from .news_assessment import importance_from_salience
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .persistence import ControlPlaneRepository
 from .social_topics import DIGEST_MIN_VALUE, present_topic
@@ -74,7 +74,7 @@ def digest_payload(digest: DigestDocument) -> dict[str, Any]:
             "links": list(item.links),
             "source_tiers": list(item.source_tiers),
             "handling": item.handling,
-            "section": "technology" if is_technology(item) else "news",
+            "section": item.note.section if item.note is not None else section_of(item),
             "note": asdict(item.note) if item.note is not None else None,
         }
         if item.event_id:
@@ -205,12 +205,6 @@ def lasting(seconds: int) -> str:
     return f"{round(seconds / 3600)} 小时" if seconds < 48 * 3600 else f"{seconds // 86400} 天"
 
 
-def event_section(titles: Sequence[str]) -> str:
-    """The digest's rule: most of an event's own headlines are about technology."""
-    distinct = list(dict.fromkeys(titles))
-    return "technology" if 2 * sum(technology_subject(title) for title in distinct) > len(distinct) else "news"
-
-
 def message_payload(row: Mapping[str, Any]) -> dict[str, Any]:
     """One notification with the page of the console that belongs to it."""
     href = f"/events/{row['id']}"
@@ -326,7 +320,7 @@ def today_weather(status: Mapping[str, Any], now: int) -> dict[str, Any] | None:
     }
 
 
-def today_events(rows: Sequence[Mapping[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+def today_events(rows: Sequence[Mapping[str, Any]], sections: Mapping[str, str], limit: int = 8) -> list[dict[str, Any]]:
     """The day's most important events by the same score that decides about pushes."""
     ranked = []
     for row in rows:
@@ -342,7 +336,7 @@ def today_events(rows: Sequence[Mapping[str, Any]], limit: int = 8) -> list[dict
         ranked.append((score, int(row["last_seen_at"]), {
             "event_key": row["event_key"], "headline": row["headline_zh"] or row["headline"], "original": row["headline"],
             "reason": row["reason_zh"] or "、".join(reasons[:3]), "importance": level,
-            "section": event_section([row["headline"]]), "publishers": row["publishers"],
+            "section": sections.get(row["event_key"], "news"), "publishers": row["publishers"],
             "last_at": row["last_seen_at"], "pushed": row["last_push_at"] is not None,
         }))
     ranked.sort(key=lambda item: (-item[0], -item[1]))
@@ -355,11 +349,12 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
     topics = [present_topic(item) for item in database.social.list_topics(since=day, limit=60) if (item.value or 0) >= DIGEST_MIN_VALUE]
     digests, _ = queries.digests(limit=1)
     latest = digests[0] if digests and digests[0]["generated_at"] >= now - 2 * 86400 else None
+    considered = queries.considered_events(day)
     return {
         "generated_at": now,
         "weather": today_weather(database.weather.status(now), now),
         "pushes": [message_payload(row) for row in queries.recent_pushes(day)],
-        "events": today_events(queries.considered_events(day)),
+        "events": today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered])),
         "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in topics[:3]],
         # A price that stood still for days is a closed exchange, unless the reading itself is old.
         "markets": [{"name": item["name"], "price": item["price"], "change": item["change_percent"], "unusual": item["unusual"]}
@@ -400,7 +395,7 @@ def event_detail(database: Any, queries: ConsoleQueries, event_key: str) -> dict
         "brief": database.briefs.get(key),
         "reports": reports,
         "pushed": queries.event_pushes(event["id"], database.attention.merged_event_keys(key)),
-        "section": event_section([row["title"] for row in reports] or [event["title"]]),
+        "section": database.attention.sections([key]).get(key, "news"),
         "verdict": _spoken_verdict(stored),
     }
 

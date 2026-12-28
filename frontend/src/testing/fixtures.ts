@@ -123,7 +123,7 @@ export function digestPage(before: string | null = null): DigestPage {
 
 export function digest(now: number): DigestDetail {
   const note = (change: Partial<DigestNote>): DigestNote => ({ original: '', reason: '', news: '', told: '', certainty: 'confirmed', section: 'news', ...change })
-  const item = (event_key: string, title: string, summary: string, section: 'news' | 'technology', publisher: string, more: object = {}) => ({
+  const item = (event_key: string, title: string, summary: string, section: NewsSection, publisher: string, more: object = {}) => ({
     cluster_key: event_key, event_key, title, summary, section, score: 4.2, importance: 4, urgency: 3, relevance: 4, confidence: 0.9,
     reports: [{ source_id: publisher, publisher, source_tier: 'secondary' as const, relation: 'primary', url: `https://example.com/${event_key}`, title }], ...more,
   })

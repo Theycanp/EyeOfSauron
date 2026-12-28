@@ -669,6 +669,8 @@ export interface DigestRun {
 }
 
 /** What the review said about an entry when the digest was made. */
+export type NewsSection = 'news' | 'markets' | 'technology'
+
 export interface DigestNote {
   original: string
   reason: string
@@ -676,13 +678,13 @@ export interface DigestNote {
   news: string
   told: string
   certainty: Certainty
-  section: 'news' | 'technology'
+  section: NewsSection
 }
 
 export interface DigestItem extends JsonRecord {
   note?: DigestNote | null
   cluster_key: string
-  section?: 'news' | 'technology'
+  section?: NewsSection
   /** Stable event identity when the event-centric digest projection is enabled. */
   event_key?: string
   event_id?: string

@@ -21,7 +21,7 @@ from argus.digest_selection import select_digest_clusters
 from argus.ai_models import AiSettings, AiUnavailable, ModelError
 from argus.event_judge import JudgeCandidate, build_judge_payload, parse_judgements
 from argus.event_pool import EventPoolProjector
-from argus.models import FeedFetchResult, Observation
+from argus.models import AlertCandidate, FeedFetchResult, Observation
 from argus.rules import RuleSet
 from argus.sqlite_attention import AttentionConflict, StoredJudgement
 
@@ -263,6 +263,25 @@ class EngineFixture(unittest.TestCase):
 
 
 class AttentionEngineTests(EngineFixture):
+    def test_news_about_a_fall_already_told_by_the_prices_is_no_second_push(self) -> None:
+        """The subscription to market moves tells it first; every newsroom follows."""
+        self.arrive("纳斯达克跌 4.2%，英伟达跌 9.1%", "市场行情", source_id="market_quotes")
+        self.projector.project_pending(now=NOW)
+        observation, key = self.database.connection.execute(
+            "SELECT o.id,e.event_key FROM observations o JOIN event_reports r ON r.observation_id=o.id JOIN events e ON e.id=r.event_id").fetchone()
+        with self.database.unit_of_work():
+            self.database._insert_alert(AlertCandidate(
+                rule_id="market_moves", dedupe_key="fall", title="纳斯达克跌 4.2%，英伟达跌 9.1%", message="", priority=4, tags=(), click_url="",
+                topic="eos-news", category="news"), int(observation), NOW)
+        self.assertEqual([(str(key), "纳斯达克跌 4.2%，英伟达跌 9.1%")], [(told, title) for told, _, title in self.database.attention.told_recently(NOW - 3600)])
+        self.enable_review()
+        self.engine.judge = _Judge(EventJudgement(5, True, "美股重挫", "科技股领跌", "抛售扩大", 1, same_as=str(key)))
+        self.arrive("US stocks tumble as chip shares sink in worst day since 2025", "FT", at=NOW + 600)
+        self.assertEqual(0, self.run_once(NOW + 660))
+        self.engine.judge = _Judge(EventJudgement(5, True, "日本央行意外加息", "日元急升"))
+        self.arrive("Bank of Japan unexpectedly raises interest rates to 31-year high", "CNA", at=NOW + 1200)
+        self.assertEqual(1, self.run_once(NOW + 1260))
+
     def test_important_event_is_pushed_once_and_reaches_the_outbox(self) -> None:
         self.arrive("Bank of Japan raises rates to 31-year high")
         self.assertEqual(1, self.run_once())

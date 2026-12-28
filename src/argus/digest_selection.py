@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Mapping, Sequence
 
 from .attention import EventJudgement, blended_score
 from .event_similarity import CorpusWeights, cosine, vectorize
-from .news_assessment import technology_subject
+from .news_assessment import news_section
 from .regions import region_weight
 
 if TYPE_CHECKING:
@@ -30,11 +30,13 @@ STORY_FLOOR = 0.08
 # Two events this close would read as the same entry twice.
 STORY_DUPLICATE = 0.45
 CANDIDATE_POOL = 200
-# The reader follows technology closely, and general news desks underrate it: a
-# modest preference, and places that a day of wars and rate decisions cannot take.
+# The reader follows technology and the markets closely, and general news desks
+# underrate the first: a modest preference for it, and places for both that a day
+# of wars cannot take.
 TECHNOLOGY_BONUS = 7.0
-TECHNOLOGY_PLACES = 7
-TECHNOLOGY_VALUE = 34.0
+PLACES = {"markets": 7, "technology": 7}
+# An entry that takes such a place must still be worth reading.
+PLACE_VALUE = {"markets": 42.0, "technology": 34.0}
 UNREAD_REPEAT_PENALTY = 25.0
 
 
@@ -58,10 +60,9 @@ def _similarity(left: _Shape, right: _Shape) -> float:
     return cosine(left.centroid, right.centroid, left.norm, right.norm)
 
 
-def is_technology(cluster: DigestCluster) -> bool:
-    """Most of an event's own headlines are about technology."""
-    titles = list(dict.fromkeys([cluster.title, *(str(report.title) for report in cluster.reports[:12])]))
-    return 2 * sum(technology_subject(title) for title in titles) > len(titles)
+def section_of(cluster: DigestCluster) -> str:
+    """``markets``, ``technology`` or ``news``: what most of the event's own headlines are about."""
+    return cluster.section or news_section([cluster.title, *(str(report.title) for report in cluster.reports[:12])])
 
 
 def _dismissed(judgement: EventJudgement | None) -> bool:
@@ -85,7 +86,7 @@ def cluster_value(cluster: DigestCluster, region_weights: Mapping[str, int], jud
     """Reader value on the 0-100 salience scale."""
     interest = max((region_weight(region_weights, region) for region in cluster.regions), default=3)
     return (blended_score(cluster.score * 20.0, judgement) + 1.5 * (interest - 3)
-            + (TECHNOLOGY_BONUS if is_technology(cluster) and not _dismissed(judgement) else 0.0))
+            + (TECHNOLOGY_BONUS if section_of(cluster) == "technology" and not _dismissed(judgement) else 0.0))
 
 
 def select_digest_clusters(
@@ -108,9 +109,11 @@ def select_digest_clusters(
     ranked = sorted(clusters, key=lambda item: (
         not forced(item), -values[item.cluster_key], -item.published_at, item.cluster_key))
     pool = ranked[:max(CANDIDATE_POOL, max_items)]
-    # The best technology events compete even when the pool is full of others.
+    sections = {item.cluster_key: section_of(item) for item in ranked}
+    # The best events of a section with places compete even when the pool is full of others.
     present = {item.cluster_key for item in pool}
-    pool += [item for item in ranked if item.cluster_key not in present and is_technology(item)][:4 * TECHNOLOGY_PLACES]
+    for section, places in PLACES.items():
+        pool += [item for item in ranked if item.cluster_key not in present and sections[item.cluster_key] == section][:4 * places]
     weights = CorpusWeights()
     shapes = {cluster.cluster_key: _shape(cluster, weights) for cluster in pool}
     penalty = dict.fromkeys(shapes, 0.0)
@@ -127,27 +130,29 @@ def select_digest_clusters(
             overlap = _similarity(shapes[chosen.cluster_key], shapes[other.cluster_key])
             cost = 100.0 if overlap >= STORY_DUPLICATE else STORY_PENALTY * max(0.0, overlap - STORY_FLOOR)
             penalty[other.cluster_key] = max(penalty[other.cluster_key], cost)
-    # Places for technology: here too, one storyline gets one entry.
-    technology = sum(is_technology(item) for item in selected)
-    for item in sorted((item for item in pool if is_technology(item) and not _dismissed(judgements.get(item.cluster_key))),
-                       key=lambda item: (-(values[item.cluster_key] - penalty[item.cluster_key]), item.cluster_key)):
-        if technology >= TECHNOLOGY_PLACES:
-            break
-        if values[item.cluster_key] - penalty[item.cluster_key] < TECHNOLOGY_VALUE:
-            continue  # another part of a story that has its entry; the next one may be about something else
-        if any(_similarity(shapes[item.cluster_key], shapes[other.cluster_key]) >= STORY_DUPLICATE for other in selected if other.cluster_key in shapes):
-            continue
-        if len(selected) >= max_items:
-            weakest = min((other for other in selected if not forced(other) and not is_technology(other)),
-                          key=lambda other: (values[other.cluster_key], other.cluster_key), default=None)
-            if weakest is None:
+    # Places of a section: here too, one storyline gets one entry.
+    for section, places in PLACES.items():
+        taken = sum(sections[item.cluster_key] == section for item in selected)
+        waiting = [item for item in pool if item not in selected and sections[item.cluster_key] == section
+                   and not _dismissed(judgements.get(item.cluster_key))]
+        for item in sorted(waiting, key=lambda item: (-(values[item.cluster_key] - penalty[item.cluster_key]), item.cluster_key)):
+            if taken >= places:
                 break
-            selected.remove(weakest)
-        selected.append(item)
-        technology += 1
-        for other in pool:
-            overlap = _similarity(shapes[item.cluster_key], shapes[other.cluster_key])
-            penalty[other.cluster_key] = max(penalty[other.cluster_key], STORY_PENALTY * max(0.0, overlap - STORY_FLOOR))
+            if values[item.cluster_key] - penalty[item.cluster_key] < PLACE_VALUE[section]:
+                continue  # another part of a story that has its entry; the next one may be about something else
+            if any(_similarity(shapes[item.cluster_key], shapes[other.cluster_key]) >= STORY_DUPLICATE for other in selected if other.cluster_key in shapes):
+                continue
+            if len(selected) >= max_items:
+                weakest = min((other for other in selected if not forced(other) and sections[other.cluster_key] not in PLACES),
+                              key=lambda other: (values[other.cluster_key], other.cluster_key), default=None)
+                if weakest is None:
+                    break
+                selected.remove(weakest)
+            selected.append(item)
+            taken += 1
+            for other in pool:
+                overlap = _similarity(shapes[item.cluster_key], shapes[other.cluster_key])
+                penalty[other.cluster_key] = max(penalty[other.cluster_key], STORY_PENALTY * max(0.0, overlap - STORY_FLOOR))
     if not selected and ranked:
         selected.append(ranked[0])
     # Forced entries are guaranteed a place, not the top of the page.
