@@ -155,8 +155,7 @@ class ArgusService:
                 clock=lambda: datetime.now(database.zone).strftime("%m-%d %H:%M")) if model_router is not None else None))
         self.model_router = model_router
         self.triage = HeadlineTriage(database.attention, model_router)
-        self.social_desk = SocialDesk(
-            database.social, model_router, link_judge=RoutedLinkJudge(model_router) if model_router is not None else None)
+        self.social_desk = SocialDesk(database.social, model_router)
         self.event_linker = EventLinker(
             database.attention, self.event_pool, RoutedLinkJudge(model_router) if model_router is not None else None)
         if digest_scheduler is not None:

@@ -170,14 +170,15 @@ class SQLiteSocial:
             if target is None or source is None or target["state"] == "merged":
                 raise ValueError("topic no longer exists")
             self.connection.execute("UPDATE OR REPLACE hot_topic_boards SET topic_id=? WHERE topic_id=?", (target_id, topic_id))
-            self.connection.execute("UPDATE hot_topics SET state='merged',merged_into=? WHERE id=?", (target_id, topic_id))
+            self.connection.execute("UPDATE hot_topics SET state='merged',merged_into=?1 WHERE id=?2 OR merged_into=?2", (target_id, topic_id))
             self.connection.execute("UPDATE hot_topics SET first_seen_at=?,last_seen_at=? WHERE id=?", (
                 min(target["first_seen_at"], source["first_seen_at"]), max(target["last_seen_at"], source["last_seen_at"]), target_id))
 
     def published_topic_ids(self, *, since: int) -> frozenset[int]:
         """Topics a digest already told the reader about."""
         return frozenset(int(row[0]) for row in self.connection.execute(
-            "SELECT json_extract(item.value,'$.topic_id') FROM digest_social s JOIN digests d ON d.id=s.digest_id, json_each(s.payload_json) item "
+            "SELECT COALESCE(t.merged_into,json_extract(item.value,'$.topic_id')) FROM digest_social s JOIN digests d ON d.id=s.digest_id, "
+            "json_each(s.payload_json) item LEFT JOIN hot_topics t ON t.id=json_extract(item.value,'$.topic_id') "
             "WHERE d.period_end>=? AND d.status='published'", (since,)) if row[0] is not None)
 
     def totals(self, *, since: int) -> dict[str, int]:

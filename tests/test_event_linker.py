@@ -19,11 +19,18 @@ from test_attention import NOW
 class _LinkJudge:
     """Says two events are the same when both mention one of the given words."""
 
+    groups = None
+    table: list[str] | None = None
+
     def __init__(self, *words: str, resting: bool = False, failing: bool = False) -> None:
         self.words, self.resting, self.failing, self.pairs = words, resting, failing, 0
 
     def ready(self) -> bool:
         return not self.resting
+
+    async def suspects(self, titles):  # type: ignore[no-untyped-def]
+        self.table = list(titles)
+        return self.groups(titles) if self.groups else []
 
     async def same_events(self, questions):  # type: ignore[no-untyped-def]
         if self.failing:
@@ -141,6 +148,35 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         self.assertEqual(0, asyncio.run(self.engine.process_once(NOW + 60)))
         self.assertEqual(1, len(self.alerts()))
         self.assertEqual("suppress", self.database.attention.list_decisions(since=0)[0]["outcome"])
+
+    def test_the_list_of_the_day_nominates_what_words_do_not(self) -> None:
+        self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")
+        self.arrive("英伟达宣布收购美国超威半导体", "新华社", at=NOW + 5)
+        self.arrive("Earthquake of magnitude 7 kills 120 people in central Chile", "NYT", at=NOW + 10)
+        judge = _LinkJudge()
+        self.enable(judge)
+        self.assertEqual(0, self.link(NOW + 20))
+        self.assertEqual(3, len(judge.table or []))
+        judge.table, judge.groups = None, lambda titles: [list(range(1, len(titles) + 1))]
+        self.link(NOW + 60)
+        self.assertIsNone(judge.table, "read twice an hour")
+        judge.words = ("AMD", "英伟达")
+        self.link(NOW + 2000)
+        self.assertEqual([1, 1, 1], self.groups(), "a nomination alone joins nothing")
+        asked = judge.pairs
+        self.link(NOW + 4000)
+        self.assertEqual(asked + 1, judge.pairs, "only the pair that was never put is new")
+        self.link(NOW + 6000)
+        self.assertEqual(asked + 1, judge.pairs)
+
+    def test_a_confirmed_nomination_joins_events_without_a_common_word(self) -> None:
+        self.arrive("Nvidia agrees $19bn takeover of chip rival AMD", "FT")
+        self.arrive("英伟达宣布收购美国超威半导体", "新华社", at=NOW + 5)
+        judge = _LinkJudge("")
+        judge.groups = lambda titles: [[1, 2]]
+        self.enable(judge)
+        self.assertEqual(1, self.link(NOW + 20))
+        self.assertEqual([2], self.groups())
 
     def test_nothing_is_lost_while_the_model_is_unavailable(self) -> None:
         self.two_accounts_of_one_event()

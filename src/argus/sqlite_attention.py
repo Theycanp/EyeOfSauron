@@ -206,6 +206,19 @@ class SQLiteAttention:
             "SELECT old.event_key FROM event_aliases a JOIN events old ON old.id=a.event_id JOIN events target ON target.id=a.target_id "
             "WHERE target.event_key=? ORDER BY a.event_id DESC LIMIT ?", (event_key, limit)))]
 
+    def list_leading_events(self, *, since: int, limit: int) -> list[tuple[str, tuple[str, ...], int]]:
+        """The weightiest live events, best first, with up to three of their headlines."""
+        result = []
+        for row in self.connection.execute(
+                "SELECT e.id,e.event_key,e.title,(SELECT COUNT(*) FROM event_reports r WHERE r.event_id=e.id) AS reports FROM events e "
+                "WHERE e.last_seen_at>=? AND e.status!='closed' ORDER BY e.score DESC,e.id DESC LIMIT ?", (since, limit)).fetchall():
+            if not row["reports"]:
+                continue
+            titles = [str(item[0]) for item in self.connection.execute(
+                "SELECT title FROM event_reports WHERE event_id=? ORDER BY published_at DESC,id DESC LIMIT 4", (row["id"],))]
+            result.append((str(row["event_key"]), tuple(dict.fromkeys([str(row["title"]), *titles]))[:3], int(row["reports"])))
+        return result
+
     def event_report_high_water(self) -> int:
         return int(self.connection.execute("SELECT COALESCE(MAX(id),0) FROM event_reports").fetchone()[0])
 

@@ -22,7 +22,7 @@ from argus.config import parse_source_config
 from argus.provider_validation import HOT_BOARD_FORMATS
 from argus.rss import FeedError
 from argus.social_topics import (
-    SocialDesk, SocialVerdict, incident_without_model, parse_social, present_topic, same_phrase, select_for_digest, topic_shape,
+    GROUP_PROMPT, SocialDesk, SocialVerdict, incident_without_model, parse_social, present_topic, same_phrase, select_for_digest, topic_shape,
 )
 
 NOW = 1_800_000_000
@@ -95,8 +95,12 @@ class TopicPolicyTests(unittest.TestCase):
 class _Transport:
     def __init__(self, answer: object) -> None:
         self.answer, self.asked = answer, 0
+        self.groups: object = []
 
     def chat(self, model, system, user, *, max_tokens, timeout):  # type: ignore[no-untyped-def]
+        if system == GROUP_PROMPT:
+            self.table = json.loads(user)["topics"]
+            return ChatAnswer(json.dumps({"groups": self.groups}), 10, 5)
         self.asked += 1
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -156,6 +160,26 @@ class SocialDeskTests(unittest.TestCase):
         self.assertEqual({"百度", "头条"}, {item.board for item in topic.boards})
         self.read("头条", "卤牛腱竟是猪肉做的 当地立案", at=NOW + 120)
         self.assertEqual(1, len(self.store.list_topics(since=0)))
+
+    def test_the_whole_table_is_looked_over_for_doubles(self) -> None:
+        self.read("百度", "央视曝光猪肉冒充牛腱", "卤牛腱竟是猪肉做的 当地立案", "出租车司机辱骂乘客")
+        desk = self.desk(self.accept_all)
+        self.transport.groups = [[1, 2], [2, 3], [3], [7, 1], "x"]
+        asyncio.run(desk.process_once(NOW))
+        self.assertEqual(["央视曝光猪肉冒充牛腱", "卤牛腱竟是猪肉做的 当地立案", "出租车司机辱骂乘客"], [item["t"] for item in self.transport.table])
+        kept, other = self.store.list_topics(since=0)
+        self.assertEqual("央视曝光猪肉冒充牛腱", kept.title)
+        # A double that was printed under its own number counts as printed.
+        draft = DigestBuilder(self.database).build(digest_key="daily:1", window=DigestWindow(NOW - 80000, NOW + 100), title="日报",
+                                                   timezone="Asia/Shanghai", created_at=NOW + 100)
+        self.database.publish_digest("daily:1", self.database.save_digest(draft).version, NOW + 100)
+        self.store.merge(kept.topic_id, other.topic_id)
+        self.assertEqual({other.topic_id}, self.store.published_topic_ids(since=0))
+        # Not at every new topic: the table is read once in half an hour.
+        self.read("头条", "另一家超市用猪肉冒充羊肉", at=NOW + 60)
+        self.transport.table = None
+        asyncio.run(desk.process_once(NOW + 60))
+        self.assertIsNone(self.transport.table)
 
     def test_outage_waits_then_uses_the_rule_and_says_so(self) -> None:
         self.read("百度", "出租车司机辱骂乘客 警方通报", "某歌手演唱会")

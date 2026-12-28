@@ -223,3 +223,19 @@ def json_object(text: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ModelError(KIND_OUTPUT, "model answer is not a JSON object")
     return data
+
+
+def parse_groups(content: str, count: int) -> list[list[int]]:
+    """Groups of numbers from 1 to ``count``; whatever is not one is left out."""
+    groups = json_object(content).get("groups")
+    if not isinstance(groups, list):
+        raise ModelError(KIND_OUTPUT, "groups are missing")
+    result: list[list[int]] = []
+    seen: set[int] = set()
+    for group in groups:
+        members = [item for item in group if type(item) is int and 1 <= item <= count] if isinstance(group, list) else []
+        members = [item for item in dict.fromkeys(members) if item not in seen]
+        if 2 <= len(members) <= 12:
+            seen.update(members)
+            result.append(members)
+    return result
