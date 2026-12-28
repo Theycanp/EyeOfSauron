@@ -188,19 +188,14 @@ re-probed before a new rollout attempt.
 
 ## Activation and change control
 
-The optional [Tibo reset-announcement profile](TIBO_RESETS.md) has a separate
-`scripts/operations/activate_tibo_reset_monitor.py` preview/apply entry point.
-It uses a reviewed third-party Atom relay and a narrowly scoped personal
-subscription rule, not the general official-news rollout. Publication of this
-script alone does not enable it on another instance. Completion confirmation,
+The [Tibo reset-announcement subscription](TIBO_RESETS.md) uses a reviewed
+third-party Atom relay and a narrow rule of its own. Completion confirmation,
 upstream-heartbeat checks and dual-source failover remain deferred.
 
-Use `scripts/operations/activate_news_sources.py` with the active configuration
-revision. Run without `--apply` first; it lists additions and probes every one.
-The planner is idempotent and extends existing reviewed rules without replacing
-operator-edited thresholds or patterns. With `--apply`, one validated immutable
-configuration revision is written. Then wait for Argus to acknowledge that exact
-revision and verify every new source baseline and failure counter.
+Sources are added on the sources page, which tests them first. The broad coverage of
+December 2026 has a script, `activate_news_sources.py --coverage`: without `--apply` it
+lists and probes every addition, with it one validated configuration revision is
+written. Then wait for Argus to acknowledge that revision and check the new baselines.
 
 Disabling a source is an operator choice and rollout code must preserve it. A feed
 that becomes stale, forbidden, or structurally invalid should be disabled or

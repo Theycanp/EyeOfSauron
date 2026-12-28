@@ -159,15 +159,9 @@ item is not reported as a source outage. Internationally significant disasters
 are alerted through the five-minute USGS significant-earthquake feed and reviewed
 global breaking-news sources.
 
-Catalog entries are templates, not live configuration. The requested September
-2026 regional rollout is selected in `argus.news_rollout`; use
-`scripts/operations/activate_news_sources.py --config /etc/argus/config.toml
---expect-revision N` to preview and fetch every addition. Adding `--apply` commits
-the complete configuration through the managed repository in one revision after
-all probes pass. Existing sources, their enabled flags, analysis and daily digest
-policies remain intact. Check daemon acknowledgement and every new source's first
-successful baseline before reporting rollout complete. No historical notifications
-are sent at baseline. Rollback uses the previous managed revision via the admin API.
+Catalog entries are templates, not live configuration. The regional rollout of
+September 2026 is in the managed configuration; sources are added and changed on the
+sources page, and the previous managed revision undoes a change.
 
 China's NDRC RSS was empty on 2026-09-12; use the HTML index. WHO's old feed stopped
 at 2026-02-25, while its current page returned HTTP 403, so it is excluded from this

@@ -121,33 +121,14 @@ JMA 的全国 JMAXML 源会为地方注意报和同一灾害的不同公告类�
 放宽全局阈值解决。相反方向被分成独立事件/通知，避免静默吞掉；尚不自动判断哪条
 是真实更正。
 
-### 实际凌晨样本回放与受控修复
-
-只读真实样本回放（不发通知、不写生产）：
-
-```bash
-sudo -u argus env PYTHONPATH=/opt/eyeofsauron/current/src PYTHONDONTWRITEBYTECODE=1 \
-  /usr/bin/python3 /opt/eyeofsauron/current/scripts/operations/replay_event_notifications.py \
-  --config /etc/argus/config.toml --first-alert 72 --last-alert 81
-```
+### 实际凌晨样本与修正
 
 2026-09-17 北京时间 02:00–02:46 的十条实际观察：旧版十个事件/十条通知，
 新版两个事件（联储九篇报道、土耳其基金一篇），三条待通知（官方首发、加息
 重大更新、土耳其违约）。精确采集去重继续生效；回放在临时数据库完成。
 
-历史已分配报道不会被新投影自动重新归类。正式修复入口为
-`scripts/operations/repair_event_group.py`：每个待修复容器传一次 `--event-key`，
-先预览，再提供预览中的完整 `--expected-observation-id` 集合并加 `--apply`。
-仓储接口 `EventRepairRepository` 最多接受二十个容器、二百条报道，必须每条
-都有明确决议身份且能安全聚成一组；证据集合变化、已有日报引用、Claim/Timeline 或方向
-冲突会拒绝操作。正式配置声明的一手来源可以纠正报告层旧分类，但不覆盖
-原始 Observation 或已发日报。所有移动前身份、层级和操作者写入目标事件审计
-时间线，旧容器保留并关闭；已发消息不重发、不取消、不删除，旧日报不重写。
-
-旧 Fed 来源缺字段的独立修订可通过 `activate_news_sources.py --event-metadata`
-预检，再用 `--expect-revision N --apply` 原子保存。只为已验证官方 URL 补缺省值，
-不覆盖显式配置、不启用被停用来源。正式运行的配置权威是 active DB revision，
-工具不得把基础 TOML 当成完整生产配置。
+历史已分配报道不会被新投影自动重新归类；需要时在事件页合并或拆分，操作有预览、审计，
+已发消息和旧日报不会改写。
 
 以下保留通用事件级通知的长期目标，其中尚未实现的内容不属于本次窄范围修复。
 

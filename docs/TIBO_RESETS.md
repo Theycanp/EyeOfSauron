@@ -74,40 +74,12 @@ use canonical URLs without cache-busting query strings. Keep **Data:
 tokenusage.dev** linked to `https://tokenusage.dev/resets` when displaying or
 relaying records. The fixture's rights statement carries the same condition.
 
-## Preview and activation
+## Setting it up on another instance
 
-Run from the repository or a release containing the script, with the project's
-Python dependencies installed and permission to access the configured state.
-Use the current configuration revision, not a revision copied from an old report:
-
-```sh
-python scripts/operations/activate_tibo_reset_monitor.py \
-  --config /etc/argus/config.toml --expect-revision 25
-```
-
-The example revision `25` must be replaced with the instance's current revision;
-use `0` only when there is no managed revision yet. The script requires an
-explicit configuration path and uses that instance's configured database and
-managed-configuration paths. It does not depend on a particular user's home
-directory or write SQL directly.
-
-Preview validates the complete planned configuration, fetches and parses the
-actual feed, validates original-post links/dates, and replays the dedicated rule
-without ingesting observations or enqueuing alerts. It prints the newest
-publication age, but an old announcement is not itself an outage: there may be
-no reset for weeks. `upstream_poll_freshness: not_checked` explicitly means
-the provider's JSON heartbeat was not checked.
-
-Repeat the same command with `--apply` to create one audited immutable revision.
-The write uses `ManagedConfigStore` and a compare-and-swap revision. A mismatch,
-failed fetch/parser/replay or conflicting operator-edited source/rule prevents
-activation. An identical existing profile is a no-op, even with `--apply`.
-Other sources, rules, analysis, digests and notification routes are preserved.
-
-After applying, verify the engine acknowledges the new revision, the source is
-enabled with a successful baseline, and no historical notifications were sent.
-The daemon observes the revision and follows the normal managed-config restart
-workflow; do not also edit bootstrap TOML or manipulate the database manually.
+The source and its rule are in `tests/fixtures/tibo-reset-profile.json`, in the form
+`POST /api/source-bundles` takes. Test the source on the sources page first; the first
+successful poll sets a baseline and sends nothing. An old newest announcement is not
+an outage: there may be no reset for weeks.
 
 ## Failures, management and rollback
 
@@ -121,17 +93,14 @@ workflow; do not also edit bootstrap TOML or manipulate the database manually.
 - Disable `tibo_codex_resets` through managed source settings to stop collection.
   Edit the dedicated rule to change notification priority. Manage the **news**
   route separately if its destination should change.
-- Reverting or removing this operations script does not undo a configuration
-  already activated in an instance. Disable/remove this profile through a new
-  audited revision. Do not restore an old entire configuration and overwrite
-  unrelated operator changes.
+- Disable or remove the subscription through a new audited revision. Do not
+  restore an old entire configuration and overwrite unrelated changes.
 
 ## Validation and remaining work
 
-`tests/test_tibo_reset_operations.py` replays short attributed automatic/banked
-Atom records offline and exercises idempotence, operator-edit protection, source
-and age filtering, preview versus apply, failed probes and revision conflicts in
-temporary databases. The tests never call a live endpoint or send ntfy messages.
+`tests/test_tibo_resets.py` replays short attributed automatic/banked Atom records
+offline against the configured source and rule, including source and age filtering.
+The tests never call a live endpoint or send ntfy messages.
 The fixture represents announcements only and cannot validate completion logic.
 
 Before claiming reliable announcement **and** completion coverage, implement and
@@ -150,6 +119,5 @@ verify all of the following through existing collector/event/repository ports:
 5. Keep personal-account allowance recovery separate from public announcements;
    confirm which account/window is observed before reporting it as restored.
 
-These are documented follow-ups, not features delivered by this operations-only
-change. The current production instance's revision, source count and live
+These are documented follow-ups, not existing features. The current production instance's revision, source count and live
 acceptance evidence belong in its host handoff rather than hard-coded defaults.
