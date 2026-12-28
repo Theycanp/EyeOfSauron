@@ -8,7 +8,7 @@ import unittest
 
 from argus.ai_models import AiSettings, AiUnavailable, ModelError
 from argus.attention import EventJudgement
-from argus.event_linker import EventLinker, LinkAnswer, LinkCandidate, LinkQuestion, build_link_payload, parse_links
+from argus.event_linker import MAX_REPORTS, EventLinker, LinkAnswer, LinkCandidate, LinkQuestion, build_link_payload, parse_links
 from argus.event_pool import EventPoolProjector
 from argus.models import AlertCandidate
 
@@ -216,6 +216,18 @@ class EventLinkerTests(fixtures.EngineFixture):
         self.database.ai.save_link_verdicts([(third, keys["NYT"], True, 2)], model="m", now=NOW)
         self.assertTrue(self.linker._join(keys["FT"], keys["NYT"], NOW + 22))
         self.assertEqual([4], self.groups())
+
+    def test_the_greatest_story_of_a_day_is_not_too_big_to_be_one(self) -> None:
+        """142 and 67 reports of the strike on Cuba stayed apart, although the model had called them one event."""
+        self.two_accounts_of_one_event()
+        self.projector.project_pending(now=NOW + 5)
+        keys = [str(row[0]) for row in self.database.connection.execute("SELECT event_key FROM events ORDER BY id")]
+        assert self.projector._grouper is not None
+        for key, count in zip(keys, (142, 67), strict=True):
+            group = self.projector._grouper.groups[key]
+            group.rows.extend(group.rows[:1] * (count - 1))
+        self.assertTrue(self.projector.can_merge(keys[0], keys[1], MAX_REPORTS))
+        self.assertFalse(self.projector.can_merge(keys[0], keys[1], 120))
 
     def test_a_report_with_the_headline_of_a_merged_event_does_not_block_the_queue(self) -> None:
         self.two_accounts_of_one_event()

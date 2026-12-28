@@ -467,6 +467,27 @@ _CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 _SIDE_CLAUSE_RE = re.compile(r"[,;，；]\s|\s(?:as|after|ahead of|on|amid|despite|while)\s", re.IGNORECASE)
 
 
+# "Oil Futures Edge Up As U.S. Strike on Cuba Adds Some Risk" is news about oil: what stands
+# behind "as" or "after" happened before and has its own reports.
+_MARKET_MOVE_RE = re.compile(
+    r"^(?:[\w.&'’%-]+\s+){0,3}?(?:stocks?|shares|equit(?:y|ies)|markets?|futures|oil|crude|brent|wti|gold|silver|bonds?|gilts?|yields?|treasur(?:y|ies)|dollar|"
+    r"yen|euro|sterling|pound|yuan|bitcoin|s&p(?: 500)?|nasdaq|dow|nikkei|topix|kospi|hang seng|ftse|stoxx|dax|wall street)\b(?:\s+[\w.&'’%-]+){0,4}?\s+"
+    r"(?:edges?|edged|ris(?:es?|ing)|rose|gains?|gained|climbs?|climbed|adds?|jumps?|jumped|surges?|surged|soars?|rall(?:y|ies|ied)|advances?|rebounds?|"
+    r"falls?|fell|falling|drops?|dropped|slips?|slipped|slides?|slid|sinks?|tumbles?|tumbled|declines?|dips?|retreats?|plunges?|plunged|weakens?|strengthens?|"
+    r"firms?|eases?|steady|steadies|mixed|higher|lower|flat|little changed|holds?|reach(?:es)?|near|consolidates?|fluctuates?|wavers?)\b|"
+    r"^.{0,8}?(?:油价|原油|布油|美股|港股|A股|日股|欧股|亚股|股市|股指|金价|黄金|美元|日元|欧元|人民币|美债|国债|期货)[^，,；;。]{0,12}?(?:涨|跌|升|降|走强|走弱|下挫|反弹|收高|收低|震荡|承压)",
+    re.IGNORECASE)
+_BACKGROUND = 0.3
+
+
+def _market_move(title: str) -> str:
+    """The part of a headline that tells how a market moved, without the reason; empty for any other headline."""
+    if not _MARKET_MOVE_RE.search(title):
+        return ""
+    reason = _SIDE_CLAUSE_RE.search(title)
+    return title[:reason.start()] if reason is not None else title
+
+
 def _main_clause(title: str) -> str:
     """"Fed raises rates, predicts another 50 points" reports a decision; the
     talk about the future stands beside it."""
@@ -531,6 +552,8 @@ def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher
     lead_tokens = " ".join(extract_features(lead).tokens)
     reasons: list[str] = []
 
+    foreground = _market_move(title)
+    foreground_tokens = " ".join(extract_features(foreground).tokens) if foreground else ""
     hits: dict[str, tuple[float, _Impact]] = {}
     in_court = bool(_COURT_RE.search(title))
     for impact in _IMPACTS:
@@ -541,6 +564,8 @@ def assess_news(title: str, summary: str = "", *, source_id: str = "", publisher
             (impact.text and impact.text.search(lead)) or (impact.tokens and impact.tokens.search(lead_tokens)))
         if in_title or in_lead:
             points = impact.points * (1.0 if in_title else 0.4)
+            if foreground and not ((impact.text and impact.text.search(foreground)) or (impact.tokens and impact.tokens.search(foreground_tokens))):
+                points *= _BACKGROUND
             if impact.label not in hits or hits[impact.label][0] < points:
                 hits[impact.label] = (points, impact)
     ordered = sorted(hits.values(), key=lambda item: (-item[0], item[1].label))

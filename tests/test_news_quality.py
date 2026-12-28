@@ -35,6 +35,16 @@ def group_reports(rows: Sequence[Mapping[str, object]], weights: CorpusWeights,
 
 
 class TextFeatureTests(unittest.TestCase):
+    def test_the_reason_of_a_market_move_is_background(self) -> None:
+        """“Oil futures edge up as U.S. strike on Cuba adds some risk” went out at 22:22 as if it were the strike."""
+        for title in ("Oil Futures Edge Up As U.S. Strike on Cuba Adds Some Risk", "Financial Markets Mixed After Trump Says U.S. Launches Strike Against Cuba",
+                      "Yen Reaches Weakest Level Since July as Fed Hikes Interest Rates"):
+            self.assertLess(assess_news(title).salience, 45, title)
+        self.assertGreater(assess_news("U.S. launches strike against Cuba").salience, 60)
+        # A move that is news itself keeps its weight, and so does the event when it comes first.
+        self.assertGreaterEqual(assess_news("Nasdaq plunges 5% in worst day since 2020 as banks fail").salience, 40)
+        self.assertGreater(assess_news("Fed raises rates, stocks fall").salience, 60)
+
     def test_names_match_across_languages(self) -> None:
         self.assertIn("o:boj", extract_features("Bank of Japan raises rates").tokens)
         self.assertIn("o:boj", extract_features("日本銀行が利上げ").tokens)
