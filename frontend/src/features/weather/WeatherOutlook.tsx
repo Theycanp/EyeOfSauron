@@ -1,6 +1,6 @@
 import { AlertTriangle, CloudRain, CloudSun, Moon, Snowflake, Sun, Wind } from 'lucide-react'
 import type { WeatherDay, WeatherSnapshot, WeatherStatus } from '../../shared/types'
-import { formatDate } from '../../shared/utils'
+import { shortTime } from '../../shared/time'
 import { dayLabel, localClock, wholeDegrees } from './weatherPresentation'
 
 const uvLevel = (value: number) => value >= 11 ? '极强' : value >= 8 ? '很强' : value >= 6 ? '强' : value >= 3 ? '中等' : '弱'
@@ -29,10 +29,10 @@ export function CurrentPanel({ status }: { status: WeatherStatus }) {
         <div className="weather-current-main"><strong className="weather-current-temperature">{current ? `${wholeDegrees(current.temperature)}°` : '—'}</strong><h3>{current?.text || today.condition}</h3></div>
         <p>今天 {wholeDegrees(today.low)}~{wholeDegrees(today.high)}℃ · {today.condition}{current?.feels_like != null ? ` · 体感 ${wholeDegrees(current.feels_like)}℃` : ''}{current?.wind_scale != null ? ` · ${current.wind_direction_name}风 ${current.wind_scale} 级` : ''}{current?.humidity != null ? ` · 湿度 ${Math.round(current.humidity)}%` : ''}</p>
       </div>
-      <div className="weather-current-side"><CloudRain size={15} />{nowcastText(latest, timezone) || '临近降水待获取'}<span>预报更新于 {formatDate(latest.issued_at)}</span></div>
+      <div className="weather-current-side"><CloudRain size={15} />{nowcastText(latest, timezone) || '临近降水待获取'}<span>预报更新于 {shortTime(latest.issued_at)}</span></div>
     </section>
     {(status.warnings.length > 0 || notes.length > 0) && <ul className="weather-attention" aria-label="今天需要注意">
-      {status.warnings.map(warning => <li key={`${warning.title}-${warning.expires_at}`} className="official"><AlertTriangle size={16} /><strong>{warning.title}</strong><span>官方发布，有效至 {formatDate(warning.expires_at)}</span></li>)}
+      {status.warnings.map(warning => <li key={`${warning.title}-${warning.expires_at}`} className="official"><AlertTriangle size={16} /><strong>{warning.title}</strong><span>官方发布，有效至 {shortTime(warning.expires_at)}</span></li>)}
       {notes.map(hazard => <li key={hazard.kind}><AlertTriangle size={16} /><strong>{hazard.phrase}</strong><span>{hazard.detail}</span></li>)}
     </ul>}
   </>

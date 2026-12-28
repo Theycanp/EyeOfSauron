@@ -1,6 +1,6 @@
 import { Bell, Target } from 'lucide-react'
 import type { WeatherAccuracyRow, WeatherStatus } from '../../shared/types'
-import { formatDate } from '../../shared/utils'
+import { shortTime } from '../../shared/time'
 
 const outcomes = { true: '说中了', partly: '部分说中', false: '没有发生' }
 const providers: Record<string, string> = { eos: 'EOS 合成预报', qweather: '和风天气', single_model: '单一气象模型' }
@@ -24,7 +24,7 @@ export function WeatherRecord({ status }: { status: WeatherStatus }) {
     </table></div> : <p className="weather-chart-note">每晚 8 点把次日预报留档，与实况对比；第一份对比在留档两天后出现。</p>}
     <div className="weather-section-heading"><Bell size={19} /><h3>最近的提醒</h3></div>
     {status.notices.length ? <ul className="weather-notices">{status.notices.slice(0, 12).map(notice => <li key={notice.id}>
-      <time>{formatDate(notice.created_at)}</time><span>{notice.title}</span>
+      <time>{shortTime(notice.created_at)}</time><span>{notice.title}</span>
       {notice.outcome && <em className={`outcome-${notice.outcome}`}>{outcomes[notice.outcome]}</em>}</li>)}</ul>
       : <p className="weather-chart-note">还没有发过提醒。</p>}
   </section>

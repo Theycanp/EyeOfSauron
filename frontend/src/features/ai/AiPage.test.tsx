@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError, type AdminApi } from '../../shared/api'
+import { ApiError } from '../../shared/api'
 import type { AiModel, AiSnapshot } from '../../shared/types'
+import { renderPage } from '../../testing/renderPage'
 import { AiPage } from './AiPage'
 
 const now = 1_800_000_000
@@ -25,12 +26,12 @@ function client(data: AiSnapshot = snapshot) {
     refreshAiModels: vi.fn().mockResolvedValue({ job: { id: 'j1', status: 'queued' } }), tryAiModel: vi.fn().mockResolvedValue({ job: { id: 'j2', status: 'queued' } }),
     aiJob: vi.fn().mockResolvedValue({ job: { id: 'j1', status: 'succeeded', result: { added: ['gpt-8-luna'] } } }),
   }
-  return { api: calls as unknown as AdminApi, ...calls }
+  return { api: calls, ...calls }
 }
 
 describe('AiPage', () => {
   it('offers every text model and family, but never an image model', async () => {
-    render(<AiPage api={client().api} canWrite onUnauthorized={vi.fn()} />)
+    renderPage(<AiPage />, client().api)
     const first = await screen.findByLabelText('重要性复核：首选')
     expect(first).toHaveValue('gpt-6-luna')
     const options = within(first).getAllByRole('option').map((item) => item.textContent)
@@ -44,7 +45,7 @@ describe('AiPage', () => {
 
   it('saves a changed chain against the revision that was read', async () => {
     const { api, saveAi } = client()
-    render(<AiPage api={api} canWrite onUnauthorized={vi.fn()} />)
+    renderPage(<AiPage />, api)
     await userEvent.selectOptions(await screen.findByLabelText('重要性复核：首选'), 'latest:luna')
     await userEvent.selectOptions(screen.getByLabelText('重要性复核：备用 1'), 'gpt-6-luna')
     await userEvent.click(screen.getByLabelText('启用归并'))
@@ -55,11 +56,11 @@ describe('AiPage', () => {
 
   it('refuses to overwrite a change made elsewhere while a draft is open', async () => {
     const { api, ai, saveAi } = client()
-    render(<AiPage api={api} canWrite onUnauthorized={vi.fn()} />)
+    renderPage(<AiPage />, api)
     await userEvent.click(await screen.findByLabelText('启用归并'))
     ai.mockResolvedValue({ ...snapshot, revision: 9 })
     await userEvent.click(screen.getByRole('button', { name: '更新清单' }))
-    expect(await screen.findByText(/设置刚在别处改过/)).toBeInTheDocument()
+    expect(await screen.findByText(/刚在别处改过/)).toBeInTheDocument()
     saveAi.mockRejectedValue(new ApiError('AI 设置已被其他人修改，请刷新后重试', 409))
     await userEvent.click(screen.getByRole('button', { name: '保存 AI 设置' }))
     expect(saveAi).toHaveBeenCalledWith(expect.anything(), 4)
@@ -70,7 +71,7 @@ describe('AiPage', () => {
 
   it('refreshes the list through a background job', async () => {
     const { api, aiJob } = client()
-    render(<AiPage api={api} canWrite onUnauthorized={vi.fn()} />)
+    renderPage(<AiPage />, api)
     await userEvent.click(await screen.findByRole('button', { name: '更新清单' }))
     expect(await screen.findByText('发现 1 个新模型：gpt-8-luna')).toBeInTheDocument()
     expect(aiJob).toHaveBeenCalledWith('j1')
@@ -79,7 +80,7 @@ describe('AiPage', () => {
   it('shows trial scores and explains a failed trial', async () => {
     const { api, aiJob } = client()
     aiJob.mockResolvedValue({ job: { id: 'j2', status: 'succeeded', result: { tested_at: now, duration_ms: 4200, review_right: 11, review_total: 12, link_right: 14, link_total: 15, cost_usd: 0.0012 } } })
-    render(<AiPage api={api} canWrite onUnauthorized={vi.fn()} />)
+    renderPage(<AiPage />, api)
     await userEvent.click(await screen.findByRole('button', { name: '试用 gpt-7-luna' }))
     expect(await screen.findByText('gpt-7-luna：复核 11/12 · 归并 14/15 · 4.2 秒 · $0.0012')).toBeInTheDocument()
     aiJob.mockResolvedValue({ job: { id: 'j2', status: 'succeeded', result: { tested_at: now, duration_ms: 90, error_kind: 'quota', error: 'x' } } })
@@ -89,21 +90,21 @@ describe('AiPage', () => {
 
   it('says that rules take over while the gateway rests and can retry at once', async () => {
     const { api, resumeAi } = client({ ...snapshot, waiting_review: 3, gateway: { ...snapshot.gateway, blocked_until: now + 900, kind: 'quota' } })
-    render(<AiPage api={api} canWrite onUnauthorized={vi.fn()} />)
+    renderPage(<AiPage />, api)
     expect(await screen.findByText('AI 暂停中：额度用完')).toBeInTheDocument()
     expect(screen.getByText(/3 个事件等待补看/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '立即再试' }))
     expect(resumeAi).toHaveBeenCalled()
   })
 
-  it('is read-only for viewers and signs out on 401', async () => {
-    const { rerender } = render(<AiPage api={client().api} canWrite={false} onUnauthorized={vi.fn()} />)
+  it('is read-only for viewers', async () => {
+    renderPage(<AiPage />, client().api, { canWrite: false })
     expect(await screen.findByLabelText('重要性复核：首选')).toBeDisabled()
     expect(screen.getByRole('button', { name: '更新清单' })).toBeDisabled()
-    const onUnauthorized = vi.fn()
-    const failing = client()
-    failing.ai.mockRejectedValue(new ApiError('expired', 401))
-    rerender(<AiPage key="second" api={failing.api} canWrite onUnauthorized={onUnauthorized} />)
-    await waitFor(() => expect(onUnauthorized).toHaveBeenCalled())
+  })
+
+  it('counts the calls since the day began where they are counted, which is 08:00 in Beijing', async () => {
+    renderPage(<AiPage />, client().api)
+    expect(await screen.findByText(/从 .*起调用 12 次，失败 1 次/)).toBeInTheDocument()
   })
 })

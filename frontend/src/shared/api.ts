@@ -1,50 +1,10 @@
 import type {
-  SocialSnapshot, AiJob, AiSettings, AiSnapshot, AttentionSettings, AttentionSnapshot, EventVerdict,
-  AdminJob,
-  AdminAuthAuditResponse,
-  AdminUserResponse,
-  AlertDetailResponse,
-  AuthResponse,
-  ConfigResponse,
-  DigestDetailResponse,
-  DigestListResponse,
-  DigestRun,
-  IncidentResponse,
-  JobResponse,
-  ManualEventDraft,
-  MutationResponse,
-  NewsCatalogResponse,
-  NotificationPolicy,
-  NotificationSettings,
-  NewsEventResponse,
-  NewsEventSort,
-  OutboxResponse,
-  OutboxStatus,
-  PromptResponse,
-  ReminderResponse,
-  ReminderOccurrence,
-  RevisionResponse,
-  SourceQualityResponse,
-  SourceHealth,
-  SourceQualityAudit,
-  SourceTestResult,
-  EventWorkspaceState,
-  EventReviewDetail,
-  EventRepairRequest,
-  EventRepairPreview,
-  EventQuality,
-  WeatherAlertSettings,
-  WeatherPlace,
-  WeatherPlaceResolution,
-  WeatherProvider,
-  WeatherProviderChannel,
-  WeatherProviderPoliciesResponse,
-  WeatherStatus,
+  AdminAuthAuditResponse, AdminJob, AdminUserResponse, AiJob, AiSettings, AiSnapshot, AlertDetailResponse, AttentionSettings, AttentionSnapshot,
+  AuthResponse, ConfigResponse, DigestDetailResponse, DigestPage, DigestRun, EventDetail, JobResponse, ManualEventDraft, MessagePage, MutationResponse,
+  NewsCatalogResponse, NewsEventResponse, NewsEventSort, NotificationPolicy, NotificationSettings, OutboxResponse, OutboxStatus, ReminderOccurrence,
+  ReminderResponse, RevisionResponse, SocialSnapshot, SourceHealth, SourceReport, SourceTestResult, StatusResponse, TodayResponse, Verdict,
+  WeatherAlertSettings, WeatherPlace, WeatherPlaceResolution, WeatherProvider, WeatherProviderChannel, WeatherProviderPoliciesResponse, WeatherStatus,
   WeatherSubscription,
-  EventFactDiagnostics,
-  EventFactRetryResponse,
-  EventQualityLabel,
-  EventQualityLabelKind,
 } from './types'
 
 type ApiErrorPayload = {
@@ -66,19 +26,27 @@ export class ApiError extends Error {
   }
 }
 
-function errorDetails(body: ApiErrorPayload, status: number): { message: string; code: string | null } {
+const plainFailures: Record<number, string> = {
+  400: '内容不符合要求', 404: '没有找到，可能已经被删除', 409: '内容刚刚在别处改过', 429: '操作太频繁，请过一会儿再试',
+  502: '服务器暂时没有响应', 503: '服务器正忙，请稍后再试', 504: '服务器暂时没有响应',
+}
+
+/** What went wrong in words the owner reads; answers in English get a Chinese lead. */
+function serverFailure(answer: unknown, status: number): ApiError {
+  const body = (typeof answer === 'object' && answer !== null ? answer : {}) as ApiErrorPayload
   const nested = typeof body.error === 'object' && body.error ? body.error : null
   const code = body.code || nested?.code || null
-  const serverMessage = typeof body.error === 'string' ? body.error : nested?.message
-  if (status === 401) return { message: '登录已失效，请重新登录', code: code || 'unauthorized' }
-  if (status === 403) return { message: code === 'csrf_failed' ? '安全校验已失效，请刷新页面后重试' : '当前账户没有执行此操作的权限', code: code || 'forbidden' }
-  if (status === 409 && code === 'revision_conflict') {
-    return {
-      message: '配置已在其他标签页或会话中修改。请先刷新数据，再重新执行刚才的操作。',
-      code,
-    }
-  }
-  return { message: serverMessage || `请求失败（${status}）`, code }
+  const detail = (typeof body.error === 'string' ? body.error : nested?.message) || ''
+  if (status === 401) return code === 'login_failed' ? new ApiError('用户名或密码不对', status, code) : new ApiError('登录已失效，请重新登录', status, code || 'unauthorized')
+  if (status === 403) return new ApiError(code === 'csrf_failed' ? '安全校验已失效，请刷新页面后重试' : '当前账户没有执行此操作的权限', status, code || 'forbidden')
+  if (status === 409 && code === 'revision_conflict') return new ApiError('配置已在别处修改。请先刷新数据，核对后再改一次。', status, code)
+  if (/\p{Script=Han}/u.test(detail)) return new ApiError(detail, status, code)
+  const lead = plainFailures[status] || (status >= 500 ? '服务器出错了' : '请求没有成功')
+  return new ApiError(detail && [400, 409, 422].includes(status) ? `${lead}（${detail}）` : lead, status, code)
+}
+
+export function errorText(failure: unknown): string {
+  return failure instanceof Error ? failure.message : '操作没有成功，请重试'
 }
 
 function aborted(): never {
@@ -117,14 +85,11 @@ function sourceTestResult(job: AdminJob): SourceTestResult | null {
 }
 
 export class AdminApi {
-  private token: string
+  private readonly onSignedOut: () => void
 
-  constructor(token = '') {
-    this.token = token
-  }
-
-  setToken(token: string): void {
-    this.token = token
+  /** `onSignedOut` hears about every answer that says the session has ended. */
+  constructor(onSignedOut: () => void = () => undefined) {
+    this.onSignedOut = onSignedOut
   }
 
   async request<T>(path: string, options: RequestInit = {}, timeoutMs = 15_000): Promise<T> {
@@ -139,9 +104,8 @@ export class AdminApi {
     else externalSignal?.addEventListener('abort', abortFromCaller, { once: true })
     const timer = window.setTimeout(() => controller.abort(), timeoutMs)
     const headers = new Headers(options.headers)
-    if (this.token) headers.set('Authorization', `Bearer ${this.token}`)
     const method = (options.method || 'GET').toUpperCase()
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !this.token) {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       const name = '__Host-eos_csrf='
       const csrf = document.cookie.split('; ').find((part) => part.startsWith(name))?.slice(name.length)
       if (csrf) headers.set('X-CSRF-Token', decodeURIComponent(csrf))
@@ -149,17 +113,25 @@ export class AdminApi {
     if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
     try {
       const response = await fetch(path, { ...options, headers, credentials: 'same-origin', signal: controller.signal })
-      const body = await response.json().catch(() => ({ error: '服务器返回了无法识别的响应' })) as ApiErrorPayload
+      const text = await response.text()
+      let body: unknown
+      try { body = JSON.parse(text) } catch { body = undefined }
       if (!response.ok) {
-        const details = errorDetails(body, response.status)
-        throw new ApiError(details.message, response.status, details.code)
+        const failure = serverFailure(body, response.status)
+        if (failure.status === 401 && failure.code !== 'login_failed') this.onSignedOut()
+        throw failure
       }
+      // Half an answer is no answer: rendering it would take the page down.
+      if (typeof body !== 'object' || body === null) throw new ApiError('收到的数据不完整，请重试', 502, 'invalid_response')
       return body as T
     } catch (error) {
+      if (error instanceof ApiError) throw error
       if (error instanceof DOMException && error.name === 'AbortError') {
         if (callerAborted) throw new ApiError('操作已取消', 499, 'request_cancelled')
-        throw new ApiError('请求超时，请稍后重试', 408, 'request_timeout')
+        throw new ApiError('服务器太久没有回应', 408, 'request_timeout')
       }
+      // fetch reports every lost connection as a TypeError.
+      if (error instanceof TypeError) throw new ApiError('网络不通', 0, 'network')
       throw error
     } finally {
       window.clearTimeout(timer)
@@ -167,6 +139,16 @@ export class AdminApi {
     }
   }
 
+  status(): Promise<StatusResponse> { return this.request('/api/status') }
+  today(): Promise<TodayResponse> { return this.request('/api/today') }
+  messages(options: { category?: string; query?: string; before?: number | null }): Promise<MessagePage> {
+    const query = new URLSearchParams({ limit: '50' })
+    if (options.before) query.set('before_id', String(options.before))
+    if (options.category) query.set('category', options.category)
+    if (options.query) query.set('q', options.query)
+    return this.request(`/api/messages?${query}`)
+  }
+  sourceReport(days = 30): Promise<SourceReport> { return this.request(`/api/source-report?days=${days}`) }
   config(): Promise<ConfigResponse> { return this.request('/api/config') }
   notifications(): Promise<NotificationSettings> { return this.request('/api/notifications') }
   saveNotifications(policy: NotificationPolicy, revision: number): Promise<MutationResponse> {
@@ -211,26 +193,8 @@ export class AdminApi {
       method: 'POST', body: JSON.stringify(body),
     })
   }
-  eventFactDiagnostics(version?: number): Promise<EventFactDiagnostics> {
-    const query = version === undefined ? '' : `?${new URLSearchParams({ version: String(version) })}`
-    return this.request(`/api/event-facts/diagnostics${query}`)
-  }
-  retryEventFactJobs(version: number, limit = 100): Promise<EventFactRetryResponse> {
-    return this.request('/api/event-facts/retry', {
-      method: 'POST', body: JSON.stringify({ version, limit }),
-    })
-  }
-  backfillEventFactJobs(version: number, limit = 100): Promise<EventFactRetryResponse> {
-    return this.request('/api/event-facts/backfill', {
-      method: 'POST', body: JSON.stringify({ version, limit }),
-    })
-  }
   weatherPlaces(query: string): Promise<{ places: WeatherPlace[] }> {
     return this.request(`/api/weather/places?q=${encodeURIComponent(query)}`, {}, 20_000)
-  }
-  weatherPlaceTimezone(latitude: number, longitude: number): Promise<{ timezone: string }> {
-    const query = new URLSearchParams({ lat: String(latitude), lon: String(longitude) })
-    return this.request(`/api/weather/place-timezone?${query}`, {}, 20_000)
   }
   weatherPlaceResolution(latitude: number, longitude: number): Promise<WeatherPlaceResolution> {
     const query = new URLSearchParams({ lat: String(latitude), lon: String(longitude) })
@@ -243,27 +207,19 @@ export class AdminApi {
     return this.request('/api/weather/settings', { method: 'POST', body: JSON.stringify(settings) })
   }
   revisions(): Promise<RevisionResponse> { return this.request('/api/revisions') }
-  incidents(): Promise<IncidentResponse> { return this.request('/api/incidents') }
   alert(id: number): Promise<AlertDetailResponse> { return this.request(`/api/alerts/${id}`) }
   createEvent(body: ManualEventDraft): Promise<AlertDetailResponse> {
     return this.request('/api/events', { method: 'POST', body: JSON.stringify(body) })
   }
   newsCatalog(): Promise<NewsCatalogResponse> { return this.request('/api/news-catalog') }
-  newsEvents(options: { hours: number; sort: NewsEventSort; limit?: number; cursor?: string | null; signal?: AbortSignal }): Promise<NewsEventResponse> {
+  newsEvents(options: { hours: number; sort: NewsEventSort; limit?: number; cursor?: string | null }): Promise<NewsEventResponse> {
     const query = new URLSearchParams({
       hours: String(options.hours),
       sort: options.sort,
       limit: String(options.limit ?? 50),
     })
     if (options.cursor) query.set('cursor', options.cursor)
-    return this.request(`/api/news-events?${query}`, { signal: options.signal })
-  }
-  prompts(): Promise<PromptResponse> { return this.request('/api/prompts') }
-  eventQuality(hours: number): Promise<EventQuality> { return this.request(`/api/news-events/quality?hours=${hours}`) }
-  eventQualityLabel(key: string, label: EventQualityLabelKind, reason: string): Promise<{ label: EventQualityLabel }> {
-    return this.request(`/api/news-events/${encodeURIComponent(key)}/quality-label`, {
-      method: 'POST', body: JSON.stringify({ label, reason }),
-    })
+    return this.request(`/api/news-events?${query}`)
   }
   attention(hours = 48): Promise<AttentionSnapshot> { return this.request(`/api/attention?hours=${hours}`) }
   saveAttention(settings: AttentionSettings, revision: number): Promise<{ revision: number }> {
@@ -278,45 +234,17 @@ export class AdminApi {
   tryAiModel(model: string): Promise<{ job: AiJob }> { return this.request('/api/ai/trial', { method: 'POST', body: JSON.stringify({ model }) }) }
   resumeAi(): Promise<{ resumed: boolean }> { return this.request('/api/ai/resume', { method: 'POST', body: '{}' }) }
   aiJob(id: string): Promise<{ job: AiJob }> { return this.request(`/api/jobs/${encodeURIComponent(id)}`) }
-  eventFeedback(key: string, verdict: EventVerdict): Promise<{ saved: boolean }> {
+  newsEvent(key: string): Promise<EventDetail> { return this.request(`/api/news-events/${encodeURIComponent(key)}`) }
+  eventFeedback(key: string, verdict: Verdict | null): Promise<{ saved: boolean }> {
     return this.request(`/api/news-events/${encodeURIComponent(key)}/feedback`, { method: 'POST', body: JSON.stringify({ verdict }) })
   }
-  eventReview(key: string): Promise<EventReviewDetail> { return this.request(`/api/news-events/${encodeURIComponent(key)}`) }
-  eventPreference(key: string, state: EventWorkspaceState): Promise<{ state: EventWorkspaceState }> {
-    return this.request(`/api/news-events/${encodeURIComponent(key)}/preference`, { method: 'POST', body: JSON.stringify(state) })
+  sourceHealth(sourceId: string): Promise<{ health: SourceHealth }> {
+    return this.request(`/api/source-health/${encodeURIComponent(sourceId)}`)
   }
-  eventDigestChoice(key: string, choice: EventWorkspaceState['digest_choice'], reason: string): Promise<{ state: EventWorkspaceState }> {
-    return this.request(`/api/news-events/${encodeURIComponent(key)}/digest-choice`, { method: 'POST', body: JSON.stringify({ choice, reason }) })
+  digests(before?: string | null): Promise<DigestPage> {
+    return this.request(`/api/digests?${new URLSearchParams({ limit: '30', ...(before ? { before } : {}) })}`)
   }
-  previewEventRepair(body: EventRepairRequest): Promise<EventRepairPreview> {
-    return this.request('/api/news-events/repair/preview', { method: 'POST', body: JSON.stringify(body) })
-  }
-  applyEventRepair(body: EventRepairRequest & { expected_revision: string; reason: string }): Promise<{ event_key: string }> {
-    return this.request('/api/news-events/repair/apply', { method: 'POST', body: JSON.stringify(body) })
-  }
-  sourceQuality(): Promise<SourceQualityResponse> { return this.request('/api/source-quality') }
-  sourceHealth(sourceId: string, signal?: AbortSignal): Promise<{ health: SourceHealth }> {
-    return this.request(`/api/source-health/${encodeURIComponent(sourceId)}`, { signal })
-  }
-  sourceQualityAudit(sourceId: string, signal?: AbortSignal): Promise<{ audit: SourceQualityAudit[] }> {
-    return this.request(`/api/source-quality/${encodeURIComponent(sourceId)}/audit`, { signal })
-  }
-  sourceQualityFeedback(sourceId: string, body: { signal: -1 | 0 | 1; reason: string; observation_id?: number }): Promise<MutationResponse> {
-    return this.request(`/api/source-quality/${encodeURIComponent(sourceId)}/feedback`, { method: 'POST', body: JSON.stringify(body) })
-  }
-  setSourceQualityOverride(sourceId: string, body: { weight: number; reason: string }): Promise<MutationResponse> {
-    return this.request(`/api/source-quality/${encodeURIComponent(sourceId)}/override`, { method: 'POST', body: JSON.stringify(body) })
-  }
-  clearSourceQualityOverride(sourceId: string): Promise<MutationResponse> {
-    return this.request(`/api/source-quality/${encodeURIComponent(sourceId)}/override`, { method: 'DELETE' })
-  }
-  digests(status: 'published' | 'draft' | 'superseded' | 'all' = 'published'): Promise<DigestListResponse> {
-    return this.request(`/api/digests?${new URLSearchParams({ status, limit: '30' })}`)
-  }
-  digest(key: string, version?: number): Promise<DigestDetailResponse> {
-    const query = version ? `?${new URLSearchParams({ version: String(version) })}` : ''
-    return this.request(`/api/digests/${encodeURIComponent(key)}${query}`)
-  }
+  digest(key: string): Promise<DigestDetailResponse> { return this.request(`/api/digests/${encodeURIComponent(key)}`) }
   digestRuns(): Promise<{ runs: DigestRun[] }> {
     return this.request('/api/digest-runs?limit=30')
   }
@@ -341,7 +269,7 @@ export class AdminApi {
 
   configMutate(path: string, method: 'POST' | 'DELETE', expectedRevision: number, body?: unknown): Promise<MutationResponse> {
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
-      throw new ApiError('无法确认当前配置修订，请先刷新数据', 409, 'revision_unknown')
+      throw new ApiError('还没有读到当前配置，请先刷新数据', 409, 'revision_unknown')
     }
     return this.request(path, {
       method,

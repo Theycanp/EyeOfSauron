@@ -1,6 +1,6 @@
 import { ExternalLink } from 'lucide-react'
 import type { SocialTopic } from '../../shared/types'
-import { formatDate } from '../../shared/utils'
+import { shortTime } from '../../shared/time'
 import './social.css'
 
 const valueLabels = ['', '无意义', '猎奇', '有意义', '反映一类问题', '触动普遍处境']
@@ -19,8 +19,8 @@ export function SocialTopicList({ topics }: { topics: Row[] }) {
       <div className="social-copy">
         <div className="social-title"><strong>{topic.title}</strong><span className="status-pill neutral">{topic.category}</span>{topic.value >= 4 && <span className="status-pill info">{valueLabels[topic.value]}</span>}{topic.reviewed === false && <span className="status-pill warning">未经 AI 筛选</span>}</div>
         {topic.reason && <p>{topic.reason}</p>}
-        {topic.detail && <details><summary>平台简介</summary><p>{topic.detail}</p></details>}
-        <small>{topic.boards.map((board) => `${board.name} 第 ${board.rank}`).join(' · ')} · 首见 {formatDate(topic.first_seen_at)}</small>
+        <small>{topic.boards.map((board) => `${board.name} 第 ${board.rank}`).join(' · ')} · {shortTime(topic.first_seen_at)}上榜</small>
+        {topic.detail && <details><summary>平台上怎么说</summary><p>{topic.detail}</p></details>}
       </div>
       {topic.url && <a className="icon-button" href={topic.url} target="_blank" rel="noreferrer" aria-label={`查看：${topic.title}`} title="在平台查看"><ExternalLink size={16} /></a>}
     </li>)}</ul></section>)}</div>
