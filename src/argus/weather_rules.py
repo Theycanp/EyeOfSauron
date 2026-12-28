@@ -98,18 +98,17 @@ class WeatherMemory:
     def told_level(self, hazard: Hazard, hazards: Sequence[Hazard] = (), today: date | None = None) -> int:
         """The highest level told for this day.
 
-        A front often shifts by a few hours into the next day. What was told for a
-        neighbouring day counts as well, if that day is not over and no longer holds
-        the event itself.
+        A front often slips by a few hours into the next day. What was told for the
+        day before counts as well, if that day is not over and no longer holds the
+        event itself. One that comes a day earlier than told is news.
         """
         day = date.fromisoformat(hazard.date)
         levels = [int(entry.get("level", 0))] if (entry := self.told.get(hazard.key)) else []
         if hazard.kind in ("cold", "wind") and today is not None:
             present = {other.key for other in hazards if other.level >= 1}
-            for neighbour in (day - timedelta(1), day + timedelta(1)):
-                key = f"{hazard.kind}:{neighbour}"
-                if neighbour >= today and key not in present and key in self.told:
-                    levels.append(int(self.told[key].get("level", 0)))
+            key = f"{hazard.kind}:{day - timedelta(1)}"
+            if day > today and key not in present and key in self.told:
+                levels.append(int(self.told[key].get("level", 0)))
         return max(levels, default=-1)
 
     def prune(self, today: date, now: int) -> None:
@@ -142,6 +141,11 @@ def span_text(starts_at: int | None, ends_at: int | None, zone: ZoneInfo) -> str
     return f"{start.hour}–{end.hour or 24} 点"
 
 
+def _after_midnight(day: DayOutlook, zone: ZoneInfo) -> bool:
+    """A weather day ends at six in the morning: its last hours have the next date."""
+    return day.wet_from is not None and datetime.fromtimestamp(day.wet_from, zone).date() > date.fromisoformat(day.date)
+
+
 def rain_word(amount: float) -> str:
     """Chinese grades for a day's rain."""
     return "小雨" if amount < 10 else "中雨" if amount < 25 else "大雨" if amount < 50 else "暴雨"
@@ -168,7 +172,14 @@ def _range(low: float, high: float) -> str:
 
 def _wet_hazards(day: DayOutlook, following: DayOutlook | None, zone: ZoneInfo) -> list[Hazard]:
     when = span_text(day.wet_from, day.wet_until, zone)
+    night = ""
+    if day.wet_from is not None and _after_midnight(day, zone):
+        when, night = f"{datetime.fromtimestamp(day.wet_from, zone).day} 日凌晨 {when}", "夜里"
     prefix = f"{when}，" if when else ""
+
+    def odds(share: float) -> str:
+        """A share of one or two models is no probability."""
+        return f"，概率约 {chance(share)}%" if day.models >= 3 else ""
     night_low = min([day.low] + ([following.low] if following else []))
     ice = f"；气温会降到 {degrees(night_low)}℃，路面可能结冰" if night_low <= -1 else ""
     span = {"starts_at": day.wet_from, "ends_at": day.wet_until}
@@ -177,24 +188,30 @@ def _wet_hazards(day: DayOutlook, following: DayOutlook | None, zone: ZoneInfo) 
         word = snow_word(day.snow_amount)
         level = 0 if not sure else 3 if day.snow_amount >= 8 else 2 if day.snow_amount >= 1 else 1
         depth = f"，约合积雪 {degrees(max(1, day.snow_amount))} 厘米" if day.snow_amount >= 1 else ""
-        return [Hazard("snow", day.date, level, f"有{word}" if sure else "可能有小雪",
-                       f"{prefix}{word}，概率约 {chance(day.snow_probability)}%{depth}{ice}",
+        certain = sure and chance(day.snow_probability) >= 60
+        return [Hazard("snow", day.date, level, f"{night}{'有' if certain else '可能有'}{word if sure else '小雪'}",
+                       f"{prefix}{word}{odds(day.snow_probability)}{depth}{ice}",
                        day.snow_amount, **span)]
     if day.wet_probability < MAYBE_SHARE or day.precipitation < 0.2:
         return []
     amount = _range(max(0.0, day.precipitation), max(day.precipitation, day.heavy_amount))
     thunder = "，可能打雷" if day.weather_code is not None and day.weather_code >= 95 else ""
     if day.wet_probability < RAIN_SHARE or day.precipitation < 0.5:
-        return [Hazard("rain", day.date, 0, "可能有雨", f"可能有小雨，概率约 {chance(day.wet_probability)}%", day.precipitation, **span)]
+        return [Hazard("rain", day.date, 0, f"{night}可能有雨", f"可能有小雨{odds(day.wet_probability)}", day.precipitation, **span)]
     if day.heavy_amount >= TORRENTIAL_RAIN_MM and day.precipitation >= 25:
         level, phrase = 3, "可能有暴雨"
     elif day.heavy_amount >= HEAVY_RAIN_MM and day.precipitation >= 10:
         level, phrase = 2, "可能有大雨"
     else:
-        level, phrase = 1, ("有中雨" if day.precipitation >= 10 else "有雨" if day.wet_probability >= 75 else "可能有雨")
+        level, phrase = 1, ("有" if day.wet_probability >= 75 else "可能有") + ("中雨" if day.precipitation >= 10 else "雨")
+    # What the title warns of must stand in the text as well.
+    word, most = rain_word(day.precipitation), rain_word(max(day.precipitation, day.heavy_amount))
+    if level >= 2 and most != word:
+        word = f"{word}，可能到{most}"
+    turning = "，后期可能转成雪" if day.snow_probability >= MAYBE_SHARE and day.snow_amount >= 0.5 else ""
     peak = "，雨最大时一小时可能超过 10 毫米" if day.peak_hour_rain >= 8 else ""
-    return [Hazard("rain", day.date, level, phrase,
-                   f"{prefix}{rain_word(day.precipitation)}，约 {amount}，概率约 {chance(day.wet_probability)}%{thunder}{peak}{ice}",
+    return [Hazard("rain", day.date, level, f"{night}{phrase}",
+                   f"{prefix}{word}，约 {amount}{odds(day.wet_probability)}{turning}{thunder}{peak}{ice}",
                    day.precipitation, **span)]
 
 
@@ -278,7 +295,7 @@ def _notice(kind: str, key: str, hazards: Sequence[Hazard], title: str, lines: I
         message="\n".join(lines), priority=priority,
         tags=tuple(dict.fromkeys(ICONS.get(hazard.kind, "warning") for hazard in hazards)),
         starts_at=first.starts_at, ends_at=first.ends_at,
-        claims=tuple(hazard.key for hazard in hazards))
+        claims=tuple(hazard.key for hazard in hazards if hazard.level >= 1))  # "perhaps" promises nothing
 
 
 def _priority(level: int) -> int:
@@ -324,7 +341,8 @@ def evening_notice(hazards: Sequence[Hazard], days: Sequence[DayOutlook], memory
     relevant = sorted((hazard for hazard in hazards if hazard.date == tomorrow), key=lambda hazard: -hazard.level)
     tonight = [hazard for hazard in hazards if hazard.date == today.isoformat() and hazard.kind in ("rain", "snow")
                and hazard.level >= 1 and (hazard.starts_at or 0) > now]
-    if not tonight and not any(hazard.level >= 1 and not _continues(hazard, hazards) for hazard in relevant):
+    if (not any(memory.told_level(hazard) < hazard.level for hazard in tonight)
+            and not any(hazard.level >= 1 and not _continues(hazard, hazards) for hazard in relevant)):
         return None
     outlook = {day.date: day for day in days}
     lines = [f"• 今晚：{hazard.detail}" for hazard in tonight] + [f"• {hazard.detail}" for hazard in relevant]
@@ -336,7 +354,7 @@ def evening_notice(hazards: Sequence[Hazard], days: Sequence[DayOutlook], memory
     lines += [f"再往后：{day_name(hazard.date, today)}{hazard.phrase}" for hazard in beyond[:2]]
     # Serious weather that was already announced early is a reminder now, not an alarm.
     level = max((hazard.level for hazard in relevant + tonight if hazard in fresh + tonight or hazard.level >= 3), default=1)
-    parts = [f"今晚{hazard.phrase}" for hazard in tonight]
+    parts = [f"今晚{hazard.phrase.removeprefix('夜里')}" for hazard in tonight]
     if relevant:
         parts.append(f"明天{'，'.join(hazard.phrase for hazard in relevant[:3])}")
     notice = _notice("evening", f"evening:{tomorrow}", tonight + relevant, f"{'；'.join(parts)} · {place}", lines,
@@ -400,13 +418,14 @@ def early_notices(hazards: Sequence[Hazard], memory: WeatherMemory, settings: We
 
 def today_notices(hazards: Sequence[Hazard], memory: WeatherMemory, settings: WeatherAlertSettings,
                   place: str, zone: ZoneInfo, now: int, official: Mapping[str, int] | None = None, *,
-                  raining: bool = False, minute_rain: bool = True, minimum_level: int = 1) -> list[WeatherNotice]:
+                  raining: bool = False, minute_rain: float | None = None, minimum_level: int = 1) -> list[WeatherNotice]:
     """Today's forecast turned out different from what the user was last told.
 
-    ``minute_rain`` says whether the minute forecast is there to announce showers;
-    ``minimum_level`` is 3 before the morning message, which will tell the rest.
+    ``minute_rain`` is the water the minute forecast sees in the next two hours, None
+    without one; ``minimum_level`` is 3 before the morning message, which will tell the rest.
     """
     today = weather_date(now, zone)
+    local = datetime.fromtimestamp(now, zone)
     if settings.quiet(now, zone):
         minimum_level = 3
     group = []
@@ -418,16 +437,21 @@ def today_notices(hazards: Sequence[Hazard], memory: WeatherMemory, settings: We
         if hazard.kind in ("rain", "snow") and hazard.level < 2:
             if raining:
                 continue  # It is already wet; the user can see it.
-            if minute_rain and hazard.starts_at is not None and hazard.starts_at < now + HOUR:
-                continue  # Left to the minute forecast, which knows the time.
-        if hazard.kind in ("cold", "heat") and datetime.fromtimestamp(now, zone).hour >= 13:
-            continue  # The warmest hour is here; tomorrow is the evening message's job.
+            # The minute forecast knows the time better, but its radar misses light snow.
+            if (minute_rain is not None and hazard.starts_at is not None and hazard.starts_at < now + HOUR
+                    and (hazard.kind == "rain" or minute_rain >= 0.3)):
+                continue
+            tomorrow = memory.told.get(f"{hazard.kind}:{today + timedelta(1)}")
+            if tomorrow is not None and int(tomorrow.get("level", 0)) >= hazard.level and (hazard.starts_at or 0) > now + HOUR:
+                continue  # One spell across six in the morning, told as tomorrow's.
+        if hazard.kind in ("cold", "heat") and (local.hour >= 13 or hazard.kind == "heat" and hazard.level < 2):
+            continue  # The warmest hour is here or near, and 35 after 34 degrees is no change.
         group.append(hazard)
     if not group:
         return []
     group.sort(key=lambda hazard: -hazard.level)
     notice = _notice("today", f"today:{now // 60}", group,
-                     f"今天{'，'.join(hazard.phrase for hazard in group)} · {place}",
+                     f"{'今晚' if local.hour >= 18 or local.hour < 6 else '今天'}{'，'.join(hazard.phrase for hazard in group)} · {place}".replace("今晚夜里", "今晚"),
                      ["预报有变化："] + [f"• {hazard.detail}" for hazard in group], _priority(group[0].level))
     for hazard in group:
         memory.tell(hazard, now, "today")
@@ -460,7 +484,13 @@ def nowcast_notice(nowcast: WeatherNowcast, memory: WeatherMemory, settings: Wea
     minutes = max(0, round((start - now) / 300) * 5)
     peak = max(slot.precipitation for slot in wet) * 12
     told = "told_at" in state
-    heavier = told and peak >= 8 and peak >= 2.5 * float(state.get("told_peak", 0))
+    before = float(state.get("told_peak", 0))
+    heavier = told and peak >= 8 and (peak >= 2.5 * before or peak >= 20 > before)
+    if heavier:
+        # When it grows, not when it rains: it may be raining already.
+        stronger = 20.0 if peak >= 20 > before else max(8.0, 2 * before)
+        start = max(next(slot.at for slot in wet if slot.precipitation * 12 >= min(peak, stronger)), now)
+        minutes = max(0, round((start - now) / 300) * 5)
     # Of 19 earlier alerts, all 9 with 40 % or more of the models wet came true at the
     # airport and none of the 8 below 20 % did. A strong echo counts by itself, because
     # models miss summer showers; a weak one that no model supports does not.
@@ -536,6 +566,17 @@ def _in_force(entry: Mapping[str, Any], now: int) -> bool:
 def warning_stands(entry: Mapping[str, Any], now: int) -> bool:
     """In force and still on the provider's list; one that vanished without a word has probably ended."""
     return _in_force(entry, now) and bool(entry.get("listed", True))
+
+
+def warnings_in_force(memory: WeatherMemory, now: int) -> list[tuple[int, str, int]]:
+    """Level, name and end of every official warning that holds now, the gravest first and each name once."""
+    found: dict[str, tuple[int, str, int]] = {}
+    for entry in memory.alerts.values():
+        if warning_stands(entry, now) and entry.get("title"):
+            item = (int(entry["level"]), str(entry["title"]), int(entry["expires"]))
+            name = str(entry.get("name") or entry["title"])
+            found[name] = max(found.get(name, item), item)
+    return sorted(found.values(), key=lambda item: (-item[0], item[1]))
 
 
 def official_covers(memory: WeatherMemory, now: int) -> dict[str, int]:

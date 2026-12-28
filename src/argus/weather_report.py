@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 from .calendar_zh import calendar_context
 from .solar import solar_day, solar_position
@@ -30,9 +31,14 @@ def _compared(day: DayOutlook, yesterday: tuple[float, float] | None) -> str:
     return f"，白天比昨天{'高' if change > 0 else '低'} {abs(change)}℃"
 
 
+def _until(ends_at: int, now: int, zone: ZoneInfo) -> str:
+    end = datetime.fromtimestamp(ends_at, zone)
+    return f"{end:%H:%M}" if end.date() == datetime.fromtimestamp(now, zone).date() else f"{end.month}月{end.day}日 {end:%H:%M}"
+
+
 def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], hazards: Sequence[Hazard],
                  past: Mapping[str, tuple[float, float]], current: CurrentWeather | None, air: AirQuality | None,
-                 provider_days: Sequence[ProviderDay], now: int) -> WeatherNotice | None:
+                 provider_days: Sequence[ProviderDay], now: int, warnings: Sequence[tuple[int, str, int]] = ()) -> WeatherNotice | None:
     zone = subscription.zone
     today = datetime.fromtimestamp(now, zone).date()
     day = next((item for item in days if item.date == today.isoformat()), None)
@@ -40,9 +46,12 @@ def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], 
         return None
     mine = sorted((hazard for hazard in hazards if hazard.date == day.date), key=lambda hazard: -hazard.level)
     extra = [hazard.phrase for hazard in mine if hazard.kind not in ("rain", "snow") and hazard.level >= 1]
+    # The headline names what an office warns of; a blue warning is a line below.
+    extra = [name for level, name, _ in warnings if level >= 2] + extra
     title = f"今天 {degrees(day.low)}~{degrees(day.high)}℃ {'，'.join([_sky(day, hazards), *extra[:2]])} · {subscription.place}"
-    lines = [f"⚠ {hazard.detail}" for hazard in mine]
-    if any(hazard.kind == "rain" and hazard.level >= 1 for hazard in mine):
+    lines = [f"⚠ {name}生效中，到 {_until(ends_at, now, zone)}" for _, name, ends_at in warnings]
+    lines += [f"⚠ {hazard.detail}" for hazard in mine]
+    if any(hazard.kind == "rain" and hazard.level >= 1 and not hazard.phrase.startswith("夜里") for hazard in mine):
         lines.append("出门记得带伞。")
     now_text = [f"现在 {degrees(current.temperature)}℃{current.text and ' ' + current.text}"] if current is not None else []
     if current is not None and current.feels_like is not None and abs(current.feels_like - current.temperature) >= 3:
@@ -79,7 +88,7 @@ def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], 
         f"日出 {format_clock(sun.sunrise, zone)} 日落 {format_clock(sun.sunset, zone)}",
         provided.moon_phase or "" if provided is not None else "",
         calendar["lunar"].split("年")[-1].join(("农历", "")), festival) if part))
-    level = max((hazard.level for hazard in mine), default=0)
+    level = max([hazard.level for hazard in mine] + [min(3, name_level - 1) for name_level, _, _ in warnings], default=0)
     return WeatherNotice(kind="daily", key=f"daily:{day.date}", level=level, title=title,
                          message="\n".join(line for line in lines if line), priority=4 if level >= 2 else 3,
                          tags=("sunny",) if level == 0 else ("warning",),

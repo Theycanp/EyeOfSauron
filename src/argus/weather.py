@@ -9,7 +9,6 @@ from datetime import datetime, time
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-DEFAULT_LOCATION = ("北京", 39.9042, 116.4074)
 OPEN_METEO_CREDIT = "Open-Meteo"
 QWEATHER_CREDIT = "和风天气"
 
@@ -79,17 +78,10 @@ class CurrentWeather:
 
 @dataclass(frozen=True, slots=True)
 class ProviderDay:
-    """A daily forecast published by a provider, including the sky calendar."""
+    """What only the provider's daily table has: ultraviolet and the moon."""
 
     date: str
-    low: float
-    high: float
-    precipitation: float | None
-    text_day: str
-    text_night: str
     uv_index: float | None = None
-    sunrise: str | None = None
-    sunset: str | None = None
     moonrise: str | None = None
     moonset: str | None = None
     moon_phase: str | None = None

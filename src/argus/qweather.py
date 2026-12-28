@@ -334,10 +334,7 @@ class QWeatherProvider:
             if low is None or high is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", _text(item.get("fxDate"), 10)):
                 raise QWeatherError("QWeather daily item is incomplete")
             days.append(ProviderDay(
-                date=item["fxDate"], low=low, high=high, precipitation=_decimal(item.get("precip"), 0, 1000),
-                text_day=_text(item.get("textDay"), 20), text_night=_text(item.get("textNight"), 20),
-                uv_index=_decimal(item.get("uvIndex"), 0, 30), sunrise=_clock(item.get("sunrise")),
-                sunset=_clock(item.get("sunset")), moonrise=_clock(item.get("moonrise")),
+                date=item["fxDate"], uv_index=_decimal(item.get("uvIndex"), 0, 30), moonrise=_clock(item.get("moonrise")),
                 moonset=_clock(item.get("moonset")), moon_phase=_text(item.get("moonPhase"), 20) or None))
         return tuple(days)
 

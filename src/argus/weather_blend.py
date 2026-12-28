@@ -70,8 +70,6 @@ class DayOutlook:
     date: str
     low: float
     high: float
-    low_spread: float
-    high_spread: float
     precipitation: float
     snow_amount: float
     wet_probability: float
@@ -82,6 +80,7 @@ class DayOutlook:
     wet_from: int | None = None
     wet_until: int | None = None
     peak_hour_rain: float = 0.0
+    models: int = 10  # how many forecasts the shares above are shares of
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,20 +336,16 @@ def _blend_days(hours: Sequence[BlendedHour],
                 continue
         if not values:
             continue
-        ranges = member_days.get(day, [])
-        low_spread = _weighted([(row[0], row[2]) for row in ranges])[1] if ranges else 0.0
-        high_spread = _weighted([(row[1], row[3]) for row in ranges])[1] if ranges else 0.0
         start, end = remaining[0].at if remaining else rows[-1].at, rows[-1].at
         freezing = {hour.at for hour in remaining if precipitation_phase(hour.temperature) == "snow"}
         totals, snow_totals = _member_totals(members, start, end, freezing)
         wet_probability = 100 * _mean(total >= WET_PERIOD_MM for total in totals) if totals else 0.0
         snow_probability = 100 * _mean(total >= WET_HOUR_MM for total in snow_totals) if snow_totals else 0.0
-        wet_hours = [hour for hour in remaining if hour.rain_probability >= 45 and hour.precipitation >= 0.1]
+        wet_hours = [hour for hour in remaining if hour.rain_probability >= 45 and hour.precipitation >= 0.1] or _core(remaining)
         gust = max((hour.wind_gust for hour in remaining if hour.wind_gust is not None), default=None)
         ordered = sorted(totals)
         result.append(DayOutlook(
             date=day.isoformat(), low=round(min(values), 1), high=round(max(values), 1),
-            low_spread=round(low_spread, 1), high_spread=round(high_spread, 1),
             precipitation=round(_mean(totals), 1) if totals else 0.0,
             snow_amount=round(_mean(snow_totals), 1) if snow_totals else 0.0,
             wet_probability=round(wet_probability), snow_probability=round(snow_probability),
@@ -358,8 +353,25 @@ def _blend_days(hours: Sequence[BlendedHour],
             wind_gust=gust, weather_code=_day_code(remaining or rows),
             wet_from=wet_hours[0].at if wet_hours else None,
             wet_until=wet_hours[-1].at + 3600 if wet_hours else None,
-            peak_hour_rain=max((hour.precipitation for hour in remaining), default=0.0)))
+            peak_hour_rain=max((hour.precipitation for hour in remaining), default=0.0), models=len(totals)))
     return tuple(result)
+
+
+def _core(hours: Sequence[BlendedHour]) -> list[BlendedHour]:
+    """The shortest stretch with most of the day's water, for a day that is wet although no hour is."""
+    total = sum(hour.precipitation for hour in hours)
+    if total < 0.2:
+        return []
+    best: list[BlendedHour] = []
+    for first in range(len(hours)):
+        amount = 0.0
+        for last in range(first, min(len(hours), first + 12)):
+            amount += hours[last].precipitation
+            if amount >= 0.7 * total:
+                if not best or last - first + 1 < len(best):
+                    best = list(hours[first:last + 1])
+                break
+    return best
 
 
 def _member_totals(members: Sequence[ForecastMember], start: int, end: int,

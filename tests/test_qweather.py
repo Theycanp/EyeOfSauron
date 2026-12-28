@@ -186,8 +186,8 @@ class QWeatherTests(unittest.TestCase):
                "uvIndex": "2", "sunrise": "07:36", "sunset": "16:56", "moonrise": "", "moonset": "10:37", "moonPhase": "亏凸月"}
         with self.reply({"daily": [day] * 7}):
             value = self.provider.fetch_daily(self.subscription)[0]
-        self.assertEqual((-5.0, 4.0, 2.0, "07:36", None, "亏凸月"),
-                         (value.low, value.high, value.uv_index, value.sunrise, value.moonrise, value.moon_phase))
+        self.assertEqual(("2026-12-28", 2.0, None, "10:37", "亏凸月"),
+                         (value.date, value.uv_index, value.moonrise, value.moonset, value.moon_phase))
         with self.reply({"daily": [{**day, "tempMin": None}] * 7}), self.assertRaises(QWeatherError):
             self.provider.fetch_daily(self.subscription)
 

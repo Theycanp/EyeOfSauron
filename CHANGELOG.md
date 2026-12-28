@@ -5,6 +5,27 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-28
+
+The weather module, written the day before, was read by somebody else. Forecasts are as
+accurate as before; when and how they are told changes.
+
+### Fixed
+
+- Rain in the hours after midnight read as if it came a day earlier (18 of 176 messages in
+  two years): it now carries its date, and the morning no longer asks for an umbrella.
+- A gale or a cold front that came a day earlier than told was silent.
+- The morning message did not mention official warnings in force.
+- After a restart around half past eight the evening message could rest on one provider.
+- Rain that became a downpour was not told, or without the time of the change.
+- One snowfall across six in the morning was told twice; 35 °C after 34 °C was a change;
+  light snow the radar misses passed without a word.
+- Title and text could name different grades; “有小雪” stood for an even chance.
+- One failed write lost the other replies of the round, an official warning among them; a
+  new place waited half an hour for its first forecast; places found by search were called
+  “中国”.
+- The proxy keeps its counting zones apart by name, so that a reload takes the new limits.
+
 ## [0.33.0] - 2026-12-28
 
 The whole project was audited file by file, with every module checked against 90 days of

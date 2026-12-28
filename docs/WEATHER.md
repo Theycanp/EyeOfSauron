@@ -59,11 +59,11 @@ fetched once from the provider's history.
 
 | Message | When | Priority |
 |---|---|---|
-| Morning | At the set time (07:00). Low, high and sky in the title, then today's hazards, the present reading, air, the next three days | 3, or 4 with a serious hazard |
-| Evening | At the set time (20:30), only when tonight or tomorrow has rain or snow, or tomorrow a drop, wind, heat or haze | 3, or 4 |
+| Morning | At the set time (07:00). Low, high and sky in the title, official warnings in force, today's hazards, the present reading, air, the next three days | 3, or 4 with a serious hazard |
+| Evening | At the set time (20:30), only when tomorrow has rain, snow, a drop, wind, heat or haze, or tonight rain or snow not told yet; after a start it waits up to ten minutes for the models | 3, or 4 |
 | Early | Serious weather one to three days ahead, as soon as two forecasts 25 minutes apart agree | 4 |
 | Today | The forecast for today changed from what was said in the morning | 3 to 5 |
-| Rain or snow about to start | Within an hour: when, how strong, how long. Once per spell, again if it turns heavy | 3; 4 for snow or heavy rain |
+| Rain or snow about to start | Within an hour: when, how strong, how long. Once per spell, again if it turns heavy or into a downpour, with the time of that | 3; 4 for snow or heavy rain |
 | Official warning | New ones, upgrades, downgrades and the end. The same warning from city and district is told once | blue 3, yellow 4, orange and red 5; ends 2 |
 
 | Hazard | Mentioned or told (level 1) | Told early (level 2) | Severe (level 3) |
@@ -75,8 +75,14 @@ fetched once from the provider's history.
 | Heat | 35 °C | 37 °C | 40 °C |
 | Air (Chinese AQI, third-worst hour) | above 150 | above 200 | above 300 |
 
-- What was told is remembered per kind and day. A front that shifts by a day is the
-  same event; a higher level is a new one. Heat, haze or wind that goes on is not repeated.
+- What was told is remembered per kind and day. A front that slips into the next day is
+  the same event; one that comes a day early, or a higher level, is a new one. Heat, haze
+  or wind that goes on is not repeated, nor is one snowfall across six in the morning.
+- The hours after midnight belong to the evening before and carry their date: “明天夜里有雨，
+  30 日凌晨 1–5 点”. A day too dry for any single wet hour names the hours with most of it.
+- “有” needs about three chances in four for rain and 60 % for snow, else it is “可能有”. Title
+  and text name the same grade. Fewer than three forecasts give no probability.
+- One degree more on the same day is no message; light snow the radar does not see is.
 - Early announcements due at the time of the morning message are part of it.
 - There is no message that announced weather is off again. In five replayed months it was
   sent twice and was wrong twice; the next morning and evening messages show the change.

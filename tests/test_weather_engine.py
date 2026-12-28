@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from argus.database import Database
 from argus.weather import AirHour, AirQuality, ProviderDay
+from argus.sqlite_weather import SQLiteWeather
 from argus.weather_engine import RETRY_FIRST, WeatherEngine
 from weather_helpers import DAY, HOUR, at, current, curve, member, nowcast, warning
 
@@ -55,7 +56,7 @@ class Local:
                 "fetch_current": lambda: current(now, curve(now, -5, 5), text="晴", precipitation=0.0, wind_speed=10.0),
                 "fetch_minutely": lambda: nowcast(now, {}), "fetch_alerts": lambda: (),
                 "fetch_hourly": lambda: member("qweather", past=0, days=3),
-                "fetch_daily": lambda: (ProviderDay("2026-12-28", -5, 5, 0, "晴", "晴", 2.0, moon_phase="满月"),),
+                "fetch_daily": lambda: (ProviderDay("2026-12-28", 2.0, moon_phase="满月"),),
                 "fetch_air_quality": lambda: AirQuality(now, 32, "优"),
                 "resolve_station": lambda: "101010700",
                 "fetch_history": lambda: tuple(
@@ -115,6 +116,35 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.engine = self.make()
         await self.until(12, step=1200)
         self.assertEqual(1, len(self.sent()))
+
+    async def test_the_morning_names_the_warnings_in_force(self) -> None:
+        self.local.replies["fetch_alerts"] = (warning("a", at(-1, 23.4), color="orange", hours=15),)
+        await self.until(7)
+        title, message = self.database.connection.execute("SELECT title,message FROM alerts WHERE rule_id='weather.daily'").fetchone()
+        self.assertIn("大风橙色预警", title)
+        self.assertTrue(message.startswith("⚠ 大风橙色预警生效中，到 14:24"), message)
+
+    async def test_the_evening_waits_for_the_models(self) -> None:
+        self.now = at(0, 20.55)
+        self.forecast.members = RuntimeError("slow")
+        await self.engine.step()
+        self.assertEqual("", self.database.weather.memory("home").evening_date)
+        self.now += 700
+        await self.engine.step()
+        self.assertNotEqual("", self.database.weather.memory("home").evening_date)
+
+    async def test_one_lost_reply_does_not_take_the_others_with_it(self) -> None:
+        real = SQLiteWeather.channel_succeeded
+
+        def fails(store, subscription, provider, kind, now):  # type: ignore[no-untyped-def]
+            if kind == "minutely":
+                raise RuntimeError("database is locked")
+            real(store, subscription, provider, kind, now)
+
+        self.local.replies["fetch_alerts"] = (warning("a", at(0, 6.4), color="red"),)
+        with patch.object(SQLiteWeather, "channel_succeeded", fails), self.assertLogs("argus.weather_engine", "ERROR"):
+            await self.engine.step()
+        self.assertEqual(["official:大风红色预警 · 北京"], self.sent())
 
     async def test_late_start_still_reports_in_daytime_but_not_at_night(self) -> None:
         self.now = at(0, 15)
