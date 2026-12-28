@@ -144,8 +144,11 @@ def judge_board(changed_at: int, longest: int, now: int) -> Silence:
 # --- the owner's words ------------------------------------------------------------
 # How long a source may be away before it is worth a message. Others cover a
 # news source meanwhile; nobody else watches this server.
-REPORT_AFTER = {"host": 0, "imap": HOUR, "market": HOUR}
+REPORT_AFTER = {"host": 0, "imap": HOUR, "market": HOUR, "agenda": 2 * DAY}
 REPORT_NEWS_AFTER = 6 * HOUR
+# Nothing is missed while the calendar of coming releases stands still: the
+# console says so after two days, the phone never does.
+CONSOLE_ONLY = frozenset({"agenda"})
 
 
 def report_after(kind: str) -> int:

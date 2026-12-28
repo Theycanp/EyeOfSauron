@@ -5,6 +5,19 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+### Added
+
+- The watched prices grew from ten to 33: Hang Seng Tech, KOSPI, the seven largest American
+  companies with TSMC, Tencent and Alibaba, eight government bond yields, the dollar index,
+  the yen and VIX. Yields move in basis points, VIX is told at 30, 40 and 50.
+- An agenda of what comes next: central banks, the leading economic figures and the reports
+  of companies above 300 billion dollars, on the first page and for the evening digest.
+
+### Changed
+
+- Unusual moves are gathered, so that a crash is a few messages instead of one for every
+  instrument. The message names prices, the rest of the picture and the news of the same hours.
+
 ## [0.33.1] - 2026-12-28
 
 The weather module, written the day before, was read by somebody else. Forecasts are as

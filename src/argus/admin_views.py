@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import __version__
 from .admin_queries import ConsoleQueries
+from .agenda import agenda_items
 from .ai_gateway import GATEWAY_SCOPE
 from .ai_models import (
     DEFAULT_CHAINS, KIND_AUTH, KIND_QUOTA, LATEST_PREFIX, TASK_DIGEST, TASKS, latest_in_family, model_family, resolve_chain,
@@ -23,6 +24,7 @@ from .coverage_model import MODEL_KIND, CoverageModel
 from .digest import DigestDocument
 from .digest_selection import is_technology
 from .events import EventListItem, PersistedEventReport, event_lifecycle
+from .market_watch import GROUP_NAMES, price_text, quote_group, signed_change
 from .news_assessment import importance_from_salience, technology_subject
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .persistence import ControlPlaneRepository
@@ -348,6 +350,19 @@ def today_events(rows: Sequence[Mapping[str, Any]], limit: int = 8) -> list[dict
     return [item for _, _, item in ranked[:limit]]
 
 
+AGENDA_HOURS, AGENDA_LINES = 36, 8
+
+
+def today_markets(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The prices in their groups, written as they are read: yields move in basis points."""
+    groups: dict[str, list[dict[str, Any]]] = {name: [] for name in GROUP_NAMES}
+    for row in rows:
+        code = str(row["symbol"])
+        groups[quote_group(code)].append({
+            "name": row["name"], "price": price_text(code, row["price"]), "change": signed_change(code, row["change_percent"]), "unusual": row["unusual"]})
+    return [{"id": group, "name": GROUP_NAMES[group], "items": items} for group, items in groups.items() if items]
+
+
 def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
                   revision: Mapping[str, Any], *, now: int, heartbeat_timeout: int) -> dict[str, Any]:
     day = now - 86400
@@ -361,8 +376,9 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
         "events": today_events(queries.considered_events(day)),
         "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in topics[:3]],
         # A price that stood still for days is a closed exchange, unless the reading itself is old.
-        "markets": [{"name": item["name"], "price": item["price"], "change": item["change_percent"], "unusual": item["unusual"]}
-                    for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600],
+        "markets": today_markets([item for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600]),
+        "agenda": [{"when": clock, "text": text} for clock, text in agenda_items(
+            database, now, now + AGENDA_HOURS * 3600, database.zone, AGENDA_LINES)],
         "digest": None if latest is None else {name: latest[name] for name in ("digest_key", "date", "title", "headlines")},
         # Every reminder of the quick form has the same title; what it is about is in its text.
         "reminders": [{"id": item["id"], "next_at": item["next_run_at"],

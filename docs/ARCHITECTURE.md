@@ -72,7 +72,7 @@ which shares only the outbox with the rest.
 | Area | Modules in `src/argus` |
 |---|---|
 | Process | `cli`, `service`, `loops`, `runtime_io`, `config`, `managed_config` |
-| Collectors | `adapters`, `http_fetch`, `rss`, `official_list`, `hot_boards`, `quotes`, `market`, `host`; the catalogue `news_catalog*`, `news_rollout`; the registry `providers`, `provider_validation` |
+| Collectors | `adapters`, `http_fetch`, `rss`, `official_list`, `hot_boards`, `quotes` (with `market_watch`, `market_moves`), `agenda` (with `agenda_names`), `market`, `host`; the catalogue `news_catalog*`, `news_rollout`; the registry `providers`, `provider_validation` |
 | Ingest | `sqlite_ingest`, `source_watch`, `content`, `sqlite_content` |
 | News judgement | `news_text`, `news_assessment`, `coverage_model`, `triage`, `attention`, `attention_engine`, `event_judge`, `sqlite_attention`, `sqlite_briefs` |
 | Events | `event_similarity`, `event_clustering`, `event_identity`, `event_pool`, `event_linker`, `events`, `sqlite_event_workspace`, `manual_events` |

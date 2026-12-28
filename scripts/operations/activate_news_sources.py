@@ -54,7 +54,8 @@ def main() -> None:
             source = parse_source_config(raw)
             state = SourceState(source.id, False, None, None, None, None, 0, False, None)
             result = build_collector(source).fetch(state)
-            return {"source": source.id, "items": len(result.observations) or len(result.hot_entries) or len(result.quotes),
+            return {"source": source.id, "items": (len(result.observations) or len(result.hot_entries) or len(result.quotes)
+                                                    or sum(map(len, result.agenda.values()))),
                     "newest": max((item.published_at for item in result.observations), default=None),
                     "warnings": result.warnings}
 

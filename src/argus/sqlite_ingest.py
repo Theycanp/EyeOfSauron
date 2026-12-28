@@ -10,11 +10,12 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from .agenda import save_agenda
 from .analysis import NEWS_SOURCE_KINDS, InformationAnalysis, analyze_observation
 from .models import AlertCandidate, FeedFetchResult, IngestReport, Observation, SourceState
 from .rules import RuleSet
 from .source_watch import (
-    DAY, HOUR, QUIET_REVIEW_SECONDS, REPORT_NEWS_AFTER, address_and_title, away_periods, clock, duration, failure_reason, headline_words, item_identity,
+    CONSOLE_ONLY, DAY, HOUR, QUIET_REVIEW_SECONDS, REPORT_NEWS_AFTER, address_and_title, away_periods, clock, duration, failure_reason, headline_words, item_identity,
     judge_board, judge_silence, list_names, report_after, says_something_else,
 )
 from .sqlite_attention import SQLiteAttention, assessment_json
@@ -261,8 +262,8 @@ class IngestStore:
         if not first_poll or observation.attributes.get("live_state") is True:
             for candidate in rules.evaluate(observation, now):
                 if "notification_priority" in observation.attributes:
-                    # A check of this server writes its own message; the rule only
-                    # says whether the owner wants it.
+                    # A check of this server and a move of the markets write their own
+                    # message; the rule only says whether the owner wants it.
                     candidate = replace(candidate, title=observation.title, message=observation.summary,
                                         priority=int(observation.attributes["notification_priority"]))
                 if candidate.rule_id in self.gated_rules and candidate.category == "news":
@@ -297,6 +298,8 @@ class IngestStore:
                 memories)
             if result.quotes:
                 SQLiteMarkets(self).record(source_id, result.quotes, now)
+            if result.agenda:
+                save_agenda(self, result.agenda, now)
             self._note_movement(source_id, result, inserted, now)
             recovery_queued = self._report_recovery(source_id, state, default_topic, now)
             queued += int(recovery_queued)
@@ -465,7 +468,7 @@ class IngestStore:
 
     def _report_outages(self, source_id: str, threshold: int, topic: str, now: int, extra_wait: int) -> bool:
         """Tell the owner about outages that last, all of them in one message."""
-        failing = self._failing(threshold)
+        failing = [row for row in self._failing(threshold) if row["kind"] not in CONSOLE_ONLY]
         current = next((row for row in failing if row["source_id"] == source_id), None)
         if current is None or current["outage_alerted"]:
             return False

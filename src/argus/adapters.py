@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from email.header import decode_header
 from typing import Any, Mapping
 
+from .agenda import AgendaCollector
 from .config import SourceConfig
 from .market import MarketCollector
 from .host import HostHealthCollector
@@ -397,6 +398,7 @@ _COLLECTOR_FACTORIES = {
     "hot_board": HotBoardCollector,
     "market": MarketCollector,
     "quotes": QuoteCollector,
+    "agenda": AgendaCollector,
     "imap": ImapCollector,
     "x": XCollector,
     "host": HostHealthCollector,

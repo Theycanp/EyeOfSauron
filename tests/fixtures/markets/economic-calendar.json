@@ -1,0 +1,66 @@
+[
+ {
+  "title": "BOJ Summary of Opinions",
+  "country": "JPY",
+  "date": "2026-12-27T18:50:00-05:00",
+  "impact": "Low",
+  "forecast": "",
+  "previous": ""
+ },
+ {
+  "title": "Goods Trade Balance",
+  "country": "USD",
+  "date": "2026-12-28T08:30:00-05:00",
+  "impact": "Low",
+  "forecast": "-145.7B",
+  "previous": "-149.5B"
+ },
+ {
+  "title": "Chicago PMI",
+  "country": "USD",
+  "date": "2026-12-30T09:45:00-05:00",
+  "impact": "Low",
+  "forecast": "56.1",
+  "previous": "57.4"
+ },
+ {
+  "title": "FOMC Meeting Minutes",
+  "country": "USD",
+  "date": "2026-12-30T14:00:00-05:00",
+  "impact": "High",
+  "forecast": "",
+  "previous": ""
+ },
+ {
+  "title": "Manufacturing PMI",
+  "country": "CNY",
+  "date": "2026-12-30T20:30:00-05:00",
+  "impact": "Low",
+  "forecast": "49.3",
+  "previous": "49.4"
+ },
+ {
+  "title": "Non-Manufacturing PMI",
+  "country": "CNY",
+  "date": "2026-12-30T20:30:00-05:00",
+  "impact": "Low",
+  "forecast": "49.7",
+  "previous": "49.7"
+ },
+ {
+  "title": "Unemployment Claims",
+  "country": "USD",
+  "date": "2026-12-31T08:30:00-05:00",
+  "impact": "Low",
+  "forecast": "189K",
+  "previous": "181K"
+ },
+ {
+  "title": "Bank Holiday",
+  "country": "USD",
+  "date": "2027-01-01T08:00:00-05:00",
+  "impact": "Holiday",
+  "forecast": "",
+  "previous": ""
+ }
+]
