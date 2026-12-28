@@ -18,15 +18,26 @@ class SolarDay:
     noon_elevation: float
 
 
-def _declination_and_equation_of_time(at: float) -> tuple[float, float]:
+def _orbit(at: float) -> tuple[float, float, float, float]:
+    """Century since 2000, mean longitude, anomaly and apparent longitude."""
     century = (at / 86400 + 2440587.5 - 2451545.0) / 36525
     mean_longitude = math.radians((280.46646 + century * (36000.76983 + century * 0.0003032)) % 360)
     anomaly = math.radians(357.52911 + century * (35999.05029 - 0.0001537 * century))
-    eccentricity = 0.016708634 - century * (0.000042037 + 0.0000001267 * century)
     centre = (math.sin(anomaly) * (1.914602 - century * (0.004817 + 0.000014 * century))
               + math.sin(2 * anomaly) * (0.019993 - 0.000101 * century) + math.sin(3 * anomaly) * 0.000289)
     node = math.radians(125.04 - 1934.136 * century)
-    apparent = mean_longitude + math.radians(centre - 0.00569 - 0.00478 * math.sin(node))
+    return century, mean_longitude, anomaly, mean_longitude + math.radians(centre - 0.00569 - 0.00478 * math.sin(node))
+
+
+def solar_longitude(at: float) -> float:
+    """Apparent longitude in degrees: 0 at the spring equinox, 15 more for each solar term."""
+    return math.degrees(_orbit(at)[3]) % 360
+
+
+def _declination_and_equation_of_time(at: float) -> tuple[float, float]:
+    century, mean_longitude, anomaly, apparent = _orbit(at)
+    eccentricity = 0.016708634 - century * (0.000042037 + 0.0000001267 * century)
+    node = math.radians(125.04 - 1934.136 * century)
     obliquity = math.radians(23.439291 - century * 0.0130042 + 0.00256 * math.cos(node))
     half = math.tan(obliquity / 2) ** 2
     equation = 4 * math.degrees(
