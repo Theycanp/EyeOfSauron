@@ -1,21 +1,24 @@
-import { ArrowUpRight, ChevronRight, CircleCheck, CircleHelp, MessagesSquare } from 'lucide-react'
-import type { EventBrief, EventDetail, Verdict } from '../../shared/types'
+import { ArrowUpRight, ChevronRight } from 'lucide-react'
+import type { EventDetail, Verdict } from '../../shared/types'
+import { certainties } from '../../shared/certainty'
 import { hrefTo } from '../../shared/routes'
 import { shortTime } from '../../shared/time'
 import { Link } from '../../shared/ui/Link'
 import { VerdictButtons } from '../../shared/ui/VerdictButtons'
 
-const certainties: Record<EventBrief['certainty'], { text: string; icon: typeof CircleCheck }> = {
-  confirmed: { text: '已经证实，不是传言', icon: CircleCheck },
-  claimed: { text: '只有一方这么说，还没有得到证实', icon: CircleHelp },
-  disputed: { text: '各方说法不一致，还在争议中', icon: MessagesSquare },
+/** "推送过", or "续报过" for a message about what happened next; the headline only where it was another one. */
+function pushWords(title: string, headline: string): string {
+  const again = title.startsWith('续报：')
+  const told = again ? title.slice(3) : title
+  return `${again ? '续报' : '推送'}过${told === headline ? '' : `：${told}`}`
 }
 
 /** Everything known about one event below its headline; the same on its own page and behind a notification. */
-export function EventContent({ event, reason, currentMessage, onVerdict }: {
+export function EventContent({ event, reason, doubtTold = false, currentMessage, onVerdict }: {
   event: EventDetail
   /** Left out where the page has already said it. */
   reason?: string | null
+  doubtTold?: boolean
   currentMessage?: number
   onVerdict: (verdict: Verdict | null) => void
 }) {
@@ -26,10 +29,10 @@ export function EventContent({ event, reason, currentMessage, onVerdict }: {
   const pushed = event.pushed.filter((push) => push.id !== currentMessage)
   return <>
     {reason && <p className="event-reason">{reason}</p>}
-    {certainty && <p className={`event-certainty ${brief.certainty}`}><certainty.icon size={17} />{certainty.text}</p>}
+    {certainty && !doubtTold && <p className={`event-certainty ${brief.certainty}`}><certainty.icon size={17} />{certainty.text}</p>}
     {!brief && <p className="quiet-note">这件事还没有更详细的说明，下面是全部报道。</p>}
     <section className="event-block" aria-label="推送得对吗"><VerdictButtons eventKey={event.event_key} headline={headline} verdict={event.verdict} onChange={onVerdict} />
-      {pushed.length > 0 ? <ul className="event-pushes">{pushed.map((push) => <li key={push.id}><Link href={hrefTo('messages', push.id)}>{shortTime(push.at)} 推送过{push.title === headline ? '' : `：${push.title}`}</Link></li>)}</ul>
+      {pushed.length > 0 ? <ul className="event-pushes">{pushed.map((push) => <li key={push.id}><Link href={hrefTo('messages', push.id)}>{shortTime(push.at)} {pushWords(push.title, headline)}</Link></li>)}</ul>
         : !event.pushed.length && <p className="quiet-note">没有为这件事打断过你。</p>}</section>
     {brief && brief.developments.length > 0 && <section className="event-block" aria-label="新进展"><h2>新进展</h2>
       <ol className="developments">{brief.developments.map((item) => <li key={`${item.at}:${item.headline}`} className={item.change >= 3 ? 'major' : undefined}><time>{shortTime(item.at)}</time><strong>{item.headline}</strong>{item.text && item.text !== item.headline && <p>{item.text}</p>}</li>)}</ol></section>}

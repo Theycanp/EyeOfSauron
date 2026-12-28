@@ -240,7 +240,7 @@ test('messages that did not arrive can be sent again or deleted', async ({ page 
   await expect(page.getByText('没有等待发送的消息')).toBeVisible()
 })
 
-test('a reminder is written from the first page and acknowledged from its notification', async ({ page }) => {
+test('a reminder is written from the first page and acknowledged from its notification', async ({ page }, testInfo) => {
   await mockApi(page)
   let created: Record<string, unknown> | null = null
   await page.route('**/api/reminders', (route) => {
@@ -253,16 +253,19 @@ test('a reminder is written from the first page and acknowledged from its notifi
   await page.goto('/')
   await page.getByRole('link', { name: '新建提醒' }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('提醒内容').fill('去取体检报告')
+  await dialog.getByLabel('什么时候，提醒什么').fill('每周一 9 点 交周报')
+  await expect(dialog.getByRole('status', { name: '会这样提醒' })).toContainText('每周一 09:00')
+  await page.screenshot({ path: testInfo.outputPath('reminder-form-light.png') })
+  await dialog.getByText('更多选项').click()
   await dialog.getByRole('checkbox', { name: /需要确认收到/ }).check()
-  await expect(dialog.getByLabel('重复间隔（分钟）')).toHaveValue('5')
-  await expect(dialog.getByLabel('重复次数')).toHaveValue('3')
+  await expect(dialog.getByLabel('隔几分钟再提醒')).toHaveValue('5')
+  await expect(dialog.getByLabel(/最多几次/)).toHaveValue('3')
   await expectReadable(page)
   await dialog.getByRole('button', { name: '创建提醒' }).click()
   await expect(dialog).toBeHidden()
-  expect(created).toMatchObject({ title: '去取体检报告', ack_enabled: true, repeat_interval_seconds: 300 })
+  expect(created).toMatchObject({ title: '交周报', rule: { kind: 'weekly', days: [1] }, ack_enabled: true, repeat_interval_seconds: 300 })
   await page.goto('/#/reminders?occurrence=7')
-  await page.getByRole('button', { name: '已收到' }).click()
+  await page.getByRole('region', { name: '这次提醒' }).getByRole('button', { name: '已收到' }).click()
   await expect(page.getByText('已确认，不会再重复提醒')).toBeVisible()
 })
 

@@ -32,7 +32,7 @@ export function WeatherAlertForm({ settings, onSaved }: { settings: WeatherAlert
         <label><span>从</span><input type="time" aria-label="安静时间从" required value={value.quiet_start} disabled={locked} onChange={(event) => edit({ quiet_start: event.target.value })} /></label>
         <label><span>到</span><input type="time" aria-label="安静时间到" required value={value.quiet_end} disabled={locked} onChange={(event) => edit({ quiet_end: event.target.value })} /></label>
       </div>
-      <p className="weather-chart-note">这段时间里只有要紧的消息会响：特别重大的新闻，大雨、下雪和黄色以上官方预警。两个时间相同就是不设安静时间。</p>
+      <p className="weather-chart-note">这段时间里新闻只收不响，早上用一条“昨夜要闻”告诉你。大到该叫醒你的事，还有大雨、下雪和黄色以上官方预警照常响，提醒也不受影响。两个时间相同就是不设安静时间。</p>
     </fieldset>
     <ActionNote action={action} />
     <div className="weather-footer"><span /><button className="button primary" type="submit" disabled={action.busy !== null || locked || !draft.dirty}>{action.busy ? <RefreshCw className="spin" size={17} /> : <BellRing size={17} />}保存提醒设置</button></div>

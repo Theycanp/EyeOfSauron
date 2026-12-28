@@ -31,6 +31,7 @@ export async function mockApi(page: Page, { signedIn = true, answers = {} }: { s
     if (!authenticated) return route.fulfill({ status: 401, json: { error: 'unauthorized' } })
     if (path === '/api/auth/session') return route.fulfill({ json: { user } })
     if (path in answers) return route.fulfill({ json: answers[path] })
+    if (path === '/api/reminders/preview') return route.fulfill({ json: { preview: sample.reminderPreview(at) } })
     if (route.request().method() !== 'GET') return route.fulfill({ status: 404, json: { error: `not mocked: ${path}` } })
     const before = url.searchParams.get('before_id')
     const known: Answers = {
@@ -45,7 +46,7 @@ export async function mockApi(page: Page, { signedIn = true, answers = {} }: { s
       '/api/social': sample.social(at, Number(url.searchParams.get('hours'))),
       '/api/weather': sample.weatherStatus('snow', at),
       '/api/weather/providers': { subscription_id: 'home', policies: [] },
-      '/api/reminders': { reminders: sample.reminders(at) },
+      '/api/reminders': { reminders: sample.reminders(at), open: [sample.openOccurrence(at)] },
       '/api/config': sample.config(at), '/api/source-report': sample.sourceReport(at), '/api/news-catalog': { sources: sample.catalog() },
       '/api/revisions': { revisions: Array.from({ length: 12 }, (_, index) => ({ revision: 27 - index, actor: 'owner', reason: 'source bundle saved', created_at: at - index * 90_000 })) },
       '/api/outbox': { alerts: [], pagination: { next_cursor: null } },

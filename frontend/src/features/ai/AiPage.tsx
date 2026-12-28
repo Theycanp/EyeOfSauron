@@ -6,6 +6,7 @@ import { useResource } from '../../shared/resource'
 import { shortTime } from '../../shared/time'
 import { ActionNote } from '../../shared/ui/ActionNote'
 import { DraftActions } from '../../shared/ui/DraftActions'
+import { DigestText } from '../../shared/ui/DigestText'
 import { ResourceView } from '../../shared/ui/ResourceView'
 import './ai.css'
 
@@ -13,16 +14,17 @@ const errorLabels: Record<AiErrorKind, string> = {
   quota: '额度用完', auth: '密钥被拒绝', rate: '请求过快', missing: '模型不可用', network: '网络不通', server: '接口出错', output: '答案格式不对',
 }
 const purposeLabels: Record<AiSnapshot['usage'][number]['purpose'], string> = {
-  push: '推送复核', digest: '日报选题复核', link: '同一事件判断', social: '社会热点筛选', summary: '日报综述', trial: '模型试用',
+  triage: '标题初筛', push: '推送复核', digest: '日报选题复核', link: '同一事件判断', social: '社会热点筛选', summary: '日报综述', trial: '模型试用',
 }
-type Switch = 'review_pushes' | 'review_digest' | 'link_events' | 'sort_hot_topics'
+type Switch = 'triage_headlines' | 'review_pushes' | 'review_digest' | 'link_events' | 'sort_hot_topics'
 const tasks: Array<{ id: AiTask; label: string; hint: string; switches: Array<[Switch, string]> }> = [
-  { id: 'review', label: '重要性复核', hint: '规则选出候选后，由 AI 判断有多重要、值不值得打断你，并写中文标题和理由。', switches: [['review_pushes', '推送前复核'], ['review_digest', '日报选题前复核']] },
+  { id: 'triage', label: '标题初筛', hint: '每条新标题先由便宜的模型粗看一遍，免得规则漏掉重要的事。', switches: [['triage_headlines', '启用初筛']] },
+  { id: 'review', label: '重要性复核', hint: '选出候选后，由 AI 判断有多重要、值不值得打断你，并写中文标题和理由。', switches: [['review_pushes', '推送前复核'], ['review_digest', '日报选题前复核']] },
   { id: 'link', label: '同一事件判断', hint: '把不同媒体对同一件事的报道归到一起，减少重复，也让“多家媒体证实”更准。', switches: [['link_events', '启用归并']] },
   { id: 'social', label: '社会热点筛选', hint: '从各平台热榜里挑出有代表性的社会事件，去掉明星、体育、游戏和宣传。', switches: [['sort_hot_topics', '启用筛选']] },
   { id: 'digest', label: '日报综述', hint: '每晚写日报开头的综合摘要。是否生成由日报设置决定。', switches: [] },
 ]
-const slots = ['首选', '备用 1', '备用 2']
+const slots = ['首选', '备用 1', '备用 2', '备用 3', '备用 4']
 
 function trialText(trial: AiTrial): string {
   if (trial.error_kind) return `试用失败：${errorLabels[trial.error_kind]}`
@@ -123,12 +125,12 @@ function AiContent({ snapshot, reload, change }: { snapshot: AiSnapshot; reload:
     </section>
 
     <section className="panel"><div className="panel-header"><div><h2>每项工作用哪个模型</h2><p>按顺序尝试：首选失败、限流或额度用完时，自动换下一个；全部不可用时退回规则。选“系列最新版”会在模型更新后自动跟上。</p></div></div>
-      <div className="ai-tasks">{tasks.map((task) => { const chain = chainOf(task.id); return <fieldset key={task.id} className="ai-task" disabled={disabled}>
+      <div className="ai-tasks">{tasks.filter((task) => task.id in snapshot.tasks).map((task) => { const chain = chainOf(task.id); return <fieldset key={task.id} className="ai-task" disabled={disabled}>
         <legend>{task.label}</legend><p>{task.hint}</p>
-        {task.switches.length > 0 && <div className="ai-switches">{task.switches.map(([name, label]) => <label key={name}><input type="checkbox" checked={draft[name]} onChange={(event) => saved.edit({ ...draft, [name]: event.target.checked })} /><span>{label}</span></label>)}</div>}
+        {task.switches.length > 0 && <div className="ai-switches">{task.switches.map(([name, label]) => <label key={name}><input type="checkbox" checked={draft[name] !== false} onChange={(event) => saved.edit({ ...draft, [name]: event.target.checked })} /><span>{label}</span></label>)}</div>}
         <div className="ai-chain">{slots.map((slot, index) => {
           const value = chain[index] || ''
-          if (index > chain.length) return null
+          if (index > chain.length || index >= Math.max(3, chain.length)) return null
           const health = value ? state(byId.get(concrete(value))) : null
           return <label key={slot}><span>{slot}</span>
             <select aria-label={`${task.label}：${slot}`} value={value} onChange={(event) => setChain(task.id, index, event.target.value)}>
@@ -145,12 +147,13 @@ function AiContent({ snapshot, reload, change }: { snapshot: AiSnapshot; reload:
       <DraftActions draft={saved} action={saving} label="保存 AI 设置" locked={!canWrite} onSave={() => { void save() }} />
     </section>
 
-    <section className="panel"><div className="panel-header"><div><h2>接口提供的模型</h2><p>{snapshot.catalogue_at ? `清单更新于 ${shortTime(snapshot.catalogue_at)}，每 6 小时自动更新。` : '还没有取得模型清单。'}“试用”会用一组固定的虚构考题测准确、速度和花费。</p></div>
+    <section className="panel"><div className="panel-header"><div><h2>接口提供的模型</h2><p>{snapshot.catalogue_at ? `清单更新于 ${shortTime(snapshot.catalogue_at)}，每 6 小时自动更新。` : '还没有取得模型清单。'}“试用”会用一组固定的虚构考题测准确、速度和花费，再写一篇日报综述给你看。</p></div>
       <button className="button subtle" disabled={!canWrite || working !== null} onClick={() => { void refresh() }}><RefreshCw className={working === 'refresh' ? 'spin' : ''} size={16} />更新清单</button></div>
       <ul className="ai-models">{visible.map((item) => { const health = state(item); return <li key={item.model_id}>
         <div><strong>{item.model_id}</strong>{now - item.first_seen_at < 14 * 86400 && item.first_seen_at > Math.min(...snapshot.models.map((model) => model.first_seen_at)) && <span className="ai-new">新</span>}
           <small><span className={`health-dot ${health.tone}`} />{item.kind === 'text' ? health.text : `不能用于判断新闻（${item.kind === 'image' ? '图像' : item.kind === 'audio' ? '音频' : '专用'}模型）`}</small></div>
         <small className="ai-trial">{item.trial ? <>{trialText(item.trial)}<br />{shortTime(item.trial.tested_at)}</> : item.kind === 'text' ? '没有试用过' : ''}</small>
+        {item.trial?.digest_sample && <details className="ai-sample"><summary>看它写的日报综述</summary><DigestText text={item.trial.digest_sample} /></details>}
         {item.kind === 'text' && item.available && <button className="button subtle" aria-label={`试用 ${item.model_id}`} disabled={!canWrite || working !== null} onClick={() => { void tryModel(item.model_id) }}><FlaskConical className={working === `trial:${item.model_id}` ? 'spin' : ''} size={15} />{working === `trial:${item.model_id}` ? '试用中' : '试用'}</button>}
       </li> })}</ul>
       <button className="button subtle ai-more" onClick={() => setShowAll(!showAll)}>{showAll ? '只看可用的文本模型' : `显示全部 ${snapshot.models.length} 个`}</button>

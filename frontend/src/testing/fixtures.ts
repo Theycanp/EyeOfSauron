@@ -1,6 +1,6 @@
 import { weatherStatus } from '../features/weather/weatherFixture'
 import type {
-  AlertDetailResponse, ConfigResponse, DigestDetail, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, Reminder, SocialSnapshot,
+  AlertDetailResponse, ConfigResponse, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
   SourceReport, StatusResponse, TodayResponse,
 } from '../shared/types'
 
@@ -121,18 +121,19 @@ export function digestPage(before: string | null = null): DigestPage {
 }
 
 export function digest(now: number): DigestDetail {
+  const note = (change: Partial<DigestNote>): DigestNote => ({ original: '', reason: '', news: '', told: '', certainty: 'confirmed', section: 'news', ...change })
   const item = (event_key: string, title: string, summary: string, section: 'news' | 'technology', publisher: string, more: object = {}) => ({
     cluster_key: event_key, event_key, title, summary, section, score: 4.2, importance: 4, urgency: 3, relevance: 4, confidence: 0.9,
     reports: [{ source_id: publisher, publisher, source_tier: 'secondary' as const, relation: 'primary', url: `https://example.com/${event_key}`, title }], ...more,
   })
   return {
     digest_key: 'daily:2026-12-27', version: 1, period_start: now - DAY, period_end: now, title: '每日情报摘要', generation_kind: 'api', item_count: 5, source_count: 44, social_count: 1,
-    summary: '【安全与出行】导弹袭击沙特首都利雅得，造成两人死亡、二十多人受伤，双方仍在互相攻击。黎巴嫩部分地区继续被列为不宜前往。[1][4]\n\n【中国工业】前 11 个月规模以上工业企业利润增长 14.8%，但回款变慢，汽车业利润下降近三成。[2]\n\n【AI 产业】SK 海力士提前量产下一代高带宽内存。[3]',
+    summary: '中东冲突蔓延到沙特首都；国内工业利润回升但不均衡。\n【安全与出行】导弹袭击沙特首都利雅得，造成两人死亡、二十多人受伤，双方仍在互相攻击。黎巴嫩部分地区继续被列为不宜前往。 [1][4]\n【中国工业】前 11 个月规模以上工业企业利润增长 14.8%，但回款变慢，汽车业利润下降近三成。 [2]\n【AI 产业】SK 海力士提前量产下一代高带宽内存。 [3]',
     items: [
-      item('riyadh', '利雅得遭导弹袭击，两人死亡', '冲突扩大到沙特首都，油价和航线可能受影响。', 'news', 'Reuters', { handling: 'immediate' }),
+      item('riyadh', '利雅得遭导弹袭击，两人死亡', '冲突扩大到沙特首都，油价和航线可能受影响。', 'news', 'Reuters', { handling: 'immediate', note: note({ original: 'Missile Hits Riyadh, Two Dead', reason: '冲突扩大到沙特首都，油价和航线可能受影响。', news: '沙特宣布关闭北部领空，双方仍在互相攻击。', told: '胡塞武装向沙特发射导弹' }) }),
       item('profit', '规模以上工业企业利润前 11 个月增长 14.8%', '盈利在改善，但回款变慢，汽车业利润下降近三成。', 'news', '国家统计局', { reports: [{ source_id: 'stats', publisher: '国家统计局', source_tier: 'primary', url: 'https://example.com/stats' }, { source_id: 'ft', publisher: 'Financial Times', source_tier: 'secondary', relation: 'corroborates', url: 'https://example.com/ft' }] }),
       item('hbm', 'SK 海力士提前量产下一代高带宽内存', 'AI 芯片最紧缺的零件供应会宽松一些。', 'technology', 'Bloomberg'),
-      item('lebanon', '英国更新黎巴嫩旅行建议', '示威可能影响贝鲁特机场的进出道路。', 'news', '英国外交发展部'),
+      item('lebanon', '英国更新黎巴嫩旅行建议', '示威可能影响贝鲁特机场的进出道路。', 'news', '英国外交发展部', { note: note({ certainty: 'claimed' }) }),
       item('eu', '欧盟通过新的移民规则', '明年起各国按人口分担申请人。', 'news', 'The Guardian'),
     ],
     social: [{ topic_id: 1, title: '某超市用猪肉冒充卤牛腱出售', reason: '以次充好触及食品诚信。', category: '食品药品', value: 4, region: 'CN', heat: 71, boards: [{ name: '知乎热榜', rank: 3 }], url: 'https://example.com/topic', first_seen_at: now - 5 * HOUR }],
@@ -189,10 +190,19 @@ export function catalog(): NewsCatalogEntry[] {
 
 export function reminders(now: number): Reminder[] {
   return [
-    { id: 'rem_1', title: '交供暖费', message: '最后一天，网上可以交。', schedule_kind: 'once', run_at: now + 20 * HOUR, next_run_at: now + 20 * HOUR, enabled: true, priority: 4, ack_enabled: true, repeat_interval_seconds: 300, repeat_max_attempts: 3 },
-    { id: 'rem_2', title: '吃维生素', message: '吃维生素', schedule_kind: 'daily', daily_time: '08:30', timezone: 'Asia/Shanghai', next_run_at: now + 10 * HOUR, enabled: true, priority: 3 },
-    { id: 'rem_3', title: '体检报告', message: '去取报告', schedule_kind: 'once', run_at: now - 9 * DAY, completed_at: now - 9 * DAY, enabled: false, priority: 3 },
+    { id: 'rem_1', title: '交供暖费', message: '最后一天，网上可以交。', schedule_kind: 'once', run_at: now + 20 * HOUR, rule: { kind: 'once', at: now + 20 * HOUR }, schedule: '12月29日 周二 07:00', next_times: [now + 20 * HOUR], timezone: 'Asia/Shanghai', enabled: true, priority: 4, ack_enabled: true, repeat_interval_seconds: 300, repeat_max_attempts: 3 },
+    { id: 'rem_2', title: '定时提醒', message: '吃维生素', schedule_kind: 'daily', daily_time: '08:30', rule: { kind: 'daily', time: '08:30', every: 1, start: '' }, schedule: '每天 08:30', next_times: [now + 10 * HOUR, now + 34 * HOUR, now + 58 * HOUR], timezone: 'Asia/Shanghai', enabled: true, priority: 3 },
+    { id: 'rem_4', title: '妈妈生日', message: '每年农历八月十五，提前 3 天 09:00', schedule_kind: 'lunar', rule: { kind: 'lunar', time: '09:00', month: 8, day: 15, before: 3 }, schedule: '每年农历八月十五，提前 3 天 09:00', next_times: [now + 260 * DAY, now + 644 * DAY, now + 999 * DAY], timezone: 'Asia/Shanghai', enabled: true, priority: 3 },
+    { id: 'rem_3', title: '体检报告', message: '去取报告', schedule_kind: 'once', run_at: now - 9 * DAY, rule: { kind: 'once', at: now - 9 * DAY }, schedule: '12月19日 周六 10:00', next_times: [], completed_at: now - 9 * DAY, timezone: 'Asia/Shanghai', enabled: false, priority: 3 },
   ]
+}
+
+export function openOccurrence(now: number): OpenOccurrence {
+  return { id: 9, reminder_id: 'rem_9', title: '关火', message: '厨房', scheduled_for: now - 600, repeat_count: 1, next_repeat_at: now + 240, snoozed_until: null }
+}
+
+export function reminderPreview(now: number): ReminderPreview {
+  return { title: '交周报', rule: { kind: 'weekly', time: '09:00', days: [1] }, schedule: '每周一 09:00', next_times: [now + 7 * DAY, now + 14 * DAY, now + 21 * DAY], note: '' }
 }
 
 export { weatherStatus }

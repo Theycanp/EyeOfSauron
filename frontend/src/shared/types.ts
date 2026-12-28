@@ -5,6 +5,7 @@ export type Tone = 'positive' | 'warning' | 'negative' | 'info' | 'neutral'
 export type AdminJobStatus = 'queued' | 'running' | 'succeeded' | 'completed' | 'failed' | 'cancelled' | 'expired'
 export type OutboxStatus = 'pending' | 'sending' | 'delivered' | 'dead' | 'cancelled'
 export type Verdict = 'push' | 'no_push'
+export type Certainty = 'confirmed' | 'claimed' | 'disputed'
 export type AdminRole = 'admin' | 'operator' | 'viewer'
 
 export interface WeatherSubscription {
@@ -285,9 +286,12 @@ export interface Reminder extends JsonRecord {
   id: string
   title: string
   message: string
-  schedule_kind: 'once' | 'daily'
+  schedule_kind: string
   run_at?: number | null
-  daily_time?: string | null
+  /** The rule as data, in words, and the next three times it is due. */
+  rule: ReminderRule
+  schedule: string
+  next_times: number[]
   timezone?: string | null
   next_run_at?: number | null
   enabled: boolean
@@ -298,6 +302,29 @@ export interface Reminder extends JsonRecord {
   ack_enabled?: boolean
   repeat_interval_seconds?: number | null
   repeat_max_attempts?: number
+}
+
+export type ReminderRule = { kind: string } & Record<string, string | number | number[]>
+
+/** What one line such as “每周一 9 点 交周报” would become. */
+export interface ReminderPreview {
+  title: string
+  rule: ReminderRule
+  next_times: number[]
+  schedule: string
+  note: string
+}
+
+/** A reminder that rang and still waits for an answer. */
+export interface OpenOccurrence {
+  id: number
+  reminder_id: string
+  title: string
+  message: string
+  scheduled_for: number
+  repeat_count: number
+  next_repeat_at: number | null
+  snoozed_until: number | null
 }
 
 export interface ReminderOccurrence {
@@ -561,28 +588,13 @@ export interface DigestConfig extends JsonRecord {
   prompt_version?: number
 }
 
+/** Only what the settings page changes; everything else is sent back as it came. */
 export interface AnalysisConfig extends JsonRecord {
   enabled?: boolean
-  shadow_mode?: boolean
-  local_enabled?: boolean
-  local_base_url?: string
-  local_model?: string
-  local_model_fallbacks?: string[]
   api_enabled?: boolean
-  api_triage_enabled?: boolean
   api_base_url?: string
-  api_model?: string
-  api_model_fallbacks?: string[]
   api_key_env?: string
-  prompt_id?: string
-  prompt_version?: number
   timeout_seconds?: number
-  max_input_chars?: number
-  max_response_bytes?: number
-  max_tokens?: number
-  max_items_per_run?: number
-  daily_api_budget?: number
-  send_full_text?: boolean
   region_weights?: Record<string, number>
 }
 
@@ -655,7 +667,19 @@ export interface DigestRun {
   can_retry_now: boolean
 }
 
+/** What the review said about an entry when the digest was made. */
+export interface DigestNote {
+  original: string
+  reason: string
+  /** What has happened since the owner last read about it, and the headline he read then. */
+  news: string
+  told: string
+  certainty: Certainty
+  section: 'news' | 'technology'
+}
+
 export interface DigestItem extends JsonRecord {
+  note?: DigestNote | null
   cluster_key: string
   section?: 'news' | 'technology'
   /** Stable event identity when the event-centric digest projection is enabled. */
@@ -762,10 +786,12 @@ export interface AttentionSettings {
   gated_rules: string[]
 }
 
-export type AiTask = 'review' | 'link' | 'social' | 'digest'
+export type AiTask = 'triage' | 'review' | 'link' | 'social' | 'digest'
 export type AiErrorKind = 'quota' | 'auth' | 'rate' | 'missing' | 'network' | 'server' | 'output'
 
 export interface AiSettings {
+  /** Absent before v0.33. */
+  triage_headlines?: boolean
   review_pushes: boolean
   review_digest: boolean
   link_events: boolean
@@ -782,6 +808,8 @@ export interface AiTrial {
   link_right?: number
   link_total?: number
   cost_usd?: number
+  /** An overview of an invented day, in the form of a digest summary. */
+  digest_sample?: string
   error_kind?: AiErrorKind
   error?: string
 }
@@ -811,7 +839,7 @@ export interface AiSnapshot {
   families: Array<{ value: string; family: string; current: string | null }>
   tasks: Record<AiTask, { default: string[]; resolved: string[] }>
   gateway: { failures: number; blocked_until: number; kind: AiErrorKind | null; error: string | null; last_ok_at: number | null; last_failed_at: number | null }
-  usage: Array<{ budget_day: string; purpose: 'push' | 'digest' | 'link' | 'social' | 'summary' | 'trial'; model: string; calls: number; items: number; failed: number; input_tokens: number; output_tokens: number; average_ms: number | null }>
+  usage: Array<{ budget_day: string; purpose: 'triage' | 'push' | 'digest' | 'link' | 'social' | 'summary' | 'trial'; model: string; calls: number; items: number; failed: number; input_tokens: number; output_tokens: number; average_ms: number | null }>
   links: { checked: number; same: number }
   waiting_review: number
 }
@@ -880,6 +908,7 @@ export interface DigestDetailResponse {
 
 export interface ReminderResponse {
   reminders?: Reminder[]
+  open?: OpenOccurrence[]
   server_time?: number
   pagination?: PaginationMeta
 }
@@ -989,7 +1018,7 @@ export interface EventDevelopment {
 export interface EventBrief {
   headline: string
   reason: string
-  certainty: 'confirmed' | 'claimed' | 'disputed'
+  certainty: Certainty
   importance: number
   judged_at: number
   developments: EventDevelopment[]

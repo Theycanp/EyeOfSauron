@@ -2,7 +2,7 @@ import type {
   AdminAuthAuditResponse, AdminJob, AdminUserResponse, AiJob, AiSettings, AiSnapshot, AlertDetailResponse, AttentionSettings, AttentionSnapshot,
   AuthResponse, ConfigResponse, DigestDetailResponse, DigestPage, DigestRun, EventDetail, JobResponse, ManualEventDraft, MessagePage, MutationResponse,
   NewsCatalogResponse, NewsEventResponse, NewsEventSort, NotificationPolicy, NotificationSettings, OutboxResponse, OutboxStatus, ReminderOccurrence,
-  ReminderResponse, RevisionResponse, SocialSnapshot, SourceHealth, SourceReport, SourceTestResult, StatusResponse, TodayResponse, Verdict,
+  ReminderPreview, ReminderResponse, RevisionResponse, SocialSnapshot, SourceHealth, SourceReport, SourceTestResult, StatusResponse, TodayResponse, Verdict,
   WeatherAlertSettings, WeatherPlace, WeatherPlaceResolution, WeatherProvider, WeatherProviderChannel, WeatherProviderPoliciesResponse, WeatherStatus,
   WeatherSubscription,
 } from './types'
@@ -178,6 +178,9 @@ export class AdminApi {
     return this.request(`/api/users/${id}/revoke-sessions`, { method: 'POST', body: '{}' })
   }
   reminders(): Promise<ReminderResponse> { return this.request('/api/reminders') }
+  previewReminder(text: string, timezone: string): Promise<{ preview: ReminderPreview }> {
+    return this.request('/api/reminders/preview', { method: 'POST', body: JSON.stringify({ text, timezone }) })
+  }
   reminderOccurrence(id: number): Promise<{ occurrence: ReminderOccurrence }> {
     return this.request(`/api/reminders/occurrences/${id}`)
   }

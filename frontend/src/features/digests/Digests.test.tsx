@@ -5,7 +5,8 @@ import { digest, digestPage } from '../../testing/fixtures'
 import { renderPage } from '../../testing/renderPage'
 import { DigestPage } from './DigestReader'
 import { DigestsPage } from './DigestsPage'
-import { citedSummary, representativeReports } from './digestModel'
+import { citedText, digestBlocks } from '../../shared/digestText'
+import { representativeReports } from './digestModel'
 
 const now = Math.floor(Date.now() / 1000)
 
@@ -44,9 +45,30 @@ describe('digests', () => {
     expect(screen.getByText(/2 个来源里有 1 个这一天工作正常/)).toBeVisible()
   })
 
+  it('says what is new since the owner last read about it, and what is doubtful', async () => {
+    renderPage(<DigestPage digestKey="daily:2026-12-27" />, { digest: vi.fn().mockResolvedValue({ digest: digest(now) }) })
+    await screen.findByRole('article', { name: '日报内容' })
+    const followed = document.getElementById('item-1')!
+    expect(followed).toHaveTextContent('Missile Hits Riyadh, Two Dead')
+    expect(followed).toHaveTextContent('新进展沙特宣布关闭北部领空，双方仍在互相攻击。上次告诉你的是：胡塞武装向沙特发射导弹')
+    expect(followed).not.toHaveTextContent('一方说法')
+    expect(document.getElementById('item-4')).toHaveTextContent('目前只有一方说法，还没有得到证实')
+    // Entries nobody reviewed simply show their summary.
+    expect(document.getElementById('item-5')).toHaveTextContent('明年起各国按人口分担申请人。')
+  })
+
+  it('reads the summaries of the AI and the free prose of older digests', () => {
+    const points = digestBlocks('一句话说完今天。\n【中东】冲突扩大。 [1][4]\n【经济】利润回升。 [2]', 5)
+    expect(points.map(({ kind, title }) => [kind, title])).toEqual([['lead', null], ['point', '中东'], ['point', '经济']])
+    expect(points[1]!.parts).toEqual([{ text: '冲突扩大。' }, { cites: 1 }, { cites: 4 }])
+    const prose = digestBlocks('【安全与出行】两条材料共同凸显风险。[2][4]\n\n另有一段没有标题的话。[3]', 5)
+    expect(prose.map(({ kind, title }) => [kind, title])).toEqual([['point', '安全与出行'], ['text', null]])
+    expect(digestBlocks('本期共 12 条，按重要程度排列。', 12)).toEqual([{ kind: 'text', title: null, parts: [{ text: '本期共 12 条，按重要程度排列。' }] }])
+  })
+
   it('turns only real citations into links', () => {
-    expect(citedSummary('开头[1][3]，中间 [2, 9]，结尾[2、1]。', 3)).toEqual([{ text: '开头' }, { cites: 1 }, { cites: 3 }, { text: '，中间 [2, 9]，结尾' }, { cites: 2 }, { cites: 1 }, { text: '。' }])
-    expect(citedSummary('没有引用', 3)).toEqual([{ text: '没有引用' }])
+    expect(citedText('开头[1][3]，中间 [2, 9]，结尾[2、1]。', 3)).toEqual([{ text: '开头' }, { cites: 1 }, { cites: 3 }, { text: '，中间 [2, 9]，结尾' }, { cites: 2 }, { cites: 1 }, { text: '。' }])
+    expect(citedText('没有引用', 3)).toEqual([{ text: '没有引用' }])
   })
 
   it('names each source once, by its representative report', () => {

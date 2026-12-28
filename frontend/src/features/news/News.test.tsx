@@ -64,7 +64,7 @@ describe('EventPage', () => {
     expect(screen.getByRole('link', { name: /推送过$/ })).toHaveAttribute('href', '/events/1201')
   })
 
-  it.each([['claimed', '只有一方这么说，还没有得到证实'], ['disputed', '各方说法不一致，还在争议中']] as const)('puts %s into plain words', async (certainty, words) => {
+  it.each([['claimed', '目前只有一方说法，还没有得到证实'], ['disputed', '各方说法不一，情况还不清楚']] as const)('puts %s into plain words', async (certainty, words) => {
     const event = eventDetail(now)
     renderPage(<EventPage eventKey="truce" />, { newsEvent: vi.fn().mockResolvedValue({ ...event, brief: { ...event.brief!, certainty } }) })
     expect(await screen.findByText(words)).toBeVisible()

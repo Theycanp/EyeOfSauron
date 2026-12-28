@@ -25,20 +25,3 @@ export function representativeReports(item: DigestItem): ReportView[] {
     link: report.url as string, tier: reportTier(report), relation: report.relation, publisher: report.publisher, title: report.title,
   }))
 }
-
-export type SummaryPart = { text: string } | { cites: number }
-
-/** Splits "……[2][4]" so that every number can be tapped; numbers without an item stay text. */
-export function citedSummary(summary: string, items: number): SummaryPart[] {
-  const parts: SummaryPart[] = []
-  let rest = 0
-  for (const match of summary.matchAll(/\[(\d{1,3}(?:\s*[,，、]\s*\d{1,3})*)\]/g)) {
-    const numbers = (match[1] || '').split(/[,，、]/).map(Number)
-    if (!numbers.every((number) => number >= 1 && number <= items)) continue
-    if (match.index > rest) parts.push({ text: summary.slice(rest, match.index) })
-    parts.push(...numbers.map((cites) => ({ cites })))
-    rest = match.index + match[0].length
-  }
-  if (rest < summary.length) parts.push({ text: summary.slice(rest) })
-  return parts
-}

@@ -295,6 +295,14 @@ section:first-child > .day-heading, .page-stack .day-heading { margin-top: 0; }
 .digest-summary { display: grid; gap: 12px; font-size: 16px; line-height: 1.8; }
 .digest-summary p { white-space: pre-line; }
 .digest-summary h2 { margin-bottom: 2px; font-size: 16px; font-weight: 680; }
+.digest-summary .lead { font-size: 18px; line-height: 1.6; font-weight: 650; }
+.item-original { color: var(--text-faint); }
+.item-news { padding: 8px 12px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--accent-soft); }
+.digest-item > .item-news { color: var(--text); }
+.item-news strong { margin-right: 8px; color: var(--accent); }
+.item-news small { display: block; color: var(--text-soft); }
+.digest-item > .event-certainty { font-size: 14px; }
+.digest-item > .event-certainty.claimed { color: var(--warning); }
 .citation { display: inline-grid; place-items: center; min-width: 22px; height: 22px; margin: 0 2px; padding: 0 5px; border-radius: 7px; color: var(--accent); background: var(--accent-soft); font-size: 13px; font-weight: 700; line-height: 1; text-decoration: none; vertical-align: 1px; }
 .digest-section { display: grid; gap: 10px; margin-top: 10px; }
 .digest-section h2 { display: flex; align-items: baseline; gap: 9px; font-size: 18px; font-weight: 650; }
@@ -326,8 +334,12 @@ section:first-child > .day-heading, .page-stack .day-heading { margin-top: 0; }
 .occurrence { display: grid; gap: 10px; margin-bottom: 20px; padding: 18px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: var(--radius); background: var(--accent-soft); }
 .occurrence h2 { font-size: 21px; line-height: 1.4; }
 .occurrence .loading-state { min-height: 90px; }
-.reminder-ack-section { display: grid; gap: 14px; }
-.reminder-repeat-note { display: block; margin-bottom: 10px; color: var(--text-faint); }
+.waiting { margin-bottom: 14px; border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--accent-soft); }
+.reminder-reading { display: grid; gap: 3px; min-height: 44px; padding: 10px 13px; border-radius: 10px; background: var(--surface-soft); color: var(--text-soft); }
+.reminder-reading.understood { border-left: 3px solid var(--accent); background: var(--accent-soft); color: var(--text); }
+.reminder-reading.understood strong { font-size: 16px; }
+.reminder-reading.understood small { color: var(--text-soft); }
+.reminder-reading.unclear { color: var(--warning); background: var(--warning-soft); font-size: 14px; }
 
 /* Sources */
 .source-line { grid-template-columns: minmax(0, 1fr) 18px; align-items: center; gap: 8px; }

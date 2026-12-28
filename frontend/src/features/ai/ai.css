@@ -23,6 +23,9 @@
 .ai-models li > div { min-width: 0; }
 .ai-models li > div small { display: flex; align-items: center; gap: 7px; margin-top: 4px; color: var(--text-soft); }
 .ai-trial { color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.ai-sample { grid-column: 1 / -1; }
+.ai-sample > summary { min-height: 40px; display: flex; align-items: center; color: var(--text-soft); font-size: 14px; }
+.ai-sample > summary::after { margin-left: 8px; }
 .ai-new { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; }
 .ai-more { margin: 6px 18px 18px; }
 @media (max-width: 640px) {
@@ -30,4 +33,5 @@
   .ai-models li { grid-template-columns: minmax(0, 1fr) auto; }
   .ai-trial:empty { display: none; }
   .ai-trial { grid-column: 1 / -1; grid-row: 2; }
+  .ai-sample > summary { min-height: 44px; }
 }

@@ -29,7 +29,7 @@ function MessageReader({ detail, onVerdict }: { detail: AlertDetailResponse; onV
     <h2 className="reader-title">{alert.title}</h2>
     <p className="reader-when">{shortTime(alert.delivered_at || alert.created_at)}{note && <span className="status-pill warning">{note}</span>}</p>
     {alert.message && alert.message !== alert.title && <p className="reader-text">{alert.message}</p>}
-    {event ? <EventContent event={event} reason={reason && !saysTheSame(reason, alert.message) ? reason : null} currentMessage={alert.id} onVerdict={onVerdict} />
+    {event ? <EventContent event={event} reason={reason && !saysTheSame(reason, alert.message) ? reason : null} doubtTold={/尚未得到证实|说法不一/.test(alert.message)} currentMessage={alert.id} onVerdict={onVerdict} />
       : detail.observation ? <OriginalReport detail={detail} /> : null}
     {weather ? <><WeatherForecast /><Link className="button subtle wide" href={hrefTo('weather')}><CloudSun size={17} />天气页</Link></> : !event && <Onward detail={detail} />}
   </article>

@@ -11,11 +11,11 @@ function model(model_id: string, changes: Partial<AiModel> = {}): AiModel {
   return { model_id, display_name: model_id, kind: 'text', available: true, first_seen_at: now - 90 * 86400, last_seen_at: now, failures: 0, blocked_until: 0, error_kind: null, error: null, last_ok_at: now - 60, last_failed_at: null, trial: null, ...changes }
 }
 const snapshot: AiSnapshot = {
-  settings: { review_pushes: true, review_digest: true, link_events: false, sort_hot_topics: true, daily_calls: 1500, models: {} },
+  settings: { triage_headlines: true, review_pushes: true, review_digest: true, link_events: false, sort_hot_topics: true, daily_calls: 1500, models: {} },
   revision: 4, catalogue_at: now, server_time: now, links: { checked: 50, same: 6 }, waiting_review: 0,
   models: [model('gpt-6-luna'), model('gpt-7-luna', { first_seen_at: now - 86400, last_ok_at: null }), model('gpt-6.1-sol', { blocked_until: now + 600, error_kind: 'quota' }), model('gpt-image-2', { kind: 'image' }), model('gpt-5-old', { available: false })],
   families: [{ value: 'latest:luna', family: 'luna', current: 'gpt-7-luna' }, { value: 'latest:sol', family: 'sol', current: 'gpt-6.1-sol' }],
-  tasks: { review: { default: ['gpt-6-luna', 'gpt-6.1-sol'], resolved: ['gpt-6-luna', 'gpt-6.1-sol'] }, link: { default: ['gpt-6-luna'], resolved: ['gpt-6-luna'] }, social: { default: ['gpt-6-luna'], resolved: ['gpt-6-luna'] }, digest: { default: ['gpt-6.1-sol'], resolved: ['gpt-6.1-sol'] } },
+  tasks: { triage: { default: ['gpt-6-luna'], resolved: ['gpt-6-luna'] }, review: { default: ['gpt-6-luna', 'gpt-6.1-sol'], resolved: ['gpt-6-luna', 'gpt-6.1-sol'] }, link: { default: ['gpt-6-luna'], resolved: ['gpt-6-luna'] }, social: { default: ['gpt-6-luna'], resolved: ['gpt-6-luna'] }, digest: { default: ['gpt-6.1-sol'], resolved: ['gpt-6.1-sol'] } },
   gateway: { failures: 0, blocked_until: 0, kind: null, error: null, last_ok_at: now - 60, last_failed_at: null },
   usage: [{ budget_day: '2027-01-15', purpose: 'link', model: 'gpt-6-luna', calls: 12, items: 40, failed: 1, input_tokens: 900, output_tokens: 80, average_ms: 2400 }],
 }
@@ -86,6 +86,24 @@ describe('AiPage', () => {
     aiJob.mockResolvedValue({ job: { id: 'j2', status: 'succeeded', result: { tested_at: now, duration_ms: 90, error_kind: 'quota', error: 'x' } } })
     await userEvent.click(screen.getByRole('button', { name: '试用 gpt-7-luna' }))
     expect(await screen.findByText('gpt-7-luna：试用失败：额度用完')).toBeInTheDocument()
+  })
+
+  it('can switch the first look at headlines off', async () => {
+    const { api, saveAi } = client()
+    renderPage(<AiPage />, api)
+    await userEvent.click(await screen.findByLabelText('启用初筛'))
+    await userEvent.click(screen.getByRole('button', { name: '保存 AI 设置' }))
+    await waitFor(() => expect(saveAi).toHaveBeenCalledWith({ ...snapshot.settings, triage_headlines: false }, 4))
+  })
+
+  it('shows how a tried model writes a digest', async () => {
+    const trial = { tested_at: now, duration_ms: 4200, review_right: 11, review_total: 12, link_right: 14, link_total: 15, digest_sample: '今天有两件大事。\n【央行】日本加息。 [1]\n【贸易】休战延长。 [2][3]' }
+    renderPage(<AiPage />, client({ ...snapshot, models: [model('gpt-6-luna', { trial })] }).api)
+    await userEvent.click(await screen.findByText('看它写的日报综述'))
+    expect(screen.getByRole('heading', { name: '央行' })).toBeVisible()
+    expect(screen.getByText('休战延长。')).toBeVisible()
+    // The sample is about an invented day; its numbers lead nowhere.
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
   it('says that rules take over while the gateway rests and can retry at once', async () => {

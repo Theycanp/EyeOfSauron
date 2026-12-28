@@ -56,6 +56,24 @@ describe('the page behind a notification', () => {
     expect(await screen.findByRole('link', { name: '打开相关页面' })).toHaveAttribute('href', '/digests/daily%3A2026-12-27')
   })
 
+  it.each([['attention.morning', 'news', '昨夜要闻：利雅得遭导弹袭击 等 2 条'], ['system.absence', 'system', 'EOS 停了 3 小时，刚恢复'], ['system.channel_recovery', 'system', '通知中断了 2 小时，已恢复'], ['digest.late', 'system', '今天的日报还没有写出来']])('shows title and message of %s and nothing it does not have', async (rule, category, title) => {
+    const plain = { ...sourceAlert(now), incident: null }
+    open({ ...plain, alert: { ...plain.alert, rule_id: rule, notification_category: category, title, message: '· 第一条\n· 第二条' } })
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible()
+    expect(screen.getByText(/第一条/)).toBeVisible()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /该推：/ })).not.toBeInTheDocument()
+  })
+
+  it('tells a doubt once although both the message and the event carry it', async () => {
+    const detail = newsAlert(now)
+    open({ ...detail, alert: { ...detail.alert, title: '续报：中美同意将贸易休战延长六个月', message: '新进展：双方互换了文本。\n为关税谈判争取时间，直接影响两国贸易。\n目前只有一方说法，尚未得到证实。\n来源：Reuters' },
+      event: { ...detail.event!, brief: { ...detail.event!.brief!, certainty: 'claimed' }, pushed: [{ id: 1100, title: '中美同意将贸易休战延长六个月', at: now - 90000 }, { id: 1150, title: '续报：中美同意将贸易休战延长六个月', at: now - 80000 }, { id: 1160, title: '续报：美方公布清单', at: now - 70000 }] } })
+    expect(await screen.findByRole('heading', { name: '续报：中美同意将贸易休战延长六个月' })).toBeVisible()
+    expect(screen.getAllByText(/一方说法/)).toHaveLength(1)
+    expect(screen.getAllByRole('link', { name: /推送过|续报过/ }).map((link) => link.textContent?.replace(/^.*\d\d:\d\d /, ''))).toEqual(['推送过', '续报过', '续报过：美方公布清单'])
+  })
+
   it('shows the original where no event is known', async () => {
     open({ ...report, documents: [document('excerpt', 'Saved excerpt.')], content_fetch: { status: 'dead', failure_kind: 'http_403', attempts: 1, updated_at: now } })
     const original = within(await screen.findByRole('region', { name: '原文' }))
