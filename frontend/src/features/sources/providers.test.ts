@@ -16,13 +16,32 @@ describe('source provider registry', () => {
     expect(saved.settings?.article_url_prefixes).toEqual(feed.article_url_prefixes)
     expect(saved.settings?.timezone).toBe('Asia/Tokyo')
   })
-  it('opens a typed quick-add draft without another type-selection state', () => {
-    const draft = createSourceDraft('rss', 'typed')
+  it('lets importance decide about news, and only makes a rule for words that were asked for', () => {
+    const entry = { id: 'cna', publisher: 'CNA', content_policy: 'feed_metadata_and_original_link_only' } as NewsCatalogEntry
+    const feed: NewsCatalogFeed = { id: 'world', label: 'World', section: 'News', url: 'https://example.com/feed.xml', allowed_hosts: ['example.com'] }
+    const draft = catalogSourceDraft(entry, feed, [])
+    expect(serializeSimpleRule(draft, serializeSource(draft))).toBeNull()
+    // A word to leave out is no wish to be told about everything else.
+    draft.excludes = 'podcast'
+    expect(serializeSimpleRule(draft, serializeSource(draft))).toBeNull()
+    draft.keywords = 'ceasefire'
+    const rule = serializeSimpleRule(draft, serializeSource(draft))
+    expect(rule?.source_ids).toEqual(['cna_world'])
+    expect(rule?.patterns?.map((pattern) => pattern.regex)).toEqual(['(?i)(?:ceasefire)', '(?i)(?:podcast)'])
+    for (const kind of ['official_list', 'hot_board'] as const) expect(serializeSimpleRule(createSourceDraft(kind), { id: 'x', kind })).toBeNull()
+  })
+
+  it('still notifies about every video of a channel, which nothing else judges', () => {
+    const draft = { ...createSourceDraft('youtube'), publisher: 'Channel', target: 'UC1234567890123456789012' }
+    expect(serializeSimpleRule(draft, serializeSource(draft))?.patterns?.[0]?.regex).toBe('.')
+  })
+
+  it('starts a draft with the defaults of its kind', () => {
+    const draft = createSourceDraft('rss')
     expect(draft.kind).toBe('rss')
-    expect(draft.entryMode).toBe('typed')
     expect(draft.section).toBe('News')
     expect(draft.enabled).toBe(true)
-    expect(createSourceDraft('x', 'typed').enabled).toBe(false)
+    expect(createSourceDraft('x').enabled).toBe(false)
   })
 
   it('preserves unknown source and provider settings during visual edits', () => {
@@ -67,6 +86,7 @@ describe('source provider registry', () => {
     const source: ManagedSource = { id: 'news', kind: 'rss', publisher: 'News', section: 'News', url: 'https://example.com/feed.xml' }
     const draft = editSourceDraft(source, { id: 'shared', kind: 'weighted_text', source_ids: ['news', 'other_news'] })
     draft.notificationMode = 'simple'
+    draft.keywords = 'urgent'
     expect(() => serializeSimpleRule(draft, serializeSource(draft))).toThrow('多个来源共享')
   })
 
@@ -95,7 +115,7 @@ describe('source provider registry', () => {
   })
 
   it('serializes and preserves the explicit RSS content policy', () => {
-    const draft = createSourceDraft('rss', 'typed')
+    const draft = createSourceDraft('rss')
     draft.publisher = 'Official agency'
     draft.target = 'https://official.example/feed.xml'
     draft.contentPolicy = 'public_document_full_text'

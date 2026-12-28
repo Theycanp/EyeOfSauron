@@ -13,27 +13,31 @@ export interface ProviderDefinition {
 }
 
 export const providerRegistry: Record<SourceKind, ProviderDefinition> = {
-  host: { kind: 'host', label: '主机健康', description: '磁盘、内存、负载和关键服务', defaultSection: 'Host', targetLabel: '检查路径', targetHint: '以服务账户只读检查；未知状态不会当作恢复。', icon: Server },
-  official_list: { kind: 'official_list', label: '官方公告', description: '没有 RSS 的政府及公共机构公告', defaultSection: 'Policy', targetLabel: '官方公告列表地址', targetHint: '只提取指定目录下带日期的公告链接；网站改版或列表为空会报告异常。', icon: Rss },
+  host: { kind: 'host', label: '主机健康', description: '磁盘、内存、负载和关键服务', defaultSection: 'Host', targetLabel: '检查路径', targetHint: '只检查，不会改动任何东西。', icon: Server },
+  official_list: { kind: 'official_list', label: '官方公告', description: '没有 RSS 的政府及公共机构公告', defaultSection: 'Policy', targetLabel: '官方公告列表地址', targetHint: '只提取指定目录下带日期的公告链接；网站改版或列表变空时会告诉你。', icon: Rss },
   hot_board: { kind: 'hot_board', label: '平台热榜', description: '社会热点的来源，从目录里添加', defaultSection: '热榜', targetLabel: '热榜地址', targetHint: '每个平台的格式不同，只能从目录添加。', icon: Flame },
   rss: { kind: 'rss', label: 'RSS / Atom', description: '新闻网站、博客和公告', defaultSection: 'News', targetLabel: '官方 RSS / Atom 地址', targetHint: '只接受 HTTPS；付费墙来源只保存标题、摘要和链接。', icon: Rss },
   youtube: { kind: 'youtube', label: 'YouTube', description: '频道发布新视频时提醒', defaultSection: 'Videos', targetLabel: 'YouTube 频道 ID', targetHint: '使用 UC 开头的稳定频道 ID，不使用显示名或 @handle。', icon: Video },
   x: { kind: 'x', label: 'X 账号', description: '指定账号发布内容时提醒', defaultSection: 'Social', targetLabel: 'X 账号数字 ID', targetHint: '使用平台数字 user ID，避免账号改名后监控错人。', icon: AtSign },
-  market: { kind: 'market', label: '股票', description: '美股价格或成交量异动', defaultSection: 'Markets', targetLabel: '股票代码', targetHint: '当前 Alpaca 适配器适合美股和美股 ETF。', icon: TrendingUp },
+  market: { kind: 'market', label: '股票', description: '美股价格或成交量异动', defaultSection: 'Markets', targetLabel: '股票代码', targetHint: '适合美股和美股 ETF。', icon: TrendingUp },
   imap: { kind: 'imap', label: '邮箱', description: '符合搜索条件的新邮件', defaultSection: 'Inbox', targetLabel: 'IMAP 主机', targetHint: '凭据通过服务器环境变量提供，不在这里保存密码。', icon: Mail },
 }
 
-// A hot list needs a parser written for it, so it cannot be added by address.
-export const providerList = Object.values(providerRegistry).filter((item) => item.kind !== 'hot_board')
+/** What can be added by hand. A hot list needs a parser written for it, so it only comes from the catalogue. */
+export const usualKinds: SourceKind[] = ['rss', 'official_list', 'host']
+export const otherKinds: SourceKind[] = ['youtube', 'x', 'market', 'imap']
 
-export type SourceEntryMode = 'generic' | 'typed' | 'edit'
+/** Kinds whose items are judged as news: they reach the phone because they matter, not because they arrived. */
+export function judgedAsNews(kind: SourceKind): boolean {
+  return kind === 'rss' || kind === 'official_list' || kind === 'hot_board'
+}
+
 export type NotificationMode = 'preserve' | 'simple'
 export type ContentPolicy = 'feed_metadata_and_original_link_only' | 'feed_full_text_allowed' | 'public_document_full_text'
 
 export interface SourceDraft {
-  entryMode: SourceEntryMode
   editing: boolean
-  kind: SourceKind | null
+  kind: SourceKind
   id: string
   publisher: string
   section: string
@@ -74,14 +78,13 @@ function generatedId(): string {
   return `source_${Date.now().toString(36)}`
 }
 
-export function createSourceDraft(kind: SourceKind | null, entryMode: SourceEntryMode = 'generic'): SourceDraft {
+export function createSourceDraft(kind: SourceKind): SourceDraft {
   return {
-    entryMode,
     editing: false,
     kind,
     id: generatedId(),
     publisher: '',
-    section: kind ? providerRegistry[kind].defaultSection : '',
+    section: providerRegistry[kind].defaultSection,
     enabled: kind !== 'x' && kind !== 'market' && kind !== 'imap',
     target: '',
     maxContentAgeSeconds: 0,
@@ -126,8 +129,8 @@ export function isSourceKind(value: string): value is SourceKind {
 }
 
 export function editSourceDraft(source: ManagedSource, rule: ManagedRule | null): SourceDraft {
-  if (!isSourceKind(source.kind)) throw new Error(`普通表单尚不支持 ${source.kind} 来源`)
-  const draft = createSourceDraft(source.kind, 'edit')
+  if (!isSourceKind(source.kind)) throw new Error(`这种来源（${source.kind}）只能在“设置”的高级 JSON 里改`)
+  const draft = createSourceDraft(source.kind)
   const settings = source.settings || {}
   draft.editing = true
   draft.id = source.id
@@ -182,13 +185,7 @@ export function editSourceDraft(source: ManagedSource, rule: ManagedRule | null)
   return draft
 }
 
-export function chooseProvider(draft: SourceDraft, kind: SourceKind): SourceDraft {
-  const fresh = createSourceDraft(kind, draft.entryMode)
-  return { ...fresh, id: draft.id, publisher: draft.publisher, enabled: draft.enabled }
-}
-
 function baseSource(draft: SourceDraft): ManagedSource {
-  if (!draft.kind) throw new Error('请先选择来源类型')
   const original: JsonRecord = draft.originalSource || draft.templateSource
     ? structuredClone(draft.originalSource || draft.templateSource || {})
     : {}
@@ -264,12 +261,14 @@ export function serializeSource(draft: SourceDraft): ManagedSource {
   return source
 }
 
+/** The rule that notifies past the judgement of importance; news sources only get one for words the owner asked for. */
 export function serializeSimpleRule(draft: SourceDraft, source: ManagedSource): ManagedRule | null {
   if (draft.notificationMode === 'preserve') return null
   if (draft.originalRule && (draft.originalRule.source_ids.length !== 1 || draft.originalRule.source_ids[0] !== source.id)) {
     throw new Error('这条规则由多个来源共享，请在高级规则中修改，以免覆盖其他来源的通知设置。')
   }
   const include = splitWords(draft.keywords)
+  if (!include.length && judgedAsNews(draft.kind)) return null
   const exclude = splitWords(draft.excludes)
   const patterns = [{
     label: include.length ? '关注关键词' : '全部更新',
@@ -314,7 +313,7 @@ function availableCatalogId(entry: NewsCatalogEntry, feed: NewsCatalogFeed, exis
 }
 
 export function catalogSourceDraft(entry: NewsCatalogEntry, feed: NewsCatalogFeed, existingIds: string[]): SourceDraft {
-  const draft = createSourceDraft(entry.source_kind || 'rss', 'typed')
+  const draft = createSourceDraft(entry.source_kind || 'rss')
   const id = availableCatalogId(entry, feed, existingIds)
   const template: ManagedSource = {
     id,

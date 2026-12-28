@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
-import { ApiError, type AdminApi } from '../../shared/api'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SocialSnapshot } from '../../shared/types'
+import { renderPage } from '../../testing/renderPage'
 import { SocialPage } from './SocialPage'
 
 const topic = (topic_id: number, changes: Partial<SocialSnapshot['topics'][number]>): SocialSnapshot['topics'][number] => ({
@@ -15,8 +15,10 @@ const snapshot: SocialSnapshot = {
 }
 
 describe('SocialPage', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/#/social'))
+
   it('separates home from abroad and says where a topic was seen', async () => {
-    render(<SocialPage api={{ social: vi.fn().mockResolvedValue(snapshot) } as unknown as AdminApi} onUnauthorized={vi.fn()} />)
+    renderPage(<SocialPage />, { social: vi.fn().mockResolvedValue(snapshot) })
     const home = await screen.findByRole('region', { name: '国内' })
     expect(within(home).getByText('湖北一超市用猪肉冒充卤牛腱')).toBeInTheDocument()
     expect(within(home).getByText(/知乎热榜 第 8 · 澎湃热榜 第 12/)).toBeInTheDocument()
@@ -29,19 +31,27 @@ describe('SocialPage', () => {
 
   it('filters by category and reloads for another window', async () => {
     const social = vi.fn().mockResolvedValue(snapshot)
-    render(<SocialPage api={{ social } as unknown as AdminApi} onUnauthorized={vi.fn()} />)
+    renderPage(<SocialPage />, { social })
     await userEvent.selectOptions(await screen.findByLabelText('类别'), '医疗健康')
     expect(screen.queryByText('湖北一超市用猪肉冒充卤牛腱')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: '一周' }))
     await waitFor(() => expect(social).toHaveBeenLastCalledWith(168))
   })
 
-  it('explains an empty window and signs out on 401', async () => {
-    const empty = { ...snapshot, topics: [], totals: {} }
-    const { rerender } = render(<SocialPage api={{ social: vi.fn().mockResolvedValue(empty) } as unknown as AdminApi} onUnauthorized={vi.fn()} />)
+  it('never shows the topics of another window than the chosen one', async () => {
+    let answerWeek: (value: SocialSnapshot) => void = () => undefined
+    const social = vi.fn((hours: number) => hours === 168 ? new Promise<SocialSnapshot>((resolve) => { answerWeek = resolve }) : Promise.resolve(snapshot))
+    renderPage(<SocialPage />, { social })
+    await screen.findByRole('region', { name: '国内' })
+    await userEvent.click(screen.getByRole('button', { name: '一周' }))
+    await userEvent.click(screen.getByRole('button', { name: '今天' }))
+    await act(async () => { answerWeek({ ...snapshot, topics: [topic(3, { title: '上周的话题' })] }); await Promise.resolve() })
+    expect(screen.queryByText('上周的话题')).not.toBeInTheDocument()
+    expect(screen.getByText('湖北一超市用猪肉冒充卤牛腱')).toBeInTheDocument()
+  })
+
+  it('explains an empty window', async () => {
+    renderPage(<SocialPage />, { social: vi.fn().mockResolvedValue({ ...snapshot, topics: [], totals: {} }) })
     expect(await screen.findByText('这段时间没有收录社会热点')).toBeInTheDocument()
-    const onUnauthorized = vi.fn()
-    rerender(<SocialPage key="second" api={{ social: vi.fn().mockRejectedValue(new ApiError('expired', 401)) } as unknown as AdminApi} onUnauthorized={onUnauthorized} />)
-    await waitFor(() => expect(onUnauthorized).toHaveBeenCalled())
   })
 })

@@ -1,28 +1,14 @@
-.attention-page { display: grid; gap: 18px; }
-.attention-intro { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.attention-intro p { margin: 0; color: var(--text-soft); line-height: 1.6; }
-.attention-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.attention-facts > div { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
-.attention-facts strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
-.attention-facts span { grid-column: 1 / -1; color: var(--text-soft); font-size: .84rem; }
-.attention-message, .attention-note { margin: 0; color: var(--text-soft); font-size: .88rem; }
-.attention-list { list-style: none; margin: 0; padding: 0; }
-.attention-list li { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 14px 18px; border-top: 1px solid var(--border); }
+.attention-list li { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; align-items: start; padding: 14px 16px; }
+.attention-list li + li { border-top: 1px solid var(--border); }
 .attention-score { display: grid; place-items: center; height: 38px; border-radius: 10px; background: var(--surface-soft); border: 1px solid var(--border); font-weight: 700; font-variant-numeric: tabular-nums; }
 .attention-score.pushed { border-color: var(--accent); color: var(--accent); }
-.attention-copy { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
-.attention-copy p { margin: 0; }
-.attention-copy small { color: var(--text-soft); line-height: 1.5; }
-.attention-list button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); }
-.attention-settings { display: grid; gap: 16px; padding: 4px 18px 18px; }
-.attention-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
-.attention-grid label { display: grid; gap: 6px; align-content: start; }
-.attention-grid small { color: var(--text-soft); line-height: 1.45; }
-.attention-switch { display: flex; align-items: center; gap: 10px; min-height: 32px; }
-.attention-switch input { width: 18px; height: 18px; }
-.event-insight { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--border); }
-.event-insight p { margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 640px) {
-  .attention-list li { grid-template-columns: 40px minmax(0, 1fr); padding: 14px; }
-  .attention-list .row-actions { grid-column: 2; justify-content: flex-start; }
-}
+.attention-copy { display: grid; gap: 5px; min-width: 0; }
+.attention-copy > a { color: var(--text); font-size: 16px; line-height: 1.45; font-weight: 650; text-decoration: none; }
+.attention-copy > a:hover { color: var(--accent); }
+.attention-copy > p { color: var(--text-soft); }
+.attention-copy > small { color: var(--text-faint); }
+.attention-settings { display: grid; gap: 16px; padding: 14px 18px 18px; }
+.attention-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 14px 18px; }
+.attention-grid label { display: grid; gap: 5px; align-content: start; font-size: 14px; font-weight: 600; }
+.attention-grid small { color: var(--text-soft); font-weight: 400; }
+.attention-switch { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; }

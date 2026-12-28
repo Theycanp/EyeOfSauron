@@ -3,8 +3,8 @@ import L from 'leaflet'
 import markerIconUrl from 'leaflet/dist/images/marker-icon.png'
 import markerShadowUrl from 'leaflet/dist/images/marker-shadow.png'
 import { CloudSun, LocateFixed, MapPin, RefreshCw, Search } from 'lucide-react'
-import type { AdminApi } from '../../shared/api'
 import type { WeatherPlace, WeatherStatus, WeatherSubscription } from '../../shared/types'
+import { useConsole, useUnsaved } from '../../shared/console'
 import 'leaflet/dist/leaflet.css'
 
 function delay(ms: number): Promise<void> {
@@ -66,15 +66,16 @@ function WeatherMap({ latitude, longitude, disabled, onPick }: WeatherMapProps) 
 }
 
 interface Props {
-  api: AdminApi
-  canWrite: boolean
   status: WeatherStatus
   onStatus: (value: WeatherStatus) => void
 }
 
 /** Where the forecast is for, and when the morning message comes. */
-export function WeatherPlaceForm({ api, canWrite, status, onStatus }: Props) {
+export function WeatherPlaceForm({ status, onStatus }: Props) {
+  const { api, can } = useConsole()
+  const canWrite = can('settings:write')
   const [draft, setDraft] = useState<WeatherSubscription>(status.subscription)
+  useUnsaved(JSON.stringify(draft) !== JSON.stringify(status.subscription))
   const [query, setQuery] = useState('')
   const [places, setPlaces] = useState<WeatherPlace[]>([])
   const [busy, setBusy] = useState(false)
@@ -163,7 +164,8 @@ export function WeatherPlaceForm({ api, canWrite, status, onStatus }: Props) {
     )
   }
 
-  const refreshAfterSave = async (previousSuccess: number | null, revision: number, locationChanged: boolean) => {
+  /** A new place has no forecast yet; wait for the first one. */
+  const refreshAfterSave = async (revision: number) => {
     setRefreshing(true)
     let refreshed = false
     for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -171,15 +173,14 @@ export function WeatherPlaceForm({ api, canWrite, status, onStatus }: Props) {
       try {
         const value = await api.weather()
         onStatus(value)
-        if (value.subscription.revision === revision && value.latest && value.last_success_at
-            && (locationChanged || !previousSuccess || value.last_success_at > previousSuccess)) {
+        if (value.subscription.revision === revision && value.latest && value.last_success_at) {
           refreshed = true
-          setMessage('天气订阅已更新，已载入最新数据。')
+          setMessage('已保存，并读到了新地点的天气。')
           break
         }
-      } catch { /* 保留保存成功状态，下一次后台轮询会继续取数 */ }
+      } catch { /* It is saved; the next try or the page's own refresh will read it. */ }
     }
-    if (!refreshed) setMessage('天气订阅已保存；新数据仍在后台采集，请稍后刷新页面查看。')
+    if (!refreshed) setMessage('已保存；新地点的天气还没取到，过一会儿会自动出现。')
     setRefreshing(false)
   }
 
@@ -203,10 +204,14 @@ export function WeatherPlaceForm({ api, canWrite, status, onStatus }: Props) {
         || status.subscription.timezone !== response.subscription.timezone
       )
       setDraft(response.subscription)
-      const previousSuccess = status.last_success_at
-      setMessage('天气订阅已保存，正在立即获取新地点天气…')
-      void refreshAfterSave(previousSuccess, response.subscription.revision, locationChanged)
       setPlaces([])
+      if (locationChanged) {
+        setMessage('已保存，正在读取新地点的天气…')
+        void refreshAfterSave(response.subscription.revision)
+      } else {
+        onStatus({ ...status, subscription: response.subscription })
+        setMessage('已保存。')
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '保存失败')
     } finally {
@@ -254,7 +259,7 @@ export function WeatherPlaceForm({ api, canWrite, status, onStatus }: Props) {
       <div className="form-grid two"><label><span>每天早报时间</span><input type="time" value={draft.daily_time} disabled={!canWrite} required onChange={(event) => setDraft({ ...draft, daily_time: event.target.value })} /></label>
         <div className="weather-toggles"><label className="switch-field"><input type="checkbox" checked={draft.daily_enabled} disabled={!canWrite} onChange={(event) => setDraft({ ...draft, daily_enabled: event.target.checked })} /><span><strong>每日早报</strong></span></label>
           <label className="switch-field"><input type="checkbox" checked={draft.alerts_enabled} disabled={!canWrite} onChange={(event) => setDraft({ ...draft, alerts_enabled: event.target.checked })} /><span><strong>天气提醒</strong><small>关闭后只发早报</small></span></label></div></div>
-      <div className="weather-footer"><span>地图只用于选点；地名识别来自和风天气。换地点后会立即重新取数。</span><button className="button primary" type="submit" disabled={busy || selectingLocation || !canWrite}>{busy || selectingLocation ? <RefreshCw className="spin" size={17} /> : <CloudSun size={17} />}{refreshing ? '正在刷新天气…' : '保存天气订阅'}</button></div>
+      <div className="weather-footer"><span>地图只用于选点；地名识别来自和风天气。换地点后会立即重新取数。</span><button className="button primary" type="submit" disabled={busy || selectingLocation || !canWrite}>{busy || selectingLocation ? <RefreshCw className="spin" size={17} /> : <CloudSun size={17} />}{refreshing ? '正在刷新天气…' : '保存地点和早报'}</button></div>
       {error && <div className="form-error" role="alert">{error}</div>}
       {message && <div className="weather-feedback" role="status">{message}</div>}
   </form>

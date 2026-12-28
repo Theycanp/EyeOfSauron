@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { AdminApi, ApiError } from '../../shared/api'
+import { renderPage } from '../../testing/renderPage'
 import type { NotificationSettings } from '../../shared/types'
 import { NotificationTopicsPanel } from './NotificationTopicsPanel'
 
@@ -26,23 +27,20 @@ function setup(canWrite = true) {
   const read = vi.spyOn(api, 'notifications').mockResolvedValue(settings())
   const save = vi.spyOn(api, 'saveNotifications').mockResolvedValue({ revision: 23 })
   const test = vi.spyOn(api, 'testNotificationTopic').mockResolvedValue({ alert_id: 200, queued: true })
-  const saved = vi.fn()
-  const unauthorized = vi.fn()
-  render(<NotificationTopicsPanel api={api} canWrite={canWrite} onUnauthorized={unauthorized} onSaved={saved} />)
-  return { api, read, save, test, saved, unauthorized }
+  renderPage(<NotificationTopicsPanel />, api, { canWrite })
+  return { api, read, save, test }
 }
 
 describe('NotificationTopicsPanel', () => {
   it('saves category muting against the original revision', async () => {
     const user = userEvent.setup()
-    const { save, saved } = setup()
+    const { save } = setup()
     await screen.findByLabelText('天气目的地')
     await user.selectOptions(screen.getByLabelText('天气目的地'), '')
     await user.click(screen.getByRole('button', { name: '保存通知设置' }))
     expect(save.mock.calls[0]?.[0].routes.weather).toBeNull()
     expect(save.mock.calls[0]?.[1]).toBe(22)
-    expect(saved).toHaveBeenCalledOnce()
-    expect(screen.getByText('通知设置已保存')).toBeInTheDocument()
+    expect(await screen.findByText('通知设置已保存')).toBeInTheDocument()
   })
 
   it('keeps unsaved settings after a revision conflict', async () => {
@@ -78,7 +76,7 @@ describe('NotificationTopicsPanel', () => {
     await user.click(screen.getByRole('button', { name: '发送 eos-weather 测试' }))
     expect(test).toHaveBeenCalledWith('eos-weather')
     await waitFor(() => expect(screen.getByRole('link', { name: /查看测试消息/ })).toHaveAttribute('href', '/events/200'))
-    expect(screen.getByRole('status')).toHaveTextContent('测试已排队')
+    expect(screen.getByRole('status')).toHaveTextContent('已向 eos-weather 发出测试消息')
   })
 
   it('does not offer edits or sending tests to non-admin users', async () => {
