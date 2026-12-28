@@ -3,25 +3,22 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import re
-import socket
 import subprocess
 import tempfile
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from enum import StrEnum
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol, Sequence
-from urllib.parse import urljoin, urlsplit
+from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
+from urllib.parse import urlsplit
 
-from .util import decode_http_content
+from .http_fetch import FetchError, fetch_url
 
 
-MAX_DOCUMENT_CHARACTERS = 200_000
+# No reader takes more than the first few thousand characters of a page.
+MAX_DOCUMENT_CHARACTERS = 40_000
 _METHOD_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _BLOCK_TAGS = frozenset({
     "address", "article", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
@@ -138,7 +135,7 @@ def content_host_backoff_seconds(failure_kind: str) -> int:
         return 3600
     if failure_kind == "http_429":
         return 900
-    if failure_kind in {"http_408", "http_425", "dns", "urlerror", "timeouterror", "oserror"}:
+    if failure_kind in {"http_408", "http_425", "dns", "timed_out", "connection", "offline"}:
         return 120
     if re.fullmatch(r"http_5\d\d", failure_kind):
         return 120
@@ -170,7 +167,7 @@ def content_availability(
         if status == "dead":
             if kind in {"http_401", "http_403"}:
                 outcome = "blocked"
-            elif kind in {"empty_content", "invalid_pdf"}:
+            elif kind in {"empty_content", "invalid_pdf", "placeholder"}:
                 outcome = "parser_failed"
             elif kind in {"unsupported_type", "unsupported_pdf"}:
                 outcome = "unsupported"
@@ -203,7 +200,13 @@ def parse_content_policy(value: object) -> ContentPolicy:
 
 def supports_public_document_fetch(url: str) -> bool:
     """Reject links that the bounded text/PDF extractor cannot consume."""
-    path = urlsplit(url).path.casefold().rstrip("/")
+    parsed = urlsplit(url)
+    path = parsed.path.casefold().rstrip("/")
+    # Earthquake pages are empty shells around a script (61 of 61 stored the same
+    # notice), and the Commission prints no fact sheets (41 of 41 were missing).
+    if parsed.hostname == "earthquake.usgs.gov" or (
+            parsed.hostname == "ec.europa.eu" and re.search(r"/presscorner/detail/[a-z]{2}/fs_", path)):
+        return False
     return not any(path.endswith(suffix) for suffix in _UNSUPPORTED_DOCUMENT_SUFFIXES)
 
 
@@ -341,9 +344,8 @@ def _default_pdf_extractor(payload: bytes, timeout_seconds: int) -> str:
         return plain_text(output.read_text(encoding="utf-8", errors="replace"))
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        return None
+_DOCUMENT_TYPES = frozenset({
+    "text/html", "application/xhtml+xml", "text/plain", "application/pdf", "application/xml", "text/xml"})
 
 
 class PublicDocumentFetcher:
@@ -351,130 +353,32 @@ class PublicDocumentFetcher:
 
     def __init__(
         self,
-        opener: object | None = None,
-        resolver: object = socket.getaddrinfo,
+        opener: Any = None,
+        resolver: Any = None,
         pdf_extractor: Callable[[bytes, int], str] = _default_pdf_extractor,
     ) -> None:
-        self._opener = opener or urllib.request.build_opener(_NoRedirect())
+        self._opener = opener
         self._resolver = resolver
         self._pdf_extractor = pdf_extractor
 
-    def _validate_url(self, value: str, allowed_hosts: tuple[str, ...]) -> None:
-        parsed = urlsplit(value)
-        host = (parsed.hostname or "").lower()
-        if (
-            parsed.scheme != "https"
-            or not host
-            or host not in allowed_hosts
-            or parsed.username
-            or parsed.password
-        ):
-            raise ContentFetchError(
-                "document URL is outside the configured HTTPS host allowlist",
-                retryable=False,
-                kind="url_policy",
-            )
-        try:
-            addresses = self._resolver(host, parsed.port or 443, type=socket.SOCK_STREAM)  # type: ignore[operator]
-        except OSError as exc:
-            raise ContentFetchError(
-                "document host resolution failed", retryable=True, kind="dns"
-            ) from exc
-        if not addresses:
-            raise ContentFetchError(
-                "document host resolution returned no addresses", retryable=True, kind="dns"
-            )
-        for item in addresses:
-            if not ipaddress.ip_address(item[4][0]).is_global:
-                raise ContentFetchError(
-                    "document host resolved to a non-public address",
-                    retryable=False,
-                    kind="url_policy",
-                )
-
     def fetch(self, item: ContentFetchWorkItem) -> ContentDocumentDraft:
-        request_spec = item.request
-        current_url = public_document_url(request_spec.url)
-        response = None
-        headers = {
-            "Accept": "text/html, text/plain, application/pdf, application/xml, text/xml;q=0.8",
-            "User-Agent": "Argus/0.13 (public document archiver; contact via source URL)",
-        }
-        for _ in range(6):
-            self._validate_url(current_url, request_spec.allowed_hosts)
-            request = urllib.request.Request(current_url, headers=headers, method="GET")
-            try:
-                response = self._opener.open(request, timeout=request_spec.timeout_seconds)  # type: ignore[attr-defined]
-                break
-            except urllib.error.HTTPError as exc:
-                if exc.code in {301, 302, 303, 307, 308}:
-                    location = exc.headers.get("Location")
-                    if not location:
-                        raise ContentFetchError(
-                            "document redirect omitted Location",
-                            retryable=False,
-                            kind="redirect",
-                        ) from exc
-                    current_url = urljoin(current_url, location)
-                    continue
-                retryable = exc.code in {408, 425, 429} or 500 <= exc.code <= 599
-                raise ContentFetchError(
-                    f"document returned HTTP {exc.code}",
-                    retryable=retryable,
-                    kind=f"http_{exc.code}",
-                ) from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                raise ContentFetchError(
-                    "document request failed", retryable=True, kind=type(exc).__name__.lower()
-                ) from exc
-        else:
-            raise ContentFetchError(
-                "document exceeded the redirect limit", retryable=False, kind="redirect"
-            )
-        if response is None:
-            raise ContentFetchError("document returned no response", retryable=True, kind="empty")
-
-        with response:
-            final_url = response.geturl()
-            self._validate_url(final_url, request_spec.allowed_hosts)
-            media_type = response.headers.get_content_type().lower()
-            allowed_types = {
-                "text/html", "application/xhtml+xml", "text/plain", "application/pdf",
-                "application/xml", "text/xml",
-            }
-            if media_type not in allowed_types:
-                raise ContentFetchError(
-                    f"unsupported document content type: {media_type}",
-                    retryable=False,
-                    kind="unsupported_type",
-                )
-            payload = response.read(request_spec.max_response_bytes + 1)
-            if len(payload) > request_spec.max_response_bytes:
-                raise ContentFetchError(
-                    "document response exceeded the configured size limit",
-                    retryable=False,
-                    kind="size_limit",
-                )
-            try:
-                payload = decode_http_content(
-                    payload, response.headers.get("Content-Encoding", ""),
-                    request_spec.max_response_bytes,
-                )
-            except ValueError as exc:
-                raise ContentFetchError(
-                    str(exc), retryable=False, kind="content_encoding",
-                ) from exc
-            charset = response.headers.get_content_charset()
-
+        wanted = item.request
+        try:
+            answer = fetch_url(
+                public_document_url(wanted.url), wanted.allowed_hosts, limit=wanted.max_response_bytes,
+                timeout=wanted.timeout_seconds, content_types=_DOCUMENT_TYPES, opener=self._opener, resolver=self._resolver,
+                headers={"Accept": "text/html, text/plain, application/pdf, application/xml, text/xml;q=0.8"})
+        except FetchError as exc:
+            raise ContentFetchError(f"document: {exc}", retryable=exc.retryable, kind=exc.kind) from exc
+        media_type = answer.content_type
         if media_type == "application/pdf":
-            if not payload.startswith(b"%PDF-"):
+            if not answer.body.startswith(b"%PDF-"):
                 raise ContentFetchError("document is not a valid PDF", retryable=False, kind="invalid_pdf")
-            body = self._pdf_extractor(payload, request_spec.timeout_seconds)
+            body = self._pdf_extractor(answer.body, wanted.timeout_seconds)
             level = ContentLevel.DOCUMENT
             source_method = "public_pdf"
         else:
-            decoded = _decode_text(payload, charset)
-            body = plain_text(decoded)
+            body = plain_text(_decode_text(answer.body, answer.headers.get_content_charset()))
             level = ContentLevel.FULL_TEXT if media_type in {"text/html", "application/xhtml+xml"} else ContentLevel.DOCUMENT
             source_method = "public_html" if level is ContentLevel.FULL_TEXT else "public_text"
         if len(body.strip()) < 80:
@@ -488,10 +392,91 @@ class PublicDocumentFetcher:
             source_method=source_method,
             body=body[:MAX_DOCUMENT_CHARACTERS],
             media_type="text/plain",
-            canonical_url=final_url,
+            canonical_url=answer.url,
             rights_policy="public_official_document",
             metadata={
-                "original_media_type": media_type, "source_bytes": len(payload),
-                "requested_url": request_spec.url,
+                "original_media_type": media_type, "source_bytes": len(answer.body),
+                "requested_url": wanted.url,
             },
         )
+
+
+# --- from a stored page to the words that matter -------------------------------
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+# Sentences that belong to the site, not to the announcement.
+_SITE_SENTENCE = re.compile(
+    r"cookie|javascript|browser|html5|adobe reader|official website|\.gov website|https://|all rights reserved|copyright|"
+    r"skip to|sign up|subscribe|newsletter|share sensitive|not for distribution|appeared first on|provisional translation|"
+    r"版权所有|网站标识|ICP备|扫一扫|微信|客户端|浏览器|您现在的位置|当前位置|ブラウザ|ダウンロード", re.IGNORECASE)
+_NOTE = re.compile(r"(?:[（(]?注|※|\*|- |notes?:)", re.IGNORECASE)
+_SENTENCE_END = (".", "!", "?", "。", "！", "？", "；", "”", "’", '"', ")", "）", ":", "：")
+
+
+def _squeeze(value: str) -> str:
+    return "".join(character for character in value.casefold() if character.isalnum())
+
+
+def _paragraphs(body: str) -> list[str]:
+    """Lines of a stored text; those a PDF broke in mid-sentence are joined again."""
+    result: list[str] = []
+    for line in body.split("\n\n"):
+        line = " ".join(line.split())
+        if result and line and len(result[-1]) >= 60 and not result[-1].endswith(_SENTENCE_END) and not _CJK.search(result[-1]) \
+                and (line[0].islower() or result[-1].endswith((",", "-", " of", " the", " and", " to", " in"))):
+            result[-1] = f"{result[-1]} {line}"
+        elif line:
+            result.append(line)
+    return result
+
+
+def _is_sentence(line: str) -> bool:
+    if _SITE_SENTENCE.search(line) or _NOTE.match(line) or line.isupper():
+        return False
+    if len(_CJK.findall(line)) * 3 >= len(line):
+        return len(line) >= 30 and (any(mark in line for mark in "。；？！") or line.endswith("："))
+    return len(line) >= 80 and line.count(" ") >= 10 and (line.endswith(_SENTENCE_END) or ". " in line)
+
+
+def _article(body: str, title: str, repeated: Collection[str] = ()) -> list[str]:
+    """The page from its first real paragraph on; empty when there is none.
+
+    Official pages carry up to 750 characters of menu before the first sentence.
+    Menu entries are short and end without a full stop, so the first complete
+    sentence behind the headline is where the announcement begins, unless other
+    pages of the site say the same.
+    """
+    lines = _paragraphs(body)
+    wanted = _squeeze(title)[:60]
+    first = next((index for index, line in enumerate(lines) if len(wanted) >= 6 and wanted in _squeeze(line)), -1)
+    for index in range(first + 1, len(lines)):
+        line = lines[index]
+        if _is_sentence(line) and line not in repeated and not (wanted and wanted in _squeeze(line) and len(line) < len(title) + 40):
+            return lines[index:]
+    return []
+
+
+def lead_text(body: str, title: str, *, other_pages: Sequence[str] = (), limit: int = 500) -> str:
+    """What an announcement says first, as its summary."""
+    repeated = {line for page in other_pages for line in _paragraphs(page)}
+    lead = ""
+    for line in _article(body, title, repeated)[:6]:
+        if lead and (len(lead) >= limit // 3 or line in repeated or not _is_sentence(line)):
+            break
+        lead = f"{lead} {line}".strip()
+    return lead if len(lead) <= limit else lead[:limit - 1].rstrip() + "…"
+
+
+def article_text(body: str, title: str, summary: str = "") -> str:
+    """The stored page without the menu in front of it. A summary taken from the
+    page marks the beginning; otherwise it is looked for again."""
+    lines = _paragraphs(body)
+    said = _squeeze(summary)[:40]
+    start = next((index for index, line in enumerate(lines) if len(said) >= 20 and said in _squeeze(line)), None)
+    return "\n\n".join(lines[start:] if start is not None else _article(body, title)) or body
+
+
+def summary_says_nothing(title: str, summary: str) -> bool:
+    """An empty summary, or one that only repeats the headline."""
+    said = _squeeze(re.sub(r"the post .{0,400}appeared first on .*", "", summary, flags=re.IGNORECASE | re.DOTALL))
+    headline = _squeeze(title)
+    return not said or said in headline or (said.startswith(headline) and len(said) < len(headline) + 12)
