@@ -24,6 +24,7 @@ from .analysis_orchestrator import AnalysisOrchestrator
 from .attention_engine import AttentionEngine
 from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from .content import ContentFetchError, PublicDocumentFetcher
+from .delivery import CHANNEL_FAULTS, CHANNEL_RETRY_SECONDS, late_note
 from .digest import DigestScheduler
 from .event_judge import EventJudge, RoutedEventJudge
 from .event_linker import EventLinker, RoutedLinkJudge
@@ -147,7 +148,9 @@ class ArgusService:
         self.event_pool = EventPoolProjector(database)
         self.attention = AttentionEngine(
             database.attention, self.event_pool, topic=config.ntfy.default_topic,
-            judge=event_judge or (RoutedEventJudge(model_router) if model_router is not None else None))
+            judge=event_judge or (RoutedEventJudge(
+                model_router, reader_says=database.attention.recent_opinions,
+                clock=lambda: datetime.now(database.zone).strftime("%m-%d %H:%M")) if model_router is not None else None))
         self.model_router = model_router
         self.social_desk = SocialDesk(
             database.social, model_router, link_judge=RoutedLinkJudge(model_router) if model_router is not None else None)
@@ -304,13 +307,16 @@ class ArgusService:
         if alert is None:
             return False
         try:
-            await run_network_call(self.notifier.publish, alert)
+            note = late_note(alert.created_at, now, self.database.zone)
+            await run_network_call(self.notifier.publish, replace(alert, message=note + alert.message) if note else alert)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            delay = retry_delay(alert.attempts, self.config.service.max_delivery_retry_seconds)
-            failed_at = now_epoch()
             retryable, failure_kind = delivery_error_details(exc)
+            # A silent server is asked often: the first answer frees everything that waits.
+            ceiling = CHANNEL_RETRY_SECONDS if failure_kind in CHANNEL_FAULTS else self.config.service.max_delivery_retry_seconds
+            delay = retry_delay(alert.attempts, ceiling)
+            failed_at = now_epoch()
             state = self.database.mark_delivery_failure(
                 alert.id,
                 failed_at,
@@ -318,8 +324,6 @@ class ArgusService:
                 exc,
                 retryable=retryable,
                 failure_kind=failure_kind,
-                max_attempts=self.config.service.max_delivery_attempts,
-                max_age_seconds=self.config.service.max_delivery_age_seconds,
             )
             log = LOGGER.error if state == "dead" else LOGGER.warning
             log(
@@ -328,6 +332,7 @@ class ArgusService:
             )
             return False
         self.database.mark_delivered(alert.id, now_epoch())
+        self.database.report_channel_recovery(self.config.ntfy.default_topic, now_epoch())
         LOGGER.info("notification_delivered alert_id=%d topic=%s attempts=%d", alert.id, alert.topic, alert.attempts)
         return True
 

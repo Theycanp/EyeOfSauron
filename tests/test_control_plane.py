@@ -160,7 +160,7 @@ class ControlPlaneTests(unittest.TestCase):
         return claimed
 
     def _failure(self, alert_id: int, now: int, **overrides) -> str:
-        options = dict(retryable=True, failure_kind="http_503", max_attempts=3, max_age_seconds=100)
+        options = dict(retryable=True, failure_kind="remote_transient")
         options.update(overrides)
         return self.database.mark_delivery_failure(alert_id, now, now + 5, "temporary", **options)
 
@@ -175,23 +175,21 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertTrue(self.database.discard_alert(alert.id))
         self.assertIsNone(self.database.get_alert(alert.id))
 
-    def test_transient_delivery_retries_have_attempt_and_age_limits(self) -> None:
+    def test_retries_end_only_when_the_message_is_of_no_use(self) -> None:
         alert = self._claimed_alert()
-        self.assertEqual("pending", self._failure(alert.id, 1001))
-        alert = self.database.claim_due_alert(1006, lease_seconds=30)
-        self.assertEqual("dead", self._failure(alert.id, 1007, max_attempts=2))
-        self.database.retry_alert(alert.id, 2000)
-        self.database.claim_due_alert(2000, lease_seconds=30)
-        self.assertEqual("dead", self._failure(alert.id, 2100))
+        for attempt in range(40):
+            self.assertEqual("pending", self._failure(alert.id, 1001 + attempt * 10))
+            self.assertIsNotNone(self.database.claim_due_alert(1008 + attempt * 10, lease_seconds=30))
+        self.assertEqual("dead", self._failure(alert.id, 1000 + 86400))
 
     def test_manual_retry_restarts_age_budget_and_preserves_original_time(self) -> None:
         alert = self._claimed_alert()
-        self.assertEqual("dead", self._failure(alert.id, 1100))
-        self.database.retry_alert(alert.id, 5000)
-        retried = self.database.claim_due_alert(5000, lease_seconds=30)
+        self.assertEqual("dead", self._failure(alert.id, 90000))
+        self.database.retry_alert(alert.id, 95000)
+        retried = self.database.claim_due_alert(95000, lease_seconds=30)
         self.assertEqual(1000, retried.created_at)
         self.assertEqual(1, retried.attempts)
-        self.assertEqual("pending", self._failure(alert.id, 5001))
+        self.assertEqual("pending", self._failure(alert.id, 95001))
 
     def test_jobs_expire_and_interrupted_jobs_are_terminal(self) -> None:
         expired = self.database.create_admin_job("test_source", {}, "admin", 1000, ttl_seconds=60)

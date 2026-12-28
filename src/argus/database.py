@@ -13,6 +13,7 @@ import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 from .analysis import AnalysisAttempt, InformationAnalysis
 from .coverage_model import CoverageModel
@@ -152,6 +153,8 @@ class Database(OutboxStore, IngestStore):
     def __init__(self, path: Path) -> None:
         self.notification_router: NotificationRouter | None = None
         self.coverage_model: CoverageModel | None = None
+        # The owner's clock: decides what "at night" and "yesterday" mean.
+        self.zone = ZoneInfo("Asia/Shanghai")
         # Broad headline rules that only advise the attention engine. Empty
         # unless the running service has an engine to take that advice.
         self.gated_rules: frozenset[str] = frozenset()

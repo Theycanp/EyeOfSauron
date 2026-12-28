@@ -130,7 +130,7 @@ class DatabaseTests(unittest.TestCase):
         assert claimed is not None
         self.assertEqual(1, claimed.attempts)
         self.database.mark_delivery_failure(
-            claimed.id, NOW, NOW + 10, "temporary failure", retryable=True, failure_kind="transport", max_attempts=12, max_age_seconds=604800)
+            claimed.id, NOW, NOW + 10, "temporary failure", retryable=True, failure_kind="transport")
         self.assertIsNone(self.database.claim_due_alert(NOW + 9, lease_seconds=60))
         retried = self.database.claim_due_alert(NOW + 10, lease_seconds=60)
         self.assertIsNotNone(retried)

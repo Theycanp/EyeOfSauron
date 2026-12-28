@@ -97,6 +97,7 @@ class AttentionReport:
     reasons: tuple[str, ...] = ()
     rule_hint: str | None = None
     notifiable: bool = True
+    casualties: int = 0
 
     @property
     def interruptible(self) -> bool:
@@ -111,6 +112,11 @@ class EventJudgement:
     interrupt: bool
     headline_zh: str
     reason_zh: str
+    # What happened since the reader was last told, and how much that changes:
+    # 0 nothing, 1 a detail, 2 worth knowing, 3 another situation.
+    news_zh: str = ""
+    change: int = 0
+    certainty: str = "confirmed"  # confirmed | claimed | disputed
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +128,8 @@ class RecentPush:
     # Strongest single report the reader was shown; more publishers repeating
     # the same fact later must not count as a new development.
     salience: float = 60.0
+    # How often the reader was told about this event in the last day.
+    times: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,11 +142,35 @@ class AttentionDecision:
     headline: AttentionReport
     # True when only a model opinion is missing before the event could be pushed.
     judgement_useful: bool = False
+    # The reader knows the event; this is about what has changed since.
+    follow_up: bool = False
 
 
 # How far below the confirmed-push line an event may be and still be reviewed.
 REVIEW_MARGIN = 25.0
 _AI_LEVELS = {1: 8.0, 2: 26.0, 3: 46.0, 4: 66.0, 5: 90.0}
+
+
+# A second message about the same event needs a real turn, and some distance.
+FOLLOW_UP_AFTER = 600
+FOLLOW_UPS_A_DAY = 3
+
+
+def toll_exploded(told: int, now_known: int) -> bool:
+    """The reader's picture of a disaster is wrong, not merely out of date."""
+    return now_known >= 10 and (now_known >= 3 * max(1, told) or any(told < mark <= now_known for mark in (100, 1000, 10000)))
+
+
+def reported_tolls(reports: Sequence[AttentionReport], since: int) -> tuple[int, int]:
+    """Highest toll reported up to ``since`` and the one two publishers, or an
+    official source, state afterwards."""
+    before = max((report.casualties for report in reports if report.published_at <= since), default=0)
+    later = sorted((report.casualties for report in reports if report.published_at > since and report.casualties), reverse=True)
+    voices = {report.publisher for report in reports if report.published_at > since and report.casualties > before}
+    official = any(report.source_tier == "primary" and report.casualties > before for report in reports if report.published_at > since)
+    if not later or (len(voices) < 2 and not official):
+        return before, before
+    return before, later[0] if official or len(later) < 2 else later[1]
 
 
 def blended_score(score: float, judgement: EventJudgement | None) -> float:
@@ -175,9 +207,10 @@ def decide_attention(
         score = blended_score(score, judgement)
         reasons.append(f"AI 评估重要度 {judgement.importance}/5")
 
-    def result(outcome: str, reason: str, *, priority: int | None = None, useful: bool = False) -> AttentionDecision:
+    def result(outcome: str, reason: str, *, priority: int | None = None, useful: bool = False,
+               follow_up: bool = False) -> AttentionDecision:
         return AttentionDecision(outcome, round(score, 2), priority, publishers,
-                                 tuple(dict.fromkeys([*reasons, reason])), headline, useful)
+                                 tuple(dict.fromkeys([*reasons, reason])), headline, useful, follow_up)
 
     if not settings.enabled:
         return result("hold", "推送策略已停用")
@@ -203,10 +236,20 @@ def decide_attention(
         # major ones, so that answer raises the bar instead of closing it.
         needed += 8.0
     if previous_push is not None:
-        # The reader already knows; only a much bigger fact is worth a second push.
-        if (score < settings.urgent_score or strongest < previous_push.salience + 15.0
-                or now - previous_push.pushed_at < 3600):
-            return result("suppress", "本事件已推送过")
+        # The reader already knows; only another situation is worth a second push.
+        told, toll = reported_tolls(reports, previous_push.pushed_at)
+        turned = judgement is not None and judgement.change >= 3 and judgement.importance >= 4
+        # Numbers speak for themselves unless a model has read them and disagrees.
+        exploded = toll_exploded(told, toll) and (judgement is None or judgement.change >= 2)
+        unread = judgement is None and any(report.published_at > previous_push.pushed_at for report in fresh)
+        if not turned and not exploded and (score < settings.urgent_score or strongest < previous_push.salience + 15.0):
+            return result("suppress", "本事件已推送过", useful=unread)
+        # A stronger headline alone may be another outlet's wording: give it an hour.
+        if now - previous_push.pushed_at < (FOLLOW_UP_AFTER if turned or exploded else 3600):
+            return result("hold", "刚推送过，稍后再看是否有变化")
+        if previous_push.times > FOLLOW_UPS_A_DAY:
+            return result("suppress", "今天已多次续报")
+        return result("push", "有重大变化", priority=5 if score >= settings.urgent_score else 4, useful=unread, follow_up=True)
     related = max((push for push in recent_pushes
                    if push.similarity >= 0.24 and now - push.pushed_at < settings.story_cooldown_hours * 3600),
                   key=lambda push: push.similarity, default=None)
@@ -223,25 +266,34 @@ def decide_attention(
     return result("push", "达到推送线", priority=priority, useful=useful)
 
 
+UNREVIEWED = "AI 暂不可用，按规则判断"
+_DOUBT = {"claimed": "目前只有一方说法，尚未得到证实。", "disputed": "各方说法不一，情况还不清楚。"}
+
+
 def attention_message(decision: AttentionDecision, reports: Sequence[AttentionReport],
                       judgement: EventJudgement | None = None) -> tuple[str, str]:
-    """Reader-facing title and body: what happened, why it matters, who confirms."""
+    """What the phone shows: what happened, why it matters, how sure it is, who says so."""
     headline = decision.headline
     title = judgement.headline_zh if judgement is not None and judgement.headline_zh else headline.title
+    if decision.follow_up:
+        title = f"续报：{title}"
     publishers = list(dict.fromkeys(report.publisher for report in sorted(
-        reports, key=lambda item: item.published_at) if report.publisher and report.kind != KIND_MEDIA))
+        reports, key=lambda item: item.published_at) if report.publisher and report.kind != KIND_MEDIA)) or [headline.publisher]
     parts = []
     if judgement is not None and judgement.reason_zh:
+        if decision.follow_up and judgement.news_zh:
+            parts.append(f"新进展：{judgement.news_zh}")
         parts.append(judgement.reason_zh)
-        parts.append(f"原题：{headline.title}")
+        if judgement.certainty in _DOUBT:
+            parts.append(_DOUBT[judgement.certainty])
     elif headline.summary:
-        summary = headline.summary.strip()
-        parts.append(summary if len(summary) <= 500 else summary[:499].rstrip() + "…")
-    parts.append("来源：" + "、".join(publishers[:6] or [headline.publisher]))
-    explained = [reason for reason in decision.reasons if reason not in {"达到推送线", "一手来源"} and not reason.startswith("AI 评估")]
-    if explained:
-        parts.append("为什么推送：" + "；".join(explained[:5]))
-    return title[:220], "\n\n".join(parts)
+        summary = " ".join(headline.summary.split())
+        parts.append(summary if len(summary) <= 300 else summary[:299].rstrip() + "…")
+    if judgement is None and UNREVIEWED in decision.reasons:
+        parts.append("（AI 暂时不可用，这条按规则推送，未经核对和翻译）")
+    shown = "、".join(publishers[:4])
+    parts.append(f"来源：{shown}" + (f" 等 {len(publishers)} 家" if len(publishers) > 4 else ""))
+    return title[:220], "\n".join(parts)
 
 
 def with_similarity(pushes: Sequence[RecentPush], similarity: Mapping[str, float]) -> tuple[RecentPush, ...]:

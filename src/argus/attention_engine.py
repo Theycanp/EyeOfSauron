@@ -5,13 +5,15 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Collection, Mapping, Protocol, Sequence
+from zoneinfo import ZoneInfo
 
 from .ai_gateway import MAX_REFUSALS, ask_in_parts
 from .ai_models import AiUnavailable
 from .attention import (
-    AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush, attention_message,
-    decide_attention, with_similarity,
+    UNREVIEWED, AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush, attention_message,
+    decide_attention, reported_tolls, with_similarity,
 )
 from .event_judge import JUDGE_PROMPT, EventJudge, JudgeCandidate
 from .sqlite_attention import SQLiteAttention, StoredJudgement
@@ -21,6 +23,9 @@ from .util import now_epoch
 LOGGER = logging.getLogger("argus.attention")
 REPORT_WINDOW_SECONDS = 24 * 3600
 PUSH_BATCH = 8
+# A pushed event is read again when something new is reported, but not each time.
+FOLLOW_SECONDS = 2700
+JUDGED_REPORTS = 8
 # An event the model skipped is asked about again, but not every few seconds.
 REVIEW_RETRY_SECONDS = 300
 # Added to the push line while a wanted model review cannot be had.
@@ -41,24 +46,45 @@ class _Pending:
     previous: RecentPush | None
 
 
-def judge_candidate(event_key: str, reports: Sequence[AttentionReport], now: int) -> JudgeCandidate:
+def judge_candidate(event_key: str, reports: Sequence[AttentionReport], now: int, *, zone: ZoneInfo = ZoneInfo("Asia/Shanghai"),
+                    known: tuple[str, int] | None = None) -> JudgeCandidate:
+    """The reports a reader would need: the strongest voices and the newest, in order of time."""
+    def when(at: int) -> str:
+        return datetime.fromtimestamp(at, zone).strftime("%m-%d %H:%M")
+
     ranked = sorted(reports, key=lambda item: (-item.salience, -item.published_at, item.observation_id))
-    titles: list[str] = []
-    seen: set[str] = set()
-    for report in ranked:
-        if report.publisher not in seen or len(titles) < 2:
-            titles.append(report.title)
-            seen.add(report.publisher)
+    newest = sorted(reports, key=lambda item: (-item.published_at, item.observation_id))
+    chosen: dict[str, AttentionReport] = {}
+    for group in (newest[:3], ranked):
+        for report in group:
+            if len(chosen) < JUDGED_REPORTS and report.title not in chosen and (
+                    report.publisher not in {item.publisher for item in chosen.values()} or len(chosen) < 5):
+                chosen[report.title] = report
+    lines = sorted(chosen.values(), key=lambda item: (item.published_at, item.observation_id))
+    latest = next((item.summary for item in newest if item.summary), "")
     return JudgeCandidate(
-        event_key, tuple(dict.fromkeys(titles))[:4], next((item.summary for item in ranked if item.summary), ""),
-        tuple(dict.fromkeys(item.publisher for item in ranked)),
-        max(0, (now - max(item.published_at for item in ranked)) // 60), len(reports), ranked[0].salience)
+        event_key, tuple((when(item.published_at), item.publisher, item.title) for item in lines),
+        next((item.summary for item in ranked if item.summary), "") if known is None else latest,
+        tuple(dict.fromkeys(item.publisher for item in ranked)), len(reports),
+        None if known is None else (known[0], when(known[1])), ranked[0].salience)
 
 
-def judgement_is_current(stored: StoredJudgement | None, reports: int, publishers: int, strongest: float) -> bool:
-    """Ask again only when the evidence grew enough to change an editor's mind."""
-    return (stored is not None and publishers <= stored.publishers + 1 and reports < max(4, stored.report_count * 3)
-            and strongest < stored.strongest + 12.0)
+def judgement_is_current(stored: StoredJudgement | None, reports: Sequence[AttentionReport], *, since: int = 0,
+                         told_at: int | None = None, now: int = 0) -> bool:
+    """Ask again when the evidence grew enough to change an editor's mind, or
+    when what was written then may no longer be what is happening."""
+    if stored is None:
+        return False
+    fresh = [item for item in reports if item.fetched_at > stored.judged_at]
+    if not fresh:
+        return True
+    before, after = reported_tolls(reports, stored.judged_at)
+    if after >= max(3, 1.5 * before) or stored.judged_at < since:
+        return False
+    if told_at is not None and now - max(stored.judged_at, told_at) >= FOLLOW_SECONDS:
+        return False
+    return (len({item.publisher for item in reports}) <= stored.publishers + 1 and len(reports) < max(4, stored.report_count * 3)
+            and max(item.salience for item in reports) < stored.strongest + 12.0)
 
 
 class AttentionEngine:
@@ -92,16 +118,21 @@ class AttentionEngine:
         return decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
                                 previous_push=pending.previous, judgement=judgement)
 
-    async def review(self, candidates: Sequence[JudgeCandidate], *, purpose: str) -> Mapping[str, EventJudgement]:
+    async def review(self, events: Mapping[str, Sequence[AttentionReport]], *, purpose: str, now: int) -> Mapping[str, EventJudgement]:
         """One bounded question; any failure leaves the rules in charge."""
-        if self.judge is None or not candidates:
+        if self.judge is None or not events:
             return {}
         judge, gathered = self.judge, {}  # type: ignore[var-annotated]
+        zone = self.repository.database.zone
+        told = self.repository.database.briefs.told(list(events))
+        candidates = [judge_candidate(key, reports, now, zone=zone, known=told.get(key)) for key, reports in events.items()]
+        newest = {key: max(report.published_at for report in reports) for key, reports in events.items()}
 
         async def ask(part: Sequence[JudgeCandidate]) -> Collection[str]:
             judgements, model = await judge.judge(part, purpose=purpose)
             self.repository.save_judgements(
-                judgements, model=model, prompt_version=JUDGE_PROMPT.version, now=now_epoch(),
+                # Dated when the question was put: what arrived since was not in it.
+                judgements, model=model, prompt_version=JUDGE_PROMPT.version, now=now, newest=newest,
                 counts={item.event_key: (item.report_count, len(item.publishers), item.strongest) for item in part})
             gathered.update(judgements)
             return judgements.keys()
@@ -128,15 +159,14 @@ class AttentionEngine:
         if not keys or not settings.review_digest or self.judge is None or not self.judge.ready():
             return
         stored = self.repository.get_judgements(keys)
-        candidates = []
+        events = {}
         for key in keys:
             reports = self.repository.list_attention_reports(key, since=since)
-            publishers = len({report.publisher for report in reports})
-            if reports and not judgement_is_current(
-                    stored.get(key), len(reports), publishers, max(report.salience for report in reports)):
-                candidates.append(judge_candidate(key, reports, now))
-        for offset in range(0, len(candidates), DIGEST_REVIEW_BATCH):
-            await self.review(candidates[offset:offset + DIGEST_REVIEW_BATCH], purpose="digest")
+            if reports and not judgement_is_current(stored.get(key), reports, since=since):
+                events[key] = reports
+        waiting = list(events)
+        for offset in range(0, len(waiting), DIGEST_REVIEW_BATCH):
+            await self.review({key: events[key] for key in waiting[offset:offset + DIGEST_REVIEW_BATCH]}, purpose="digest", now=now)
 
     async def process_once(self, now: int | None = None, *, also: Sequence[str] = ()) -> int:
         """Consider every event that changed; returns the number of pushes queued.
@@ -147,7 +177,9 @@ class AttentionEngine:
         wanted = ai.review_pushes and self.judge is not None
         ready = wanted and self.judge is not None and self.judge.ready()
         changed, reached = self.repository.list_changed_events()
-        keys = list(dict.fromkeys([*changed, *also]))
+        followed = self.repository.list_events_to_follow(
+            since=now - REPORT_WINDOW_SECONDS, now=now, wait=FOLLOW_SECONDS, retry=REVIEW_RETRY_SECONDS)
+        keys = list(dict.fromkeys([*changed, *also, *followed]))
         if not wanted:
             # Review was switched off: what waited for it is decided by the rules.
             keys.extend(key for key in self.repository.list_events_needing_review(
@@ -165,9 +197,11 @@ class AttentionEngine:
             if pending is None:
                 continue
             stored = self.repository.get_judgements([key]).get(key)
-            publishers = len({item.publisher for item in pending.reports})
+            told_at = pending.previous.pushed_at if pending.previous is not None else None
             judgement = stored.judgement if stored is not None and judgement_is_current(
-                stored, len(pending.reports), publishers, max(item.salience for item in pending.reports)) else None
+                stored, pending.reports, told_at=told_at, now=now) else None
+            if judgement is not None and stored is not None and told_at is not None and stored.judged_at <= told_at:
+                judgement = replace(judgement, change=0)  # what it calls new is what the reader was told
             decision = self._decide(pending, now, settings, judgement)
             useful = (wanted and judgement is None and self._refused[key] < MAX_REFUSALS
                       and (decision.judgement_useful or decision.outcome == "push"))
@@ -180,8 +214,7 @@ class AttentionEngine:
         waiting.sort(key=lambda item: -item[1].score)
         for offset in range(0, len(waiting), PUSH_BATCH):
             batch = waiting[offset:offset + PUSH_BATCH]
-            judgements = await self.review(
-                [judge_candidate(item.event_key, item.reports, now) for item, _ in batch], purpose="push")
+            judgements = await self.review({item.event_key: item.reports for item, _ in batch}, purpose="push", now=now)
             for item, _ in batch:
                 judgement = judgements.get(item.event_key)
                 # Earlier members of this batch may just have been pushed, and an
@@ -200,7 +233,7 @@ class AttentionEngine:
     def _record(self, pending: _Pending, decision: AttentionDecision, judgement: EventJudgement | None, now: int,
                 *, unreviewed: bool = False) -> int:
         if unreviewed:
-            decision = replace(decision, reasons=(*decision.reasons, "AI 暂不可用，按规则判断"))
+            decision = replace(decision, reasons=(*decision.reasons, UNREVIEWED))
         title, message = attention_message(decision, pending.reports, judgement)
         alert_id = self.repository.record_decision(
             pending.event_key, decision, now=now, topic=self.topic, title=title, message=message,
