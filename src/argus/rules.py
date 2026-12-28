@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from datetime import datetime
 
 from .config import WeightedTextRuleConfig
 from .event_identity import WeatherEventIdentity, identify_semantic_event, identify_weather_event

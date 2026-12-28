@@ -149,6 +149,7 @@ class WeatherUpgradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.db"
             Database(path).close()
+            load("downgrade_audit_schema").downgrade(path, apply=True)
             self.assertEqual(32, module.downgrade(path, apply=True)["schema"])
             soon = at(0, 0) + 10 * 365 * DAY
             with sqlite3.connect(path) as connection:
@@ -168,6 +169,7 @@ class WeatherUpgradeTests(unittest.TestCase):
                 self.assertEqual([], database.connection.execute("PRAGMA foreign_key_check").fetchall())
             finally:
                 database.close()
+            load("downgrade_audit_schema").downgrade(path, apply=True)
             self.assertEqual({"applied": False, "schema": 33}, {key: module.downgrade(path, apply=False)[key] for key in ("applied", "schema")})
             self.assertTrue(module.downgrade(path, apply=True)["applied"])
             with sqlite3.connect(path) as connection:

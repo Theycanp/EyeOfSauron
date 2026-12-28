@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Mapping, Sequence
-from zoneinfo import ZoneInfo
 
 from .calendar_zh import calendar_context
 from .solar import solar_day, solar_position

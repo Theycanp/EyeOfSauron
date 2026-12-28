@@ -88,7 +88,8 @@ class NotificationTests(unittest.TestCase):
         message = self.database.claim_due_alert(101, 60)
         assert message is not None
         self.assertEqual(("eos-weather", "weather", 1), (message.topic, message.category, message.routing_revision))
-        self.database.mark_retry(message.id, 102, "temporary")
+        self.database.mark_delivery_failure(
+            message.id, 101, 102, "temporary", retryable=True, failure_kind="transport", max_attempts=12, max_age_seconds=604800)
         retry = self.database.claim_due_alert(102, 60)
         assert retry is not None
         self.assertEqual("eos-weather", retry.topic)
