@@ -34,6 +34,13 @@ class OpenMeteoTests(unittest.TestCase):
         self.assertEqual((1.5, 0.2, 30.0, 61), (members[0].hours[0].temperature, members[0].hours[0].precipitation,
                                                 members[0].hours[0].wind_gust, members[0].hours[0].weather_code))
 
+    def test_rain_and_gusts_belong_to_the_hour_that_begins(self) -> None:
+        value = payload(MODELS[:3])
+        value["hourly"][f"precipitation_{MODELS[0]}"] = [float(index) for index in range(48)]
+        members, _ = self.fetch(value)
+        self.assertEqual([1.0, 2.0], [hour.precipitation for hour in members[0].hours[:2]])
+        self.assertIsNone(members[0].hours[-1].precipitation)
+
     def test_missing_models_and_impossible_values_are_left_out(self) -> None:
         value = payload(MODELS[:4])
         value["hourly"][f"temperature_2m_{MODELS[0]}"] = [None] * 48

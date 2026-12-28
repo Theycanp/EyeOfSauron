@@ -73,9 +73,9 @@ the typed astronomy table. Existing records retain their poll-time angle and
 read as noon-unavailable until a fresh sample; the forecast state is unchanged.
 Rollback to code that supports only schema 25 requires its matching backup;
 schema-24 code also requires the matching schema-24 backup.
-QWeather provider health rows are created lazily for optional channels, including
-astronomy; schema 26 expands the provider-kind constraint without fabricating a
-success before the first real response.
+Schema 33 replaces the weather caches of schemas 23 to 26 with readings, forecasts on
+record, messages and channel health; see `WEATHER.md`. The way back to schema 32 is
+`scripts/operations/downgrade_weather_schema.py`, with both services stopped.
 Schema 27 adds reminder acknowledgement settings, one row per scheduled reminder
 occurrence, and an optional outbox-to-occurrence reference. Only the reminder
 repository reads or writes these tables. Existing reminders retain their prior

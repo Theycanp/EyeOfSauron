@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -81,6 +81,16 @@ def daily_notice(subscription: WeatherSubscription, days: Sequence[DayOutlook], 
                          message="\n".join(line for line in lines if line), priority=4 if level >= 2 else 3,
                          tags=("sunny",) if level == 0 else ("warning",),
                          claims=tuple(hazard.key for hazard in mine if hazard.level >= 1))
+
+
+def with_early(daily: WeatherNotice, early: Sequence[WeatherNotice]) -> WeatherNotice:
+    """Put early announcements that are due at the same moment into the morning message."""
+    if not early:
+        return daily
+    lines = [f"⚠ 提前注意：{notice.title.rsplit(' · ', 1)[0]}" for notice in early]
+    claims = tuple(claim for notice in early for claim in notice.claims)
+    return replace(daily, message="\n".join([*lines, daily.message]), level=max(daily.level, *(notice.level for notice in early)),
+                   priority=max(daily.priority, *(notice.priority for notice in early)), claims=daily.claims + claims)
 
 
 def snapshot(subscription: WeatherSubscription, blend: Blend, hazards: Sequence[Hazard],

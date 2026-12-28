@@ -7,7 +7,7 @@ from datetime import date
 from argus.weather import AirHour, AirQuality, WeatherAlertSettings
 from argus.weather_rules import (
     WeatherMemory, early_notices, evening_notice, find_hazards, nowcast_notice, observe, official_covers,
-    official_notices, today_notices, withdrawn_notices,
+    official_notices, today_notices,
 )
 from weather_helpers import HOUR, ZONE, at, nowcast, outlook, warning
 
@@ -114,6 +114,18 @@ class TimingTests(unittest.TestCase):
         off = replace(SETTINGS, evening_enabled=False)
         self.assertIsNone(evening_notice(hazards(items), items, WeatherMemory(), off, PLACE, ZONE, at(0, 21)))
 
+    def test_evening_reminder_of_what_was_announced_early_does_not_ring_louder(self) -> None:
+        items = days(d1=COLD, d2=COLD, d3=COLD)
+        first = evening_notice(hazards(items), items, WeatherMemory(), SETTINGS, PLACE, ZONE, at(0, 20.6))
+        memory = confirmed(hazards(items))
+        # Shortly before and at the evening message there is no separate early one.
+        for hour in (18, 20.6):
+            self.assertEqual([], early_notices(hazards(items), memory, SETTINGS, PLACE, ZONE, at(0, hour)))
+        early_notices(hazards(items), memory, SETTINGS, PLACE, ZONE, at(0, 10))
+        again = evening_notice(hazards(items), items, memory, SETTINGS, PLACE, ZONE, at(0, 20.6))
+        assert first is not None and again is not None
+        self.assertEqual((4, 3), (first.priority, again.priority))
+
     def test_continuing_heat_is_not_repeated_every_evening(self) -> None:
         hot = dict(low=26.0, high=35.5)
         items = days(d0=hot, d1=hot, d2=hot, d3=hot)
@@ -144,7 +156,7 @@ class TimingTests(unittest.TestCase):
         for step in (12, 12.5, 13):
             observe(memory, severe, at(0, step))
         sent = early_notices(severe, memory, SETTINGS, PLACE, ZONE, at(0, 13))
-        self.assertEqual([5], [notice.priority for notice in sent])
+        self.assertEqual([(4, 3)], [(notice.priority, notice.level) for notice in sent])
         self.assertIn("更强", sent[0].message)
 
     def test_heavy_rain_three_days_out_waits(self) -> None:
@@ -157,7 +169,42 @@ class TimingTests(unittest.TestCase):
 
     def test_official_warning_replaces_our_own_for_tomorrow(self) -> None:
         items = hazards(days(d1=dict(wind_gust=70)))
-        self.assertEqual([], early_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 10), frozenset({"wind"})))
+        self.assertEqual([], early_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 10), {"wind": 2}))
+
+    def test_a_milder_official_warning_does_not_hide_our_severe_one(self) -> None:
+        items = hazards(days(d0={**WET, "precipitation": 40.0, "heavy_amount": 60.0, "wet_from": at(0, 15), "low": 10, "high": 20}))
+        self.assertEqual(3, items[0].level)
+        self.assertEqual(1, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 10), {"rain": 1, "thunder": 2})))
+        self.assertEqual([], today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 10), {"rain": 3}))
+
+    def test_yesterdays_wind_does_not_hide_todays(self) -> None:
+        items = hazards(days(d0=dict(wind_gust=70)))
+        memory = confirmed(items)
+        memory.told["wind:2026-12-27"] = {"level": 2, "at": at(-1, 7), "kind": "wind", "date": "2026-12-27"}
+        self.assertEqual(1, len(today_notices(items, memory, SETTINGS, PLACE, ZONE, at(0, 10))))
+
+    def test_several_days_are_one_message(self) -> None:
+        hot = dict(low=26.0, high=38.0)
+        items = hazards(days(d0=dict(low=20, high=30), d1=hot, d2=hot, d3={**hot, "wind_gust": 70}))
+        sent = early_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 10))
+        self.assertEqual(["明天（周二）高温 38℃，之后还有 · 昌平"], [notice.title for notice in sent])
+        self.assertIn("周四（12月31日）：阵风", sent[0].message)
+
+    def test_near_rain_is_told_here_when_the_minute_forecast_is_away(self) -> None:
+        items = hazards(days(d0={**WET, "wet_from": at(0, 15), "wet_until": at(0, 18), "low": 5, "high": 12}))
+        self.assertEqual(1, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5), minute_rain=False)))
+
+    def test_before_the_morning_message_only_severe_weather_is_told(self) -> None:
+        snow = {**WET, "wet_from": at(0, 3), "wet_until": at(0, 8), "snow_probability": 100}
+        for amount, count in ((3.0, 0), (12.0, 1)):
+            items = hazards(days(d0={**snow, "snow_amount": amount, "precipitation": amount}))
+            with self.subTest(amount=amount):
+                self.assertEqual(count, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 1), minimum_level=3)))
+
+    def test_evening_time_close_to_midnight_still_works(self) -> None:
+        items = days(d1=WET)
+        late = replace(SETTINGS, evening_time="23:59")
+        self.assertIsNotNone(evening_notice(hazards(items), items, WeatherMemory(), late, PLACE, ZONE, at(0, 23.99)))
 
     def test_same_day_change_is_told_once_and_not_what_was_told_already(self) -> None:
         items = hazards(days(d0={**WET, "wet_from": at(0, 15), "wet_until": at(0, 18), "low": 5, "high": 12}))
@@ -170,18 +217,6 @@ class TimingTests(unittest.TestCase):
         self.assertEqual([], today_notices(items, told, SETTINGS, PLACE, ZONE, at(0, 10)))
         # Within the hour the minute forecast is better informed.
         self.assertEqual([], today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5)))
-
-    def test_withdrawal_is_quiet_and_needs_three_misses(self) -> None:
-        items = hazards(days(d2=COLD, d3=COLD))
-        memory = confirmed(items)
-        early_notices(items, memory, SETTINGS, PLACE, ZONE, at(0, 10))
-        for step in (11, 11.5):
-            observe(memory, [], at(0, step))
-        self.assertEqual([], withdrawn_notices([], memory, SETTINGS, PLACE, ZONE, at(0, 11.5)))
-        observe(memory, [], at(0, 12))
-        sent = withdrawn_notices([], memory, SETTINGS, PLACE, ZONE, at(0, 12))
-        self.assertEqual([2], [notice.priority for notice in sent])
-        self.assertEqual([], withdrawn_notices([], memory, SETTINGS, PLACE, ZONE, at(0, 12.5)))
 
     def test_memory_survives_a_restart_and_ignores_the_old_format(self) -> None:
         items = hazards(days(d2=COLD, d3=COLD))
@@ -244,6 +279,22 @@ class NowcastTests(unittest.TestCase):
         memory = WeatherMemory(rain={"raining_since": at(0, 9)})
         self.assertIsNone(self.notice(memory, at(0, 10), {0: 0.3, 5: 0.3}, raining=True))
 
+    def test_heavy_rain_minutes_after_light_rain_has_its_own_key(self) -> None:
+        memory, now = WeatherMemory(), at(0, 15)
+        first = self.notice(memory, now, {5: 0.15, 10: 0.2})
+        second = self.notice(memory, now + 300, {5: 1.8, 10: 2.0}, temperature=20)
+        self.assertNotEqual(first.key, second.key)
+
+    def test_a_shower_that_ended_does_not_make_the_next_one_present(self) -> None:
+        notice = self.notice(WeatherMemory(), at(0, 15), {45: 0.3, 50: 0.3}, model_share=60)
+        self.assertEqual("约 45 分钟后下雨 · 昌平", notice.title)
+
+    def test_yesterdays_rain_does_not_hide_todays(self) -> None:
+        memory = WeatherMemory()
+        self.notice(memory, at(0, 10), {0: 0.3, 5: 0.3}, raining=True)
+        self.assertIsNone(self.notice(memory, at(0, 14), {}))
+        self.assertIsNotNone(self.notice(memory, at(1, 10), {0: 0.3, 5: 0.3}, raining=True))
+
     def test_light_rain_at_night_does_not_ring_and_snow_does(self) -> None:
         night = at(0, 2)
         self.assertEqual(2, self.notice(WeatherMemory(), night, {5: 0.1, 10: 0.1, 15: 0.1}, temperature=8).priority)
@@ -279,9 +330,30 @@ class OfficialTests(unittest.TestCase):
         memory, now = self.ready(), at(0, 10)
         self.assertEqual(1, len(self.send(memory, now, warning("city", now, sender="北京市气象台"))))
         self.assertEqual([], self.send(memory, now + 1200, warning("district", now + 1200)))
-        self.assertEqual({"wind"}, official_covers(memory, now + 1200))
+        self.assertEqual({"wind": 2}, official_covers(memory, now + 1200))
         self.assertEqual([], self.send(memory, now + HOUR, warning("x", now + HOUR, message="cancel", supersedes=("city",))))
-        self.assertEqual({"wind"}, official_covers(memory, now + HOUR))
+        self.assertEqual({"wind": 2}, official_covers(memory, now + HOUR))
+        end = self.send(memory, now + 2 * HOUR, warning("y", now + 2 * HOUR, message="cancel", supersedes=("district",)))
+        self.assertEqual(["大风预警已解除 · 昌平"], [notice.title for notice in end])
+        self.assertEqual([], self.send(memory, now + 3 * HOUR, warning("z", now + 3 * HOUR, message="cancel", supersedes=("district",))))
+
+    def test_lightning_and_rainstorm_are_different_warnings(self) -> None:
+        memory, now = self.ready(), at(0, 14)
+        self.send(memory, now, warning("a", now, kind="雷电黄色预警"))
+        sent = self.send(memory, now + 1800, warning("b", now + 1800, kind="暴雨黄色预警"))
+        self.assertEqual(["暴雨黄色预警 · 昌平"], [notice.title for notice in sent])
+        self.assertEqual({"thunder": 2, "rain": 2}, official_covers(memory, now + 1800))
+
+    def test_a_warning_not_told_covers_nothing(self) -> None:
+        memory = WeatherMemory()
+        self.assertEqual([], self.send(memory, at(0, 10), warning("a", at(0, 9))))
+        self.assertEqual({}, official_covers(memory, at(0, 10)))
+
+    def test_renewal_after_the_end_is_news(self) -> None:
+        memory, now = self.ready(), at(0, 10)
+        self.send(memory, now, warning("a", now, hours=6))
+        sent = self.send(memory, now + 7 * HOUR, warning("b", now + 7 * HOUR, message="update", supersedes=("a",)))
+        self.assertEqual(["大风黄色预警 · 昌平"], [notice.title for notice in sent])
 
     def test_upgrade_downgrade_and_end(self) -> None:
         memory, now = self.ready(), at(0, 10)
@@ -294,14 +366,22 @@ class OfficialTests(unittest.TestCase):
         self.assertEqual(("大风预警降为蓝色 · 昌平", 2), (down[0].title, down[0].priority))
         end = self.send(memory, now + 4 * HOUR, warning("e", now + 4 * HOUR, message="cancel", supersedes=("d",)))
         self.assertEqual(("大风预警已解除 · 昌平", 2), (end[0].title, end[0].priority))
-        self.assertEqual(frozenset(), official_covers(memory, now + 4 * HOUR))
+        self.assertEqual({}, official_covers(memory, now + 4 * HOUR))
 
     def test_missing_from_the_list_is_not_an_end_and_repeats_are_silent(self) -> None:
         memory, now = self.ready(), at(0, 10)
         self.send(memory, now, warning("a", now))
         self.assertEqual([], self.send(memory, now + 300))
-        self.assertEqual({"wind"}, official_covers(memory, now + 300))
+        self.assertEqual({"wind": 2}, official_covers(memory, now + 300))
         self.assertEqual([], self.send(memory, now + 600, warning("a", now)))
+
+    def test_warning_carried_over_from_the_old_version_gets_its_name(self) -> None:
+        now = at(0, 10)
+        memory = WeatherMemory(alerts_ready=True, alerts={"w": {
+            "kind": "earlier", "level": 2, "active": True, "announced": True, "expires": now + HOUR, "title": "天气预警"}})
+        self.assertEqual([], self.send(memory, now, warning("w", now - HOUR)))
+        self.assertEqual("大风黄色预警", memory.alerts["w"]["title"])
+        self.assertEqual({"wind": 2}, official_covers(memory, now))
 
     def test_expired_stale_and_future_messages_are_ignored(self) -> None:
         memory, now = self.ready(), at(0, 10)

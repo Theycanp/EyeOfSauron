@@ -133,6 +133,15 @@ class QWeatherTests(unittest.TestCase):
             with self.assertRaises(QWeatherError):
                 self.provider.fetch_alerts(self.subscription)
 
+    def test_one_unreadable_warning_does_not_hide_the_others(self) -> None:
+        good = {"id": "red", "issuedTime": "2026-09-26T07:00Z", "expireTime": None, "messageType": {"code": "alert"},
+                "eventType": {"name": "暴雨"}, "color": {"code": "red"}}
+        with self.reply({"alerts": [{"id": "broken"}, good]}):
+            alerts = self.provider.fetch_alerts(self.subscription)
+        self.assertEqual([("red", 86400)], [(alert.alert_id, alert.expires_at - alert.issued_at) for alert in alerts])
+        with self.reply({"alerts": [{"id": "broken"}]}), self.assertRaises(QWeatherError):
+            self.provider.fetch_alerts(self.subscription)
+
     def reply(self, *payloads: object):  # type: ignore[no-untyped-def]
         return patch.object(self.provider, "_request", side_effect=payloads)
 

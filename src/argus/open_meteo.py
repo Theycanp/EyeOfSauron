@@ -121,12 +121,17 @@ class OpenMeteoProvider:
             raise WeatherProviderError("weather provider hourly times are invalid")
         zone = subscription.zone
         times = [_local_epoch(value, zone) for value in raw_times]
+
+        def following(column: list[Any]) -> list[Any]:
+            """Rain and gusts are published for the preceding hour; move them to where that hour begins."""
+            return [*column[1:], None]
         members = []
         for model in MODELS:
             columns = []
             for variable in _VARIABLES:
                 column = hourly.get(f"{variable}_{model}")
-                columns.append(column if isinstance(column, list) and len(column) == len(times) else [None] * len(times))
+                column = column if isinstance(column, list) and len(column) == len(times) else [None] * len(times)
+                columns.append(following(column) if variable in ("precipitation", "wind_gusts_10m") else column)
             hours = tuple(
                 MemberHour(at, _bounded("temperature_2m", temperature), _bounded("precipitation", rain),
                            _bounded("wind_gusts_10m", gust),

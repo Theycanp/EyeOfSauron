@@ -6,6 +6,7 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from argus.database import Database
 from argus.weather import AirHour, AirQuality, ProviderDay
@@ -228,6 +229,102 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.local.replies["fetch_minutely"] = lambda now: nowcast(now, {20: 0.3, 25: 0.3})
         await self.engine.step()
         self.assertTrue(any("分钟后下雨" in item for item in self.sent()))
+
+    async def test_early_announcement_due_in_the_morning_joins_the_morning_message(self) -> None:
+        self.forecast.members = tuple(member(name, by_day={3: (-16, -6), 4: (-16, -6)}) for name in "abc")
+        self.now = at(0, 5)
+        await self.until(9, step=600)
+        self.assertEqual(["daily"], [item.split(":")[0] for item in self.sent()])
+        message, priority = self.database.connection.execute("SELECT message,priority FROM alerts").fetchone()
+        self.assertIn("提前注意：周四（12月31日）降温", message)
+        self.assertEqual(4, priority)
+
+    async def test_severe_weather_that_appears_at_night_does_not_wait_for_the_morning(self) -> None:
+        self.now = at(0, 0.2)
+        await self.engine.step()
+        rain = {at(0, hour): 12.0 for hour in range(3, 8)}
+        self.forecast.members = tuple(member(name, low=5, high=15, rain=rain) for name in "abc")
+        await self.until(2, step=600)
+        self.assertEqual(["today"], [item.split(":")[0] for item in self.sent()])
+
+    async def test_moving_place_on_the_same_day_brings_a_new_morning_message(self) -> None:
+        self.now = at(0, 9)
+        await self.engine.step()
+        place = self.database.weather.subscription()
+        self.database.weather.update_subscription(
+            {**{key: value for key, value in asdict(place).items() if key != "id"}, "label": "上海", "latitude": 31.2, "longitude": 121.5},
+            actor="owner", now=self.now)
+        self.now += 5
+        await self.engine.step()
+        self.assertEqual(2, len(self.sent()))
+        self.assertIn("上海", self.sent()[1])
+
+    async def test_lost_hourly_air_forecast_keeps_the_last_one(self) -> None:
+        hours = tuple(AirHour(at(1, hour), 240, "重度污染") for hour in range(6))
+        self.local.replies["fetch_air_quality"] = lambda now: AirQuality(now, 90, "良", hours=hours)
+        await self.engine.step()
+        self.local.replies["fetch_air_quality"] = lambda now: AirQuality(now, 95, "良")
+        await self.until(8, step=600)
+        self.assertIn("air:2026-12-29", {f"{item['kind']}:{item['date']}" for item in self.database.weather.status(self.now)["latest"]["hazards"]})
+
+    async def test_official_warning_does_not_wait_for_a_slow_channel(self) -> None:
+        release = asyncio.Event()
+
+        async def call(function: Any, *args: Any) -> Any:
+            if args and getattr(function, "slow", False):
+                await release.wait()
+            return function(*args)
+        slow = lambda *args: (_ for _ in ()).throw(RuntimeError("late"))  # noqa: E731
+        slow.slow = True  # type: ignore[attr-defined]
+        original = self.local.fetch_history
+        self.assertTrue(callable(original))
+        self.local.fetch_history = slow
+        self.engine.call = call
+        self.database.connection.execute("UPDATE weather_state SET hazard_state_json='{\"version\":2,\"alerts_ready\":true}'")
+        self.database.connection.commit()
+        self.local.replies["fetch_alerts"] = (warning("a", self.now, color="red"),)
+        with patch("argus.weather_engine.PATIENCE", 0.05):
+            await self.engine.step()
+            self.assertEqual(["official"], [item.split(":")[0] for item in self.sent()])
+            self.assertEqual([("qweather", "history")], list(self.engine.in_flight))
+            release.set()
+            await self.engine.step()
+        self.assertEqual({}, self.engine.in_flight)
+
+    async def test_switched_off_or_new_channels_are_not_an_outage(self) -> None:
+        self.database.update_weather_provider_policy("qweather", "alerts", enabled=False, interval_seconds=300, daily_budget=100,
+                                                     actor="owner", now=self.now)
+        await self.until(12, step=900)
+        self.assertEqual([], [item for item in self.sent() if item.startswith("outage")])
+
+    async def test_restart_during_an_outage_neither_repeats_it_nor_forgets_the_recovery(self) -> None:
+        await self.until(9, step=600)
+        self.forecast.members = RuntimeError("down")
+        for name in ("fetch_hourly", "fetch_alerts"):
+            self.local.replies[name] = RuntimeError("down")
+        await self.until(13, step=600)
+        self.engine = self.make()
+        await self.until(18, step=600)
+        self.assertEqual(1, len([item for item in self.sent() if item.startswith("outage")]))
+        self.engine = self.make()
+        self.local.replies.clear()
+        self.forecast.members = tuple(member(name) for name in "abc")
+        await self.until(19, step=600)
+        self.assertEqual(1, len([item for item in self.sent() if item.startswith("recovered")]))
+
+    async def test_switching_messages_on_again_catches_up(self) -> None:
+        def switch(on: bool) -> None:
+            place = self.database.weather.subscription()
+            self.database.weather.update_subscription(
+                {**{key: value for key, value in asdict(place).items() if key != "id"}, "alerts_enabled": on}, actor="owner", now=self.now)
+        await self.until(8, step=600)
+        switch(False)
+        self.forecast.members = tuple(member(name, by_day={2: (-16, -6), 3: (-16, -6), 4: (-16, -6)}) for name in "abc")
+        await self.until(10, step=600)
+        self.assertEqual(1, len(self.sent()))
+        switch(True)
+        await self.until(11, step=600)
+        self.assertEqual(["daily", "early"], [item.split(":")[0] for item in self.sent()])
 
     async def test_switch_for_changes_silences_everything_but_the_morning_message(self) -> None:
         place = self.database.weather.subscription()

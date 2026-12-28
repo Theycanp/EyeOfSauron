@@ -31,28 +31,15 @@ Subscribe to the desired topics on the existing ntfy server as the existing
 its token cannot subscribe or access other topics.
 
 Local weather is managed at `/#/weather` on the same public admin origin.
-`GET /api/weather` returns the subscription, last good forecast, last success,
-and failure count. `GET /api/weather/places?q=...` searches locations; both
-require login. `POST /api/weather` needs `settings:write`, same-origin, CSRF,
-and the current weather revision. The two notification toggles can be disabled
-independently without disabling collection. The default location and exact
-alert rules and official-warning coverage limits are in
-`WEATHER.md`. After a weather schema rollout, verify a real `weather_poll_succeeded`
-log line and the Weather page's success timestamp; do not simulate a severe
-weather warning on the production ntfy topic.
-When QWeather is configured, also verify independent `minutely`, `alerts` and
-`astronomy`
-success timestamps and zero unexplained failures. Keep JWT identifiers and the
-private-key path in `/etc/argus/qweather.env` (root:argus 0640), loaded by
-the daemon and admin service (the latter for operator-triggered GeoAPI naming).
+The API, message rules, limits and data are described in `WEATHER.md`. After a
+rollout, check that every enabled channel on the page has a recent success, that the
+present reading is plausible, and that no message was repeated; do not simulate a
+severe warning on the production ntfy topic. Keep JWT identifiers and the private-key
+path in `/etc/argus/qweather.env` (root:argus 0640), loaded by the daemon and by the
+admin service (the latter for operator-triggered place naming).
 Neither service exposes credentials in admin responses. See `WEATHER.md` for
 variable names and `RELEASES.md` for selecting
 the locked, root-owned runtime using `ARGUS_PYTHON`.
-Channel timestamps shown on the Weather page are last successful query times,
-not predicted precipitation times. Astronomy refreshes on local date rollover;
-UTC budget rollover wakes the independent channels without overriding their
-enable switches or budgets. If moon data is missing, check the astronomy
-budget/state and its snapshot date separately from the daily forecast.
 On explicit operator request, `argus weather-test` queues one labelled current
 weather snapshot through the normal outbox. It refuses missing or stale forecasts
 and does not alter the daily/rain alert state; verify delivery in outbox status.
@@ -63,10 +50,8 @@ The Weather page includes per-provider/channel enable, polling interval and UTC
 daily HTTP budget controls. These settings persist immediately without restarting
 Argus or creating a source-config revision. `GET /api/weather/providers` includes
 usage and configuration availability, never credentials; mutations require
-`settings:write`, origin and CSRF checks. Disabled, unconfigured, conditional
-standby and exhausted-budget states are not upstream outages. Open-Meteo air
-quality has its own polling schedule; QWeather hourly fallback is conditional and
-respects a durable cooldown even when the primary forecast repeatedly fails.
+`settings:write`, origin and CSRF checks. Disabled, unconfigured and exhausted-budget
+states are not upstream outages.
 
 The event workspace provides version-scoped fact diagnostics, bounded active-
 version retry/backfill and audited human quality labels. Historical versions are

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Protocol, Sequence
 
@@ -20,20 +20,23 @@ from .weather import (
     WeatherAlertSettings, WeatherNotice, WeatherNowcast, WeatherSubscription, clock_time,
 )
 from .weather_blend import Blend, ForecastMember, blend, daily_extremes
-from .weather_report import daily_notice, snapshot
+from .weather_report import daily_notice, snapshot, with_early
 from .weather_rules import (
-    Hazard, early_notices, evening_notice, find_hazards, nowcast_notice, observe, official_covers, official_notices,
-    today_notices, withdrawn_notices,
+    Hazard, WeatherMemory, early_notices, evening_notice, find_hazards, nowcast_notice, observe, official_covers, official_notices,
+    today_notices,
 )
 
 LOGGER = logging.getLogger(__name__)
 HOUR = 3600
 FRESH_FORECAST = 3 * HOUR
 FRESH_CURRENT = 5400
+FRESH_WET = 2400
 RETRY_FIRST = 30
 # A third of the failed requests fell in the first minute of an hour.
 HOUR_MARGIN = 90
 STALE_NOTICE = 3 * HOUR
+# How long one round waits for slow replies before it uses the ones it has.
+PATIENCE = 5.0
 
 
 class ForecastSource(Protocol):
@@ -107,8 +110,8 @@ class WeatherEngine:
         self.latest = _Latest()
         self.revision: int | None = None
         self.dirty = False
-        self.started_at = clock()
-        self.outage_told = False
+        self.started_at = self.watching_since = clock()
+        self.in_flight: dict[tuple[str, str], tuple[int, asyncio.Task[Any]]] = {}
         self.logged_date = ""
         self.decided_minute = 0
 
@@ -122,15 +125,19 @@ class WeatherEngine:
         now = self.clock()
         self.store.record_weather_provider_availability("open_meteo", configured=True, now=now)
         self.store.record_weather_provider_availability("qweather", configured=self.local is not None, now=now)
-        while not self.stop.is_set():
-            try:
-                await self.step()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("weather_step_failed error=%s", sanitize_error(exc))
-                await self._pause(10)
-            await self._pause(1)
+        try:
+            while not self.stop.is_set():
+                try:
+                    await self.step()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    LOGGER.error("weather_step_failed error=%s", sanitize_error(exc))
+                    await self._pause(10)
+                await self._pause(1)
+        finally:
+            for _, task in self.in_flight.values():
+                task.cancel()
 
     async def _pause(self, seconds: float) -> None:
         try:
@@ -139,22 +146,33 @@ class WeatherEngine:
             pass
 
     async def step(self) -> int:
-        """Poll what is due, then decide. Returns the number of messages queued."""
+        """Ask what is due, take what has arrived, then decide. Returns the number of messages queued."""
         subscription = self.repository.subscription()
         if subscription.revision != self.revision:
             # A new place or schedule: old replies may describe somewhere else.
             self.revision = subscription.revision
             self.latest = _Latest()
+            self.watching_since = self.clock()
             for clock in self.clocks.values():
                 clock.next_at = 0
-        due = self._due_channels(self.clock())
+        for key in self._due_channels(self.clock()):
+            self.in_flight[key] = (subscription.revision, asyncio.create_task(self._poll(subscription, key), name=f"weather:{key[1]}"))
         queued = 0
-        if due:
-            results = await asyncio.gather(*(self._poll(subscription, key) for key in due))
-            arrived = {key: value for key, value in zip(due, results) if value is not None}
-            queued += self._apply(subscription, arrived)
+        arrived: dict[tuple[str, str], Any] = {}
+        if self.in_flight:
+            # A slow channel keeps running; an official warning does not wait for it.
+            await asyncio.wait([task for _, task in self.in_flight.values()], timeout=PATIENCE)
+            for key, (revision, task) in list(self.in_flight.items()):
+                if not task.done():
+                    continue
+                del self.in_flight[key]
+                value = task.result()
+                if value is not None and revision == subscription.revision:
+                    arrived[key] = value
+            if arrived:
+                queued += self._apply(subscription, arrived)
         minute = self.clock() // 60
-        if due or minute != self.decided_minute:
+        if arrived or minute != self.decided_minute:
             self.decided_minute = minute
             queued += self.decide(subscription)
         return queued
@@ -164,7 +182,7 @@ class WeatherEngine:
         due = []
         for key, clock in self.clocks.items():
             policy = policies.get(key)
-            if policy is None or not policy["enabled"]:
+            if policy is None or not policy["enabled"] or key in self.in_flight:
                 continue
             signature = (policy["interval_seconds"], policy["daily_budget"], policy["updated_at"])
             if clock.signature != signature:
@@ -270,20 +288,24 @@ class WeatherEngine:
             latest.days, self.dirty = days, True
         for provider in ("open_meteo", "qweather"):
             if air := arrived.get((provider, "air_quality")):
+                if not air.hours and latest.air is not None and latest.air.source == air.source:
+                    air = replace(air, hours=latest.air.hours)  # The hourly part is a separate request and may fail alone.
                 latest.air, self.dirty = air, True
         notices: list[WeatherNotice] = []
         settings, memory = self.repository.settings(subscription.id), self.repository.memory(subscription.id)
         zone, place = subscription.zone, subscription.place
-        if ("qweather", "alerts") in arrived:
+        # While messages are off nothing is marked as told, so that switching them on catches up.
+        if ("qweather", "alerts") in arrived and subscription.alerts_enabled:
             notices += official_notices(arrived[("qweather", "alerts")], memory, settings, place, zone, now)
         if nowcast := arrived.get(("qweather", "minutely")):
             latest.nowcast = nowcast
             current = self._current(now)
-            notice = nowcast_notice(nowcast, memory, settings, place, zone, now,
-                                    temperature=None if current is None else current.temperature,
-                                    raining=_is_wet(current), model_share=self._share_now(now))
-            if notice is not None and settings.nowcast_enabled:
-                notices.append(notice)
+            if subscription.alerts_enabled and settings.nowcast_enabled:
+                notice = nowcast_notice(nowcast, memory, settings, place, zone, now,
+                                        temperature=None if current is None else current.temperature,
+                                        raining=_is_wet(current, now), model_share=self._share_now(now))
+                if notice is not None:
+                    notices.append(notice)
         if ("qweather", "alerts") not in arrived and nowcast is None:
             return 0
         return self._commit(subscription, notices, memory, now)
@@ -295,8 +317,9 @@ class WeatherEngine:
         settings, memory = repository.settings(subscription.id), repository.memory(subscription.id)
         today = datetime.fromtimestamp(now, zone).date()
         members = self._usable_members(now)
+        notices = self._outage(subscription, memory, now)
         if not members:
-            return self._commit(subscription, self._outage(subscription, now), memory, now)
+            return self._commit(subscription, notices, memory, now)
         memory.prune(today, now)
         since = int(datetime.combine(today - timedelta(31), datetime.min.time(), zone).timestamp())
         temperatures = repository.temperatures(subscription.id, since)
@@ -314,24 +337,25 @@ class WeatherEngine:
             self.dirty = False
             page = {}
         hazards, days = latest.hazards, latest.blend.days
-        notices = self._outage(subscription, now)
+        official = official_covers(memory, now)
+        early = early_notices(hazards, memory, settings, place, zone, now, official) if subscription.alerts_enabled else []
         daily = daily_notice(subscription, days, hazards, past, current, air, latest.days, now)
         daily_date = None
         if daily is not None and self._daily_is_due(subscription, now):
             daily_date = today.isoformat()
-            notices.append(daily)
+            notices.append(with_early(daily, early))
+            early = []
             for hazard in hazards:
                 if hazard.date == daily_date:
                     memory.tell(hazard, now, "daily")
-        official = official_covers(memory, now)
-        weather: list[WeatherNotice] = []
-        if evening := evening_notice(hazards, days, memory, settings, place, zone, now):
-            weather.append(evening)
-        weather += early_notices(hazards, memory, settings, place, zone, now, official)
-        if self._told_today(subscription, today.isoformat(), daily_date):
-            weather += today_notices(hazards, memory, settings, place, zone, now, official, _is_wet(current))
-        weather += withdrawn_notices(hazards, memory, settings, place, zone, now)
-        notices += weather
+        if subscription.alerts_enabled:
+            if evening := evening_notice(hazards, days, memory, settings, place, zone, now):
+                notices.append(evening)
+            notices += early
+            notices += today_notices(
+                hazards, memory, settings, place, zone, now, official, raining=_is_wet(current, now),
+                minute_rain=settings.nowcast_enabled and latest.nowcast is not None and now - latest.nowcast.issued_at < 2400,
+                minimum_level=1 if self._morning_is_over(subscription, now, daily_date) else 3)
         if page is not None:
             page = snapshot(subscription, latest.blend, hazards, current, air, latest.days,
                             issued_at=latest.blend_issued_at, now=now, sources=[member.name for member in members])
@@ -340,10 +364,8 @@ class WeatherEngine:
         self._log_forecasts(subscription, settings, today, now)
         return self._commit(subscription, notices, memory, now, page, daily_date)
 
-    def _commit(self, subscription: WeatherSubscription, notices: Sequence[WeatherNotice], memory: Any, now: int,
+    def _commit(self, subscription: WeatherSubscription, notices: Sequence[WeatherNotice], memory: WeatherMemory, now: int,
                 page: dict[str, Any] | None = None, daily_date: str | None = None) -> int:
-        if not subscription.alerts_enabled:
-            notices = [notice for notice in notices if notice.kind == "daily" or notice.category == "system"]
         queued = self.repository.commit(
             subscription, notices, memory, now=now, topic=self.topic, click_url=self.click_url, credit=self._credit(),
             snapshot=page, daily_date=daily_date)
@@ -389,28 +411,33 @@ class WeatherEngine:
         settled = self.latest.members_at > 0 and (self.local is None or self._current(now) is not None)
         return settled or local >= due + timedelta(minutes=10)
 
-    def _told_today(self, subscription: WeatherSubscription, today: str, daily_date: str | None) -> bool:
-        """Changes are measured against the morning message, once it is out or switched off."""
-        return (not subscription.daily_enabled or daily_date == today
-                or self.repository.last_daily_date(subscription.id) == today)
+    def _morning_is_over(self, subscription: WeatherSubscription, now: int, daily_date: str | None) -> bool:
+        """Changes are measured against the morning message, once it is out, switched off or no longer coming."""
+        local = datetime.fromtimestamp(now, subscription.zone)
+        return (not subscription.daily_enabled or daily_date is not None or local.hour >= 20
+                or self.repository.last_daily_date(subscription.id) == local.date().isoformat())
 
-    def _outage(self, subscription: WeatherSubscription, now: int) -> list[WeatherNotice]:
+    def _outage(self, subscription: WeatherSubscription, memory: WeatherMemory, now: int) -> list[WeatherNotice]:
         """One message when the module has gone blind, one when it sees again."""
-        if now - self.started_at < STALE_NOTICE:
-            return []
+        if now - self.started_at < 600:
+            return []  # Give the first requests and their retries a chance.
+        enabled = {(item["provider"], item["kind"]) for item in self.store.list_weather_provider_policies()
+                   if item["enabled"] and (item["provider"], item["kind"]) in self.clocks}
         success = {(item["provider"], item["kind"]): int(item["last_success_at"] or 0)
                    for item in self.repository.channels(subscription.id)}
-        silent = {"天气预报": now - max(success.get(("open_meteo", "forecast"), 0), success.get(("qweather", "hourly"), 0))}
-        if self.local is not None:
-            silent["官方预警"] = now - success.get(("qweather", "alerts"), 0)
+
+        def age(*keys: tuple[str, str]) -> int:
+            """Seconds without news; a place that was never reached counts from when it was set."""
+            return min((now - (success.get(key) or self.watching_since) for key in keys if key in enabled), default=0)
+        silent = {"天气预报": age(("open_meteo", "forecast"), ("qweather", "hourly")), "官方预警": age(("qweather", "alerts"))}
         # Channels fail minutes apart in one outage: name everything that is nearly due as well.
         blind = [name for name, age in silent.items() if age > STALE_NOTICE - HOUR] if max(silent.values()) > STALE_NOTICE else []
-        if blind and not self.outage_told:
-            self.outage_told = True
+        if blind and not memory.outage_told:
+            memory.outage_told = True
             return [WeatherNotice("outage", f"outage:{now // 3600}", 0, f"{'和'.join(blind)}已中断 {STALE_NOTICE // HOUR} 小时",
                                   "天气提醒可能延迟或缺失；恢复后会再通知一次。", 3, ("warning",), category="system")]
-        if not blind and self.outage_told:
-            self.outage_told = False
+        if memory.outage_told and max(silent.values()) < HOUR:
+            memory.outage_told = False
             return [WeatherNotice("recovered", f"recovered:{now // 3600}", 0, "天气数据已恢复", "天气提醒恢复正常。",
                                   2, ("white_check_mark",), category="system")]
         return []
@@ -437,8 +464,9 @@ class WeatherEngine:
             self.repository.log_forecast(subscription, "single_model", alone.days, today, now)
 
 
-def _is_wet(current: CurrentWeather | None) -> bool:
-    return current is not None and ((current.precipitation or 0) > 0 or any(word in current.text for word in "雨雪"))
+def _is_wet(current: CurrentWeather | None, now: int) -> bool:
+    """Whether it is raining or snowing now; the measured amount only tells about the past hour."""
+    return current is not None and now - current.observed_at <= FRESH_WET and any(word in current.text for word in "雨雪")
 
 
 def _off_the_hour(at: int) -> int:

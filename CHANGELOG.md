@@ -5,6 +5,43 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-28
+
+The weather module was rewritten and checked against two years of past forecasts and
+airport reports; see `docs/evidence/2026-12-28-weather.md`.
+
+### Added
+
+- Ten weather models in one request, each corrected by its own recent error at this
+  place and weighted by recent skill, plus QWeather's hourly forecast.
+- Station readings every ten minutes, kept hourly, with the last ten days fetched for a
+  new place.
+- An evening message when tomorrow has rain, snow, a temperature drop, wind, heat or
+  haze, and early messages one to three days before serious weather.
+- Rain and snow messages say when, how strong and how long; snow and sleet are told
+  apart from rain; heavy rain that develops during a shower is announced again.
+- Blue official warnings, downgrades, quiet hours and an adjustable temperature drop.
+- The page shows the present reading, the coming week, 48 hours, how accurate the
+  day-ahead forecasts were, and whether recent messages came true.
+- `scripts/evaluation/replay_weather.py`, `scripts/operations/downgrade_weather_schema.py`.
+
+### Changed
+
+- Temperature drops compare whole days instead of one hour with the next day's.
+- The same official warning from city and district is told once; its end is short and
+  silent. Weak radar echoes without support from any model are ignored.
+- The morning message leaves at the set minute and puts the essentials in its title.
+- Air quality is the Chinese index from stations instead of a 40 km model estimate.
+- Failed requests are retried after 30 seconds. Only three hours without a forecast or
+  without official warnings cause a message about the outage.
+- Sun times are computed locally; the astronomy requests are gone.
+- Schema 33.
+
+### Fixed
+
+- Snow was announced as rain.
+- Wind alerts compared model gusts with station thresholds and almost never fired.
+
 ## [0.31.1] - 2026-12-28
 
 ### Changed

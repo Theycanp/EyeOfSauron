@@ -371,29 +371,41 @@ class QWeatherProvider:
         values = payload.get("alerts")
         if not isinstance(values, list) or len(values) > 100:
             raise QWeatherError("QWeather alert list is invalid")
-        alerts = []
+        alerts, broken = [], None
         for item in values:
-            if not isinstance(item, dict) or not _text(item.get("id"), 128):
-                raise QWeatherError("QWeather alert item is invalid")
-            message_type = item.get("messageType") or {}
-            event_type = item.get("eventType") or {}
-            color = item.get("color") or {}
-            if not isinstance(message_type, dict) or not isinstance(event_type, dict) or not isinstance(color, dict):
-                raise QWeatherError("QWeather alert details are invalid")
-            if message_type.get("code") not in {"alert", "update", "cancel"}:
-                raise QWeatherError("QWeather alert message type is invalid")
-            supersedes = message_type.get("supersedes") or []
-            if not isinstance(supersedes, list) or not all(isinstance(value, str) for value in supersedes):
-                raise QWeatherError("QWeather supersedes list is invalid")
-            alerts.append(OfficialWeatherAlert(
-                alert_id=_text(item["id"], 128), issued_at=_timestamp(item.get("issuedTime")),
-                expires_at=_timestamp(item.get("expireTime")),
-                message_type=_text(message_type.get("code"), 16),
-                supersedes=tuple(value[:128] for value in supersedes[:20]),
-                severity=_text(item.get("severity"), 16), color=_text(color.get("code"), 16),
-                kind=_text(event_type.get("name"), 80), headline=_text(item.get("headline"), 200),
-                description=_text(item.get("description"), 1200),
-                sender=_text(item.get("senderName"), 100),
-                instruction=_text(item.get("instruction"), 1000),
-            ))
+            # One unreadable warning must not hide the others.
+            try:
+                alerts.append(self._alert(item))
+            except QWeatherError as exc:
+                broken = exc
+        if broken is not None and not alerts:
+            raise broken
         return tuple(alerts)
+
+    @staticmethod
+    def _alert(item: Any) -> OfficialWeatherAlert:
+        if not isinstance(item, dict) or not _text(item.get("id"), 128):
+            raise QWeatherError("QWeather alert item is invalid")
+        message_type = item.get("messageType") or {}
+        event_type = item.get("eventType") or {}
+        color = item.get("color") or {}
+        if not isinstance(message_type, dict) or not isinstance(event_type, dict) or not isinstance(color, dict):
+            raise QWeatherError("QWeather alert details are invalid")
+        if message_type.get("code") not in {"alert", "update", "cancel"}:
+            raise QWeatherError("QWeather alert message type is invalid")
+        supersedes = message_type.get("supersedes") or []
+        if not isinstance(supersedes, list) or not all(isinstance(value, str) for value in supersedes):
+            raise QWeatherError("QWeather supersedes list is invalid")
+        issued_at = _timestamp(item.get("issuedTime"))
+        return OfficialWeatherAlert(
+            alert_id=_text(item["id"], 128), issued_at=issued_at,
+            # Without an end it is taken to last a day; a warning is never dropped for that.
+            expires_at=_timestamp(item["expireTime"]) if item.get("expireTime") else issued_at + 86400,
+            message_type=_text(message_type.get("code"), 16),
+            supersedes=tuple(value[:128] for value in supersedes[:20]),
+            severity=_text(item.get("severity"), 16), color=_text(color.get("code"), 16),
+            kind=_text(event_type.get("name"), 80), headline=_text(item.get("headline"), 200),
+            description=_text(item.get("description"), 1200),
+            sender=_text(item.get("senderName"), 100),
+            instruction=_text(item.get("instruction"), 1000),
+        )

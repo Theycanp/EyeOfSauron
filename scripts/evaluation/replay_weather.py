@@ -105,10 +105,10 @@ def evening(day: date) -> tuple[date, Any, list[Any]] | None:
     for name, tables in forecasts.items():
         hours = []
         for at in range(midnight - 30 * DAY, midnight + 4 * DAY, HOUR):
-            ahead = (at - midnight) // DAY
-            row = tables[0 if at <= now else max(1, ahead)].get(at)
-            if row is not None:
-                hours.append(MemberHour(at, row[0], row[1], row[2]))
+            table = tables[0 if at <= now else max(1, (at - midnight) // DAY)]
+            row, following = table.get(at), table.get(at + HOUR)
+            if row is not None and following is not None:
+                hours.append(MemberHour(at, row[0], following[1], following[2]))
         if sum(hour.at > now for hour in hours) > 48:
             members.append(ForecastMember(name, tuple(hours)))
     if len(members) < 3:

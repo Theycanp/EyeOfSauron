@@ -36,6 +36,8 @@ SLEET_CELSIUS = 3.0
 
 @dataclass(frozen=True, slots=True)
 class MemberHour:
+    """Temperature at ``at``; rain and gusts of the hour that begins then."""
+
     at: int
     temperature: float | None
     precipitation: float | None
@@ -213,14 +215,15 @@ def blend(members: Sequence[ForecastMember], observations: Mapping[int, float], 
                     hour.wind_gust * GUST_FACTORS.get(member.name, DEFAULT_GUST_FACTOR))
         for day, hours in by_day.items():
             values = [hour.temperature for hour in hours if hour.temperature is not None]
-            if len(values) < 6:
+            if not values:
                 continue
             low, high = min(values), max(values)
             span = max(high - low, 0.5)
             for hour in hours:
                 if hour.temperature is None:
                     continue
-                share = (hour.temperature - low) / span
+                # A few late hours do not show where in the day's range they lie.
+                share = (hour.temperature - low) / span if len(values) >= 6 else 0.5
                 shift = skill.low_bias + share * (skill.high_bias - skill.low_bias)
                 corrected.setdefault(hour.at, []).append(
                     (hour.temperature - shift, skill.weight_low, skill.weight_high))
@@ -310,7 +313,7 @@ def _blend_days(hours: Sequence[BlendedHour],
     result = []
     for day in sorted(by_day):
         rows = by_day[day]
-        remaining = [hour for hour in rows if hour.at >= now - 3600]
+        remaining = [hour for hour in rows if hour.at > now - 3600]
         ahead = [hour.temperature for hour in remaining if hour.temperature is not None]
         if day == today:
             # Measured where there is a reading, corrected forecast for the hours without one.

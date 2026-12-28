@@ -240,17 +240,20 @@ class SQLiteWeather:
                daily_date: str | None = None) -> int:
         """Queue messages and what they imply in one transaction; a stale place writes nothing."""
         queued = 0
+        # Another place on the same day gets its own messages.
+        place = f"{subscription.id}@{subscription.latitude:.3f},{subscription.longitude:.3f}"
         with self.database.unit_of_work():
             if self.subscription().revision != subscription.revision:
                 return 0
             for notice in notices:
                 message = notice.message if notice.category == "system" else f"{notice.message}\n{credit}"
-                queued += int(self.database._insert_alert(AlertCandidate(
+                sent = self.database._insert_alert(AlertCandidate(
                     rule_id=f"weather.{notice.kind}", category=notice.category,
-                    dedupe_key=f"weather:{subscription.id}:{notice.key}", title=notice.title[:200], message=message,
+                    dedupe_key=f"weather:{place}:{notice.key}", title=notice.title[:200], message=message,
                     priority=notice.priority, tags=notice.tags, click_url=click_url, topic=topic,
-                    confidence=1.0 if notice.kind == "official" else 0.7), None, now))
-                if notice.category == "weather":
+                    confidence=1.0 if notice.kind == "official" else 0.7), None, now)
+                queued += int(sent)
+                if sent and notice.category == "weather":
                     self.connection.execute(
                         "INSERT INTO weather_notices(subscription_id,kind,notice_key,level,title,claims_json,starts_at,ends_at,created_at) "
                         "VALUES(?,?,?,?,?,?,?,?,?)",
@@ -274,6 +277,8 @@ class SQLiteWeather:
                 rows.append((subscription.id, day.date, lead, provider, day.low, day.high, day.wet_probability,
                              day.precipitation, now))
         with self.database.unit_of_work():
+            if self.subscription().revision != subscription.revision:
+                return
             self.connection.executemany(
                 "INSERT OR IGNORE INTO weather_forecast_log(subscription_id,target_date,lead_days,provider,low,high,wet_probability,"
                 "precipitation,issued_at) VALUES(?,?,?,?,?,?,?,?,?)", rows)
@@ -393,14 +398,15 @@ def _verdict(claim: str, row: Any, readings: Sequence[Any], measured: Mapping[da
     day = date.fromisoformat(day_text)
     if kind in ("rain", "snow"):
         if row["kind"] == "nowcast":
-            start, end = int(row["starts_at"]) - 1800, int(row["starts_at"]) + 2 * 3600
+            start, end = int(row["starts_at"]) - 1800, int(row["starts_at"]) + 3 * 3600
         else:
-            start = int(datetime.combine(day, datetime.min.time(), zone).timestamp())
-            end = start + 86400 + 3600
+            midnight = int(datetime.combine(day, datetime.min.time(), zone).timestamp())
+            start, end = max(midnight, int(row["created_at"])), midnight + 86400
         if now < end + 3600:
             return None
+        # A reading reports the rain of the hour before it.
         amounts = [float(item["precipitation"]) for item in readings
-                   if start <= int(item["at"]) <= end + 1800 and item["precipitation"] is not None]
+                   if start < int(item["at"]) <= end and item["precipitation"] is not None]
         return any(amount > 0 for amount in amounts) if amounts else None
     if kind == "cold" and day in measured and day < datetime.fromtimestamp(now, zone).date():
         drops = [max(measured[earlier][0] - measured[day][0], measured[earlier][1] - measured[day][1])

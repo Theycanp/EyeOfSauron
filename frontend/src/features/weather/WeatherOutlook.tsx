@@ -16,7 +16,7 @@ function nowcastText(latest: WeatherSnapshot, timezone: string): string {
 export function CurrentPanel({ status }: { status: WeatherStatus }) {
   const latest = status.latest
   const timezone = status.subscription.timezone
-  const today = latest?.days[0]
+  const today = latest?.days.find(day => day.date === latest.date)
   const current = latest?.current
   if (!latest || !today) return <section className="weather-current" aria-label="当前天气"><div className="weather-current-icon"><CloudSun size={34} /></div>
     <div><h3>还没有数据</h3><p>新地点保存后，几秒内会取到第一份预报。</p></div></section>
@@ -67,7 +67,7 @@ export function DaysPanel({ latest }: { latest: WeatherSnapshot }) {
 
 export function LifePanel({ latest, timezone }: { latest: WeatherSnapshot; timezone: string }) {
   const air = latest.air_quality
-  const uv = latest.days[0]?.uv_index
+  const uv = latest.days.find(day => day.date === latest.date)?.uv_index
   return <section className="weather-details" aria-label="空气、日月与历法">
     <div className="weather-section-heading"><Wind size={19} /><h3>空气、日月与历法</h3></div>
     <div className="weather-metrics">
