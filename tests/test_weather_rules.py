@@ -13,6 +13,7 @@ from weather_helpers import HOUR, ZONE, at, nowcast, outlook, warning
 
 TODAY = date(2026, 12, 28)
 SETTINGS = WeatherAlertSettings()
+SILENT_NIGHTS = WeatherAlertSettings(quiet_enabled=True)
 PLACE = "东城"
 PLAIN = [outlook(f"2026-12-{day}") for day in (28, 29, 30, 31)]
 
@@ -312,7 +313,7 @@ class TimingTests(unittest.TestCase):
 class NowcastTests(unittest.TestCase):
     def notice(self, memory, now, wet, **values):  # type: ignore[no-untyped-def]
         phase = values.pop("phase", "rain")
-        return nowcast_notice(nowcast(now, wet, phase), memory, SETTINGS, PLACE, ZONE, now, **values)
+        return nowcast_notice(nowcast(now, wet, phase), memory, values.pop("settings", SETTINGS), PLACE, ZONE, now, **values)
 
     def test_message_says_when_how_much_and_how_long(self) -> None:
         now = at(0, 15)
@@ -382,9 +383,10 @@ class NowcastTests(unittest.TestCase):
         self.assertIsNone(self.notice(memory, at(0, 14), {}))
         self.assertIsNotNone(self.notice(memory, at(1, 10), {0: 0.3, 5: 0.3}, raining=True))
 
-    def test_light_rain_at_night_does_not_ring_and_snow_does(self) -> None:
+    def test_light_rain_is_silent_only_in_silent_nights_and_snow_never(self) -> None:
         night = at(0, 2)
-        self.assertEqual(2, self.notice(WeatherMemory(), night, {5: 0.1, 10: 0.1, 15: 0.1}, temperature=8).priority)
+        light = {5: 0.1, 10: 0.1, 15: 0.1}
+        self.assertEqual([3, 2], [self.notice(WeatherMemory(), night, light, temperature=8, settings=settings).priority for settings in (SETTINGS, SILENT_NIGHTS)])
         snow = self.notice(WeatherMemory(), night, {5: 0.2, 10: 0.2}, temperature=-3, phase="snow")
         self.assertEqual(4, snow.priority)
         self.assertIn("下雪", snow.title)
@@ -411,7 +413,8 @@ class OfficialTests(unittest.TestCase):
         got = {color: self.send(self.ready(), now, warning("a", now, color=color))[0].priority
                for color in ("blue", "yellow", "orange", "red")}
         self.assertEqual({"blue": 3, "yellow": 4, "orange": 5, "red": 5}, got)
-        self.assertEqual(2, self.send(self.ready(), at(0, 3), warning("a", at(0, 3), color="blue"))[0].priority)
+        self.assertEqual([3, 2], [self.send(self.ready(), at(0, 3), warning("a", at(0, 3), color="blue"), settings=settings)[0].priority
+                                  for settings in (SETTINGS, SILENT_NIGHTS)])
 
     def test_same_warning_from_city_and_district_is_told_once_until_both_end(self) -> None:
         memory, now = self.ready(), at(0, 10)

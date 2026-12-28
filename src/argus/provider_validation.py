@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import os
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -253,17 +252,9 @@ def _validate_host(settings: Mapping[str, Any], location: str) -> dict[str, Any]
         ("memory_used_percent", 90.0),
     ):
         normalized[key] = _setting_float(settings, key, default, location, 0.1, 100.0)
-    normalized["load1"] = _setting_float(
-        settings,
-        "load1",
-        float(max(1, os.cpu_count() or 1)),
-        location,
-        0.01,
-        1000000.0,
-    )
-    normalized["load_sustain_seconds"] = _setting_int(
-        settings, "load_sustain_seconds", 1800, location, 0, 86400,
-    )
+    # A high load is no fault; the limits of older configurations mean nothing now.
+    for key in ("load1", "load_sustain_seconds"):
+        normalized.pop(key, None)
     return normalized
 
 

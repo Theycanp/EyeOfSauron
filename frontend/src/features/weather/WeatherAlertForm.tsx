@@ -27,12 +27,12 @@ export function WeatherAlertForm({ settings, onSaved }: { settings: WeatherAlert
       <label className="switch-field"><input type="checkbox" checked={value.nowcast_enabled} disabled={locked} onChange={(event) => edit({ nowcast_enabled: event.target.checked })} /><span><strong>雨雪马上开始时提醒</strong><small>一小时内开始，每场只提醒一次，变大再提醒</small></span></label>
       <label><span>比前一天降多少度算降温（℃）</span><input type="number" min={4} max={15} step={1} required value={value.cold_drop} disabled={locked} onChange={(event) => edit({ cold_drop: Number(event.target.value) })} /></label>
     </div>
-    <fieldset className="quiet-hours"><legend>安静时间（新闻也按这个时间）</legend>
-      <div className="weather-alert-grid">
+    <fieldset className="quiet-hours"><legend>夜间静音（新闻和天气共用）</legend>
+      <label className="switch-field"><input type="checkbox" checked={value.quiet_enabled} disabled={locked} onChange={(event) => edit({ quiet_enabled: event.target.checked })} /><span><strong>夜里只收不响</strong><small>{value.quiet_enabled ? '新闻早上用一条“昨夜要闻”告诉你；大到该叫醒你的事、大雨、下雪和黄色以上官方预警照常响' : '现在是关的：夜里的消息和白天一样，马上响'}</small></span></label>
+      {value.quiet_enabled && <div className="weather-alert-grid">
         <label><span>从</span><input type="time" aria-label="安静时间从" required value={value.quiet_start} disabled={locked} onChange={(event) => edit({ quiet_start: event.target.value })} /></label>
         <label><span>到</span><input type="time" aria-label="安静时间到" required value={value.quiet_end} disabled={locked} onChange={(event) => edit({ quiet_end: event.target.value })} /></label>
-      </div>
-      <p className="weather-chart-note">这段时间里新闻只收不响，早上用一条“昨夜要闻”告诉你。大到该叫醒你的事，还有大雨、下雪和黄色以上官方预警照常响，提醒也不受影响。两个时间相同就是不设安静时间。</p>
+      </div>}
     </fieldset>
     <ActionNote action={action} />
     <div className="weather-footer"><span /><button className="button primary" type="submit" disabled={action.busy !== null || locked || !draft.dirty}>{action.busy ? <RefreshCw className="spin" size={17} /> : <BellRing size={17} />}保存提醒设置</button></div>

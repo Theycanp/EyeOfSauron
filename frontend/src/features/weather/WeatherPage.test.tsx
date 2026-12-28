@@ -95,10 +95,13 @@ describe('WeatherPage', () => {
     expect(screen.getByLabelText('晚间提醒时间')).toHaveValue('21:00')
   })
 
-  it('has one quiet time and says that it holds for the news too', async () => {
+  it('keeps silent nights off until they are switched on, for news and weather together', async () => {
     show()
     await openSettings()
-    const quiet = screen.getByRole('group', { name: /安静时间（新闻也按这个时间）/ })
+    const quiet = screen.getByRole('group', { name: '夜间静音（新闻和天气共用）' })
+    expect(within(quiet).getByRole('checkbox', { name: /现在是关的.*马上响/ })).not.toBeChecked()
+    expect(within(quiet).queryByLabelText('安静时间从')).toBeNull()
+    await userEvent.click(within(quiet).getByRole('checkbox', { name: /夜里只收不响/ }))
     expect(within(quiet).getByLabelText('安静时间从')).toHaveValue('23:00')
     expect(within(quiet).getByLabelText('安静时间到')).toHaveValue('07:00')
   })

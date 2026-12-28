@@ -13,7 +13,7 @@ export function weatherStatus(mode: 'dry' | 'rain' | 'snow' = 'dry', now = NOW):
       id: 'home', label: '北京市 · 东城', latitude: 39.9042, longitude: 116.4074, timezone: 'Asia/Shanghai',
       daily_time: '07:00', daily_enabled: true, alerts_enabled: true, revision: 1,
     },
-    settings: { evening_enabled: true, evening_time: '20:30', nowcast_enabled: true, quiet_start: '23:00', quiet_end: '07:00', cold_drop: 6, revision: 1 },
+    settings: { evening_enabled: true, evening_time: '20:30', nowcast_enabled: true, quiet_enabled: false, quiet_start: '23:00', quiet_end: '07:00', cold_drop: 6, revision: 1 },
     latest: {
       issued_at: now - 600, generated_at: now, date: date(0), weather_date: date(0), sources: ['ecmwf_ifs', 'icon_seamless', 'qweather'],
       current: { observed_at: now - 480, temperature: base, text: wet ? '阴' : '晴', precipitation: 0, humidity: 44, wind_speed: 13, wind_scale: 3, wind_direction_name: '东北', feels_like: base - 4, visibility: 30 },

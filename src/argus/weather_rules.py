@@ -380,9 +380,11 @@ def early_notices(hazards: Sequence[Hazard], memory: WeatherMemory, settings: We
                   place: str, zone: ZoneInfo, now: int, official: Mapping[str, int] | None = None) -> list[WeatherNotice]:
     """Serious weather up to three days ahead in one message, as soon as two forecasts agree."""
     today = weather_date(now, zone)
-    if settings.quiet(now, zone):
-        return []
     local = datetime.fromtimestamp(now, zone)
+    # Nothing that begins tomorrow or later is lost by waiting for the morning,
+    # also where nights are not silent.
+    if settings.quiet(now, zone) or not 7 <= local.hour < 23:
+        return []
     evening = datetime.combine(today, clock_time(settings.evening_time), zone)
     pending = []
     for hazard in hazards:

@@ -108,7 +108,7 @@ def plan_audit(
             settings["max_content_age_seconds"] = feed.max_content_age_seconds
             changes["limits"].append(source["id"])
         if source["kind"] == "host":
-            wanted: dict[str, Any] = {"load_sustain_seconds": 1800, "watch_failed_units": True}
+            wanted: dict[str, Any] = {"watch_failed_units": True}
             if state_directory:
                 wanted["backup_status_file"] = f"{state_directory}/backup-status.json"
             if console_host:

@@ -75,9 +75,9 @@ describe('AttentionPage', () => {
     expect(screen.queryByText('Bank merger')).not.toBeInTheDocument()
   })
 
-  it('names the quiet hours that news shares with the weather', async () => {
+  it('says whether nights are silent and where to change it', async () => {
     renderPage(<AttentionPage />, client().api)
-    expect(await screen.findByRole('link', { name: /安静时间：23:00 到 07:00.*新闻和天气共用/ })).toHaveAttribute('href', '/#/weather')
+    expect(await screen.findByRole('link', { name: /夜间静音：关.*夜里的消息马上响/ })).toHaveAttribute('href', '/#/weather')
   })
 
   it('shows a readable error when the request fails', async () => {

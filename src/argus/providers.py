@@ -435,8 +435,6 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
             _field("disk_used_percent", "number", default=90.0, minimum=0.1, maximum=100.0),
             _field("inode_used_percent", "number", default=90.0, minimum=0.1, maximum=100.0),
             _field("memory_used_percent", "number", default=90.0, minimum=0.1, maximum=100.0),
-            _field("load1", "number", minimum=0.01, maximum=1000000.0),
-            _field("load_sustain_seconds", "integer", default=1800, minimum=0, maximum=86400),
             _field("watch_failed_units", "boolean", default=False,
                    description="Report any systemd unit that stays failed, not only the listed ones."),
             _field("backup_status_file", "string", default="",

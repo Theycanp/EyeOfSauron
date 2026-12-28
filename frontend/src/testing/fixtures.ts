@@ -9,7 +9,7 @@ const HOUR = 3600
 const DAY = 86400
 
 export function status(now: number, change: Partial<StatusResponse> = {}): StatusResponse {
-  return { version: 'test', now, engine: { state: 'running', heartbeat_age_seconds: 4 }, revision: 27, problems: [], counts: { sources: 44, failing: 0, pending: 0 }, quiet_hours: ['23:00', '07:00'], ...change }
+  return { version: 'test', now, engine: { state: 'running', heartbeat_age_seconds: 4 }, revision: 27, problems: [], counts: { sources: 44, failing: 0, pending: 0 }, quiet_hours: null, ...change }
 }
 
 export function message(now: number, change: Partial<Message> = {}): Message {

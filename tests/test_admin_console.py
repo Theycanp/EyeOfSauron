@@ -144,8 +144,10 @@ class PageTests(ConsoleTestCase):
         self.assertEqual(200, status)
         self.assertEqual({"version", "now", "engine", "revision", "problems", "counts", "quiet_hours"}, set(payload))
         self.assertEqual({"state", "heartbeat_age_seconds"}, set(payload["engine"]))
-        self.assertEqual(([], 1, {"sources": 4, "failing": 0, "pending": 1}, ["23:00", "07:00"]),
+        self.assertEqual(([], 1, {"sources": 4, "failing": 0, "pending": 1}, None),
                          (payload["problems"], payload["revision"], payload["counts"], payload["quiet_hours"]))
+        self.database.preferences.set_quiet_hours("23:00", "07:00", "owner", 1)
+        self.assertEqual(["23:00", "07:00"], self.get("/api/status")["quiet_hours"])
         self.assertLess(len(json.dumps(payload)), 5000)
 
     def test_problems_name_what_the_owner_can_act_on(self) -> None:

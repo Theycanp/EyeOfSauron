@@ -262,7 +262,6 @@ class OutageTests(IngestCase):
         self.assertEqual("报社fed已 6 小时读不到", self.messages()[before][0])
 
     def test_the_server_check_itself_is_urgent(self) -> None:
-        self.database.preferences.set_quiet_hours("00:00", "00:00", "test", 0)
         self.register("host", kind="host")
         self.assertEqual([False, False, True], [self.fail("host", NOW + index * 60, "OSError") for index in range(3)])
         self.assertEqual(("服务器自检停了", 4), (self.messages()[0][0], self.messages()[0][2]))

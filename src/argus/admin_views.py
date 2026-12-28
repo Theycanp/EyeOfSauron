@@ -294,6 +294,7 @@ def status_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str,
                    revision: Mapping[str, Any], *, now: int, heartbeat_timeout: int) -> dict[str, Any]:
     engine, sources = queries.engine(), queries.sources()
     enabled = [item for item in sources if item["enabled"]]
+    quiet = database.preferences.quiet_hours()
     return {
         "version": __version__, "now": now, "revision": int(revision["revision"]),
         "engine": {"state": engine["state"],
@@ -301,7 +302,7 @@ def status_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str,
         "problems": problems(database, queries, managed, revision, sources, now=now, heartbeat_timeout=heartbeat_timeout),
         "counts": {"sources": len(enabled), "failing": sum(item["failures"] > 0 for item in enabled),
                    "pending": queries.delivery(lost_since=now, stuck_before=0)["pending"]},
-        "quiet_hours": list(database.preferences.quiet_hours()),
+        "quiet_hours": list(quiet) if quiet[0] != quiet[1] else None,
     }
 
 

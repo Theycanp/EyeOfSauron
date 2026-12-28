@@ -53,7 +53,8 @@ class WeatherStoreTests(unittest.TestCase):
         self.assertEqual(1, self.database.connection.execute("SELECT COUNT(*) FROM weather_subscription_audit").fetchone()[0])
 
     def test_quiet_hours_span_midnight(self) -> None:
-        settings = WeatherAlertSettings()
+        settings = WeatherAlertSettings(quiet_enabled=True)
+        self.assertFalse(WeatherAlertSettings().quiet(at(0, 3), ZONE), "nights ring until the owner says otherwise")
         self.assertEqual([True, True, False, False], [settings.quiet(at(0, hour), ZONE) for hour in (23.5, 3, 7, 22.9)])
         daytime = replace(settings, quiet_start="12:00", quiet_end="14:00")
         self.assertEqual([True, False], [daytime.quiet(at(0, hour), ZONE) for hour in (13, 23.5)])

@@ -24,6 +24,7 @@ export interface WeatherAlertSettings {
   evening_enabled: boolean
   evening_time: string
   nowcast_enabled: boolean
+  quiet_enabled: boolean
   quiet_start: string
   quiet_end: string
   cold_drop: number
@@ -956,7 +957,7 @@ export interface StatusResponse {
   revision: number
   problems: ConsoleProblem[]
   counts: { sources: number; failing: number; pending: number }
-  quiet_hours: [string, string]
+  quiet_hours: [string, string] | null
 }
 
 /** One notification that was sent, or is about to be. */

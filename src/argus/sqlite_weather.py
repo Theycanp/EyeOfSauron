@@ -148,8 +148,8 @@ class SQLiteWeather:
             "SELECT settings_json FROM weather_alert_settings WHERE subscription_id=?", (subscription_id,)).fetchone()
         saved = WeatherAlertSettings(**json.loads(row[0])) if row else WeatherAlertSettings()
         # The quiet hours are one setting for every kind of message.
-        start, end = self.database.preferences.quiet_hours()
-        return replace(saved, quiet_start=start, quiet_end=end)
+        enabled, start, end = self.database.preferences.quiet_setting()
+        return replace(saved, quiet_enabled=enabled, quiet_start=start, quiet_end=end)
 
     def update_settings(self, data: Mapping[str, Any], *, actor: str, now: int) -> WeatherAlertSettings:
         if not actor or len(actor) > 128 or now < 0:
@@ -157,7 +157,7 @@ class SQLiteWeather:
         with self.database.unit_of_work():
             subscription = self.subscription()
             updated = parse_alert_settings(data, self.settings(subscription.id))
-            self.database.preferences.set_quiet_hours(updated.quiet_start, updated.quiet_end, actor, now)
+            self.database.preferences.set_quiet_hours(updated.quiet_start, updated.quiet_end, actor, now, enabled=updated.quiet_enabled)
             payload = json.dumps(asdict(updated), ensure_ascii=False)
             self.connection.execute(
                 "INSERT INTO weather_alert_settings(subscription_id,settings_json,updated_at,updated_by) VALUES(?,?,?,?) "
