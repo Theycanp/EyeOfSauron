@@ -4,7 +4,7 @@ import type {
   NewsCatalogResponse, NewsEventResponse, NewsEventSort, NotificationPolicy, NotificationSettings, OutboxResponse, OutboxStatus, ReminderOccurrence,
   ReminderPreview, ReminderResponse, RevisionResponse, SocialSnapshot, SourceHealth, SourceReport, SourceTestResult, StatusResponse, TodayResponse, Verdict,
   WeatherAlertSettings, WeatherPlace, WeatherPlaceResolution, WeatherProvider, WeatherProviderChannel, WeatherProviderPoliciesResponse, WeatherStatus,
-  WeatherSubscription,
+  WeatherSubscription, Review, ReviewSettings,
 } from './types'
 
 type ApiErrorPayload = {
@@ -250,6 +250,11 @@ export class AdminApi {
   }
   digestDates(): Promise<{ dates: DigestDates }> { return this.request('/api/digest-dates') }
   digest(key: string): Promise<DigestDetailResponse> { return this.request(`/api/digests/${encodeURIComponent(key)}`) }
+  review(key: string): Promise<{ review: Review }> { return this.request(`/api/reviews/${encodeURIComponent(key)}`) }
+  reviewSettings(): Promise<{ settings: ReviewSettings }> { return this.request('/api/reviews') }
+  saveReviewSettings(settings: Partial<ReviewSettings>): Promise<{ settings: ReviewSettings }> {
+    return this.request('/api/reviews', { method: 'POST', body: JSON.stringify(settings) })
+  }
   digestRuns(): Promise<{ runs: DigestRun[] }> {
     return this.request('/api/digest-runs?limit=30')
   }

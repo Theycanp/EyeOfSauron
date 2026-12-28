@@ -1047,6 +1047,8 @@ export interface TodayResponse {
   markets: MarketGroup[]
   agenda: Array<{ when: string; text: string }>
   digest: { digest_key: string; date: string; title: string; headlines: string[] } | null
+  /** The latest weekly or monthly review, for two days. */
+  review: Pick<Review, 'digest_key' | 'kind' | 'name' | 'lead'> | null
   reminders: Array<{ id: string; title: string; next_at: number }>
   problems: ConsoleProblem[]
 }
@@ -1083,6 +1085,28 @@ export interface EventDetail {
 export type DigestKind = 'daily' | 'weekly' | 'monthly' | 'yearly'
 /** The last day of every published report of a kind, newest first. */
 export type DigestDates = Partial<Record<DigestKind, string[]>>
+
+/** A look back at a week or a month. `points` is empty while no model could write it; then `events` stand for it. */
+export interface Review {
+  digest_key: string
+  kind: 'weekly' | 'monthly'
+  name: string
+  period_start: number
+  period_end: number
+  published_at: number
+  written: boolean
+  lead: string
+  points: Array<{ kind: string; title: string; text: string; refs: number[] }>
+  market: string
+  watch: Array<{ when: string; text: string }>
+  /** What each point rests on, by its number: headlines with the day they were published. */
+  evidence: Record<string, { event_key: string; title: string; reports: Array<[number, string, string]> }>
+  events: Array<{ event_key: string; title: string; at: number; publishers: number }>
+  event_count: number
+  prices: MarketGroup[]
+}
+
+export type ReviewSettings = Record<Review['kind'], boolean>
 
 export interface DigestSummary {
   digest_key: string

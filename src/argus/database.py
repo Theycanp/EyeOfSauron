@@ -36,6 +36,7 @@ from .sqlite_markets import SQLiteMarkets
 from .sqlite_outbox import OutboxStore
 from .sqlite_preferences import SQLitePreferences
 from .sqlite_reminders import ReminderStore
+from .sqlite_reviews import SQLiteReviews
 from .sqlite_social import SQLiteSocial, migrate_social
 from .sqlite_upgrade import upgrade_34
 from .sqlite_weather import SQLiteWeather, migrate_weather
@@ -2774,6 +2775,10 @@ class Database(ReminderStore, OutboxStore, IngestStore, ContentStore, Operations
     @property
     def briefs(self) -> EventBriefs:
         return EventBriefs(self)
+
+    @property
+    def reviews(self) -> SQLiteReviews:
+        return SQLiteReviews(self)
 
     @property
     def markets(self) -> SQLiteMarkets:

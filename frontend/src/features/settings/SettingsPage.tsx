@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { Check, ChevronRight, FileClock, FileText, Globe2, History, Network, Palette, Settings2, Smartphone } from 'lucide-react'
-import type { AnalysisConfig, ConfigResponse, ConfigRevision, DigestConfig } from '../../shared/types'
+import { CalendarRange, Check, ChevronRight, FileClock, FileText, Globe2, History, Network, Palette, Settings2, Smartphone } from 'lucide-react'
+import type { AnalysisConfig, ConfigResponse, ConfigRevision, DigestConfig, ReviewSettings } from '../../shared/types'
 import { useAction, useConsole, useDraft, type Draft } from '../../shared/console'
 import { useResource } from '../../shared/resource'
 import { hrefTo } from '../../shared/routes'
@@ -18,6 +18,7 @@ export function SettingsPage() {
   return <div className="page-stack settings-page">
     <Appearance />
     <Installation />
+    <Reviews />
     <ResourceView resource={config} waiting="正在读取设置…">{(data) => <ServerSettings config={data} reload={config.reload} />}</ResourceView>
   </div>
 }
@@ -34,6 +35,16 @@ function Appearance() {
     <div className="segmented" role="group" aria-label="外观">{themes.map(([value, label]) => <button key={value} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{label}</button>)}</div>
     <div className="segmented" role="group" aria-label="行情颜色">{colours.map(([value, label]) => <button key={value} aria-pressed={rise === value} onClick={() => chooseRise(value)}>{label}</button>)}</div>
   </Card>
+}
+
+function Reviews() {
+  const { api, can } = useConsole()
+  const settings = useResource('review-settings', async () => (await api.reviewSettings()).settings)
+  const action = useAction()
+  const kinds: Array<[keyof ReviewSettings, string]> = [['weekly', '每周一早上发周报'], ['monthly', '每月 1 日早上发月报']]
+  return <Card title="周报和月报" icon={CalendarRange} hint="从这段时间的重要新闻里找出单看日报看不出来的变化，8:30 发到手机。"><ResourceView resource={settings} waiting="正在读取…">{(data) => <>
+    {kinds.map(([kind, label]) => <label key={kind} className="switch-field"><input type="checkbox" checked={data[kind]} disabled={action.busy !== null || !can('settings:write')} onChange={(event) => { const on = event.target.checked; void action.run(async () => { const saved = await api.saveReviewSettings({ [kind]: on }); settings.change(() => saved.settings); return '已保存' }) }} /><span><strong>{label}</strong></span></label>)}
+    <ActionNote action={action} /></>}</ResourceView></Card>
 }
 
 function Installation() {

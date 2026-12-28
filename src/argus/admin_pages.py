@@ -16,6 +16,7 @@ from .ai_models import digest_chain
 from .managed_config import public_view
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .notifications import CATEGORIES
+from .review_schedule import review_settings as review_settings_of
 
 
 # --- state ----------------------------------------------------------------------
@@ -173,7 +174,8 @@ def digests(console: Console, request: Request) -> Reply:
     kind = request.text("kind") or DIGEST_KINDS[0]
     if kind not in DIGEST_KINDS:
         raise bad_query("没有这种报告。")
-    rows, total = console.queries.digests(limit=limit + 1, before=before, kind=kind)
+    rows, total = (console.queries.digests(limit=limit + 1, before=before) if kind == DIGEST_KINDS[0]
+                   else console.database.reviews.page(kind, limit=limit + 1, before=before))
     page = rows[:limit]
     return Reply({"items": page, "total": total, "next_before": page[-1]["date"] if len(rows) > limit else None})
 
@@ -191,6 +193,19 @@ def digest(console: Console, request: Request) -> Reply:
     if document is None:
         raise not_found("找不到这一期日报。")
     return Reply({"digest": digest_payload(document)})
+
+
+@route("GET", "/api/reviews", "read")
+def review_settings(console: Console, request: Request) -> Reply:
+    return Reply({"settings": review_settings_of(console.database)})
+
+
+@route("GET", "/api/reviews/{review_key}", "read")
+def review(console: Console, request: Request) -> Reply:
+    found = console.database.reviews.get(request.params["review_key"])
+    if found is None:
+        raise not_found("找不到这一期。")
+    return Reply({"review": found})
 
 
 @route("GET", "/api/digest-runs", "read")

@@ -5,6 +5,19 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-28
+
+### Added
+
+- A weekly review on Monday and a monthly one on the first, both at half past eight: what is
+  visible only over the whole time. One model looks for leads, the program fetches the reports
+  behind each, older ones included, a second model writes from these alone, and every
+  paragraph is checked against its evidence. The page shows what each claim rests on, how the
+  prices moved, and what comes next. Without a model the plain list of what mattered goes out
+  after four hours and the text follows. Each can be switched off in the settings.
+- A ledger that outlives the reports: weighty events with a few dated headlines, and how much
+  was written about what in each week, beside the closing prices.
+
 ## [0.36.1] - 2026-12-28
 
 ### Changed

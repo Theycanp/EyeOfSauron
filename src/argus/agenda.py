@@ -272,6 +272,12 @@ def agenda_items(database: Database, since: int, until: int, zone: ZoneInfo, lim
     return [(when(release, since, zone), release.text) for release in _leading(found, limit)]
 
 
+def agenda_dates(database: Database, since: int, until: int, zone: ZoneInfo, limit: int) -> list[str]:
+    """The same with dates, ``12-31 03:00 美联储公布会议纪要``, for a text that is read on another day."""
+    found = releases(entry for entry in _load(database) if _ahead(entry, since) and entry.at < until)
+    return [f"{datetime.fromtimestamp(release.at, zone):{'%m-%d %H:%M' if not release.session else '%m-%d'}} {release.text}" for release in _leading(found, limit)]
+
+
 def agenda_lines(database: Database, since: int, until: int, zone: ZoneInfo, limit: int = 8) -> list[str]:
     """``20:30 美国 CPI：同比预期 3.4%，前值 3.6%；核心同比预期 3.1%`` and the like, for the evening digest."""
     return [f"{clock} {text}" for clock, text in agenda_items(database, since, until, zone, limit)]

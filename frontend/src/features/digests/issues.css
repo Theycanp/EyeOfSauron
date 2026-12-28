@@ -23,6 +23,18 @@ a.picker-week > .other { color: var(--text-soft); font-weight: 400; }
 .picker-week > a[aria-current], a.picker-week[aria-current] > span, .picker-list a[aria-current] { color: var(--accent-text); }
 .picker-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .picker-list a { min-height: 44px; display: grid; place-items: center; border-radius: 9px; }
+
+.review-lead { font-size: 18px; line-height: 1.6; font-weight: 650; }
+.review-point { display: grid; gap: 6px; }
+.review-point h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; font-size: 17px; font-weight: 650; }
+.review-point > p { font-size: 16px; line-height: 1.8; }
+.review-point summary { min-height: 36px; width: fit-content; display: flex; align-items: center; gap: 6px; color: var(--text-soft); font-size: 14px; }
+.review-point li { display: grid; gap: 3px; padding: 9px 0 9px 13px; border-left: 2px solid var(--border); }
+.review-point li a { width: fit-content; font-weight: 600; text-decoration: none; }
+.review-point li a svg { margin-left: 2px; vertical-align: -2px; }
+.review-point li small { color: var(--text-soft); }
+.review-reader .market-groups { margin-top: 10px; }
+@media (max-width: 900px) { .review-point summary, .review-point li a { min-height: 44px; display: flex; align-items: center; } }
 /* Too narrow for two columns: the date opens the calendar. */
 @media (max-width: 1240px) {
   .issues { grid-template-columns: minmax(0, 760px); grid-template-areas: "bar" "picker" "content"; grid-template-rows: none; }

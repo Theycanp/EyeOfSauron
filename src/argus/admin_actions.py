@@ -23,6 +23,8 @@ from .notifications import parse_notification_policy, validate_notification_topi
 from .open_meteo import WeatherProviderError
 from .places import PlaceLookupLimited
 from .reminders import parse_reminder, preview_reminder
+from .review_schedule import SETTINGS, review_settings
+from .sqlite_reviews import KINDS
 
 
 def _strings(data: Mapping[str, Any], *names: str) -> list[str]:
@@ -161,6 +163,16 @@ def save_analysis(console: Console, request: Request) -> Reply:
 def save_digest_policy(console: Console, request: Request) -> Reply:
     return _policy_saved(console, "digest", console.store.set_digest(
         request.body(), request.actor, expected_revision=request.revision()))
+
+
+@route("POST", "/api/reviews", "settings:write")
+def save_review_settings(console: Console, request: Request) -> Reply:
+    data = request.body()
+    if not data or set(data) - set(KINDS) or not all(isinstance(value, bool) for value in data.values()):
+        raise AdminError("要写明周报（weekly）或月报（monthly）是否生成。")
+    saved = {**review_settings(console.database), **data}
+    console.database.preferences.set(SETTINGS, saved, request.actor, request.now)
+    return Reply({"settings": saved})
 
 
 @route("POST", "/api/revisions/{revision}/rollback", "settings:write")

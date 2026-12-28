@@ -12,15 +12,21 @@ import { SocialTopicList } from '../social/SocialTopicList'
 import { representativeReports, type ReportView } from './digestModel'
 import { Issues } from './IssuePicker'
 import { issueName, parseIssue } from './issues'
+import { ReviewPage } from './ReviewReader'
 
 const tierLabels: Record<ReportView['tier'], string> = { primary: '官方', secondary: '媒体', social: '社交平台' }
 const relationLabels: Record<string, string> = { corroborates: '同样报道', contradicts: '说法不同', updates: '后续', context: '背景' }
 
+/** One address for every kind of report; a week and a month are written and read in another way than a day. */
 export function DigestPage({ digestKey }: { digestKey: string }) {
+  const issue = parseIssue(digestKey)
+  return issue && issue.kind !== 'daily' ? <ReviewPage issue={issue} reviewKey={digestKey} /> : <DailyPage digestKey={digestKey} />
+}
+
+function DailyPage({ digestKey }: { digestKey: string }) {
   const { api } = useConsole()
   const digest = useResource(`digest:${digestKey}`, async () => (await api.digest(digestKey)).digest, { fresh: 300 })
-  const issue = parseIssue(digestKey)
-  return <Issues kind={issue?.kind || 'daily'} issue={issue}>
+  return <Issues kind="daily" issue={parseIssue(digestKey)}>
     <ResourceView resource={digest} waiting="正在读取…">{(data) => <Reader digest={data} />}</ResourceView>
   </Issues>
 }

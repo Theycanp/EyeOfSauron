@@ -1,6 +1,6 @@
 import { weatherStatus } from '../features/weather/weatherFixture'
 import type {
-  AlertDetailResponse, ConfigResponse, DigestDates, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, NewsSection, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
+  AlertDetailResponse, ConfigResponse, DigestDates, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, NewsSection, OpenOccurrence, Review, Reminder, ReminderPreview, SocialSnapshot,
   MarketMove, MarketTile, SourceReport, StatusResponse, TodayResponse,
 } from '../shared/types'
 
@@ -82,6 +82,7 @@ export function today(now: number, change: Partial<TodayResponse> = {}): TodayRe
       { when: '凌晨美股收盘后', text: '微软、Meta、特斯拉公布财报' },
     ],
     reminders: [{ id: 'rem_1', title: '交供暖费', next_at: now + 20 * HOUR }],
+    review: { digest_key: 'weekly:2026-12-27', kind: 'weekly', name: '12月21日–12月27日', lead: '贸易休战延长半年，芯片限制却继续推进。' },
     problems: [], ...change,
   }
 }
@@ -150,6 +151,28 @@ export function digestPage(before: string | null = null): DigestPage {
 export function digestDates(): DigestDates {
   const daily = Array.from({ length: 60 }, (_, index) => new Date(Date.parse('2026-12-27T00:00Z') - index * 1000 * DAY).toISOString().slice(0, 10)).filter((date) => !['2026-12-24', '2026-11-30'].includes(date))
   return { daily, weekly: ['2026-12-27', '2026-12-20', '2026-12-06'], monthly: ['2026-11-30', '2026-10-31'] }
+}
+
+export function review(now: number, change: Partial<Review> = {}): Review {
+  const day = (days: number) => now - days * DAY
+  return {
+    digest_key: 'weekly:2026-12-27', kind: 'weekly', name: '12月21日–12月27日', period_start: day(8), period_end: day(1), published_at: day(1) + 8 * HOUR, written: true, event_count: 147,
+    lead: '贸易休战延长半年，芯片限制却继续推进，经贸缓和没有覆盖科技。',
+    points: [
+      { kind: '牵连', title: '休战延期，芯片另走一轨', text: '中美把贸易休战延长六个月，芯片出口限制却已推进到等待总统签署。休战保住的是经贸安排，科技企业面对的政策风险仍在增加。', refs: [3, 7] },
+      { kind: '兑现', title: '停火窗口没有延长', text: '节日停火一度大体维持，但结束后基辅很快再遭导弹袭击，短暂平静没有延伸为持续降温。', refs: [9] },
+    ],
+    market: '恒指涨 3.1%，与沪深300 跌 2.2% 形成反差；标普500 涨 1.8%。',
+    watch: [{ when: '12-31 03:00', text: '美联储公布会议纪要：看是否支持 1 月继续加息。' }],
+    evidence: {
+      3: { event_key: 'truce', title: '中美同意将贸易休战延长六个月', reports: [[day(5), 'Bloomberg', 'US, China Agree to Six-Month Extension'], [day(4), '商务部', '中美经贸磋商联合声明']] },
+      7: { event_key: 'chips', title: '美国国会通过芯片出口管制法案', reports: [[day(7), 'Financial Times', 'Congress passes sweeping chip curbs']] },
+      9: { event_key: 'kyiv', title: '停火结束后基辅再遭袭击', reports: [[day(2), 'The New York Times', 'Russia Hammers Kyiv Minutes After Cease-Fire Ends']] },
+    },
+    events: [{ event_key: 'truce', title: '中美同意将贸易休战延长六个月', at: day(5), publishers: 7 }, { event_key: 'kyiv', title: '停火结束后基辅再遭袭击', at: day(2), publishers: 4 }],
+    prices: [{ id: 'indices', name: '股指', items: quotes('恒指 22,697 +3.1%', '沪深300 3,903 -2.2%', '标普500 7,431 +1.8%') }, { id: 'yields', name: '国债收益率', items: quotes('10年期美债 5.03% +5_基点', '30年期日债 4.00% +10_基点') }],
+    ...change,
+  }
 }
 
 export function digest(now: number): DigestDetail {

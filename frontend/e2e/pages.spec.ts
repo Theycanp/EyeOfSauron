@@ -4,7 +4,7 @@ import * as sample from '../src/testing/fixtures'
 
 // Every page at the sizes it is used in, in both themes.
 const pages: Array<[string, string, string]> = [
-  ['today', '/', '推送给你的'], ['digests', '/digests', '共 60 期'], ['digest', '/digests/daily%3A2026-12-27', '要闻'], ['weekly', '/digests?kind=weekly', '12月21日 – 12月27日'], ['news', '/news', '日本央行把利率提高到 1.25%'], ['event', '/news/truce', '新进展'],
+  ['today', '/', '推送给你的'], ['digests', '/digests', '共 60 期'], ['digest', '/digests/daily%3A2026-12-27', '要闻'], ['weekly', '/digests?kind=weekly', '12月21日 – 12月27日'], ['review', '/digests/weekly%3A2026-12-27', '休战延期，芯片另走一轨'], ['review-plain', '/digests/weekly%3A2026-12-20', '最重要的事'], ['news', '/news', '日本央行把利率提高到 1.25%'], ['event', '/news/truce', '新进展'],
   ['message', '/events/1201', '新进展'], ['message-weather', '/events/1198', '未来几天'], ['message-source', '/events/1199', '看这个来源的情况'], ['messages', '/events', '共 982 条'],
   ['social', '/#/social', '某超市用猪肉冒充卤牛腱出售'], ['weather', '/#/weather', '未来几天'], ['reminders', '/#/reminders', '交供暖费'], ['more', '/#/maintenance', '一切正常'],
   ['sources', '/#/sources', 'Bloomberg · Markets'], ['source', '/#/sources?source=economist_finance', '连续失败'], ['source-add', '/#/sources?add=1', 'The Wall Street Journal'], ['settings', '/#/settings', '更关心哪里'],

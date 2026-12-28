@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { digest, digestDates, digestPage } from '../../testing/fixtures'
+import { digest, digestDates, digestPage, review } from '../../testing/fixtures'
 import { renderPage } from '../../testing/renderPage'
 import { DigestPage } from './DigestReader'
 import { DigestsPage } from './DigestsPage'
@@ -53,6 +53,26 @@ describe('digests', () => {
     expect(bar.getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')])).toEqual([['日报', '/digests'], ['周报', '/digests?kind=weekly'], ['月报', '/digests?kind=monthly']])
     const picker = within(screen.getByRole('complementary', { name: '选日期' }))
     expect(picker.getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['11月30日 – 12月6日', '12月14日 – 12月20日', '12月21日 – 12月27日'])
+  })
+
+  it('reads a week with what each claim rests on', async () => {
+    const get = vi.fn().mockResolvedValue({ review: review(now) })
+    renderPage(<DigestPage digestKey="weekly:2026-12-27" />, { ...dates, review: get })
+    const point = within(await screen.findByRole('region', { name: '休战延期，芯片另走一轨' }))
+    expect(get).toHaveBeenCalledWith('weekly:2026-12-27')
+    expect(screen.getByRole('heading', { level: 2, name: '12月21日 – 12月27日' })).toBeVisible()
+    await userEvent.click(point.getByText('依据 2 件事'))
+    expect(point.getByRole('link', { name: '中美同意将贸易休战延长六个月' })).toHaveAttribute('href', '/news/truce')
+    expect(point.getByText(/Bloomberg：US, China Agree to Six-Month Extension/)).toBeVisible()
+    expect(within(screen.getByRole('region', { name: '接下来' })).getByRole('listitem')).toHaveTextContent('12-31 03:00 美联储公布会议纪要')
+    expect(within(screen.getByRole('list', { name: '股指' })).getAllByRole('listitem')[0]).toHaveTextContent('恒指22,697 +3.1%')
+    expect(screen.queryByRole('region', { name: '最重要的事' })).not.toBeInTheDocument()
+  })
+
+  it('lists what mattered most while no model could write the week', async () => {
+    renderPage(<DigestPage digestKey="weekly:2026-12-27" />, { ...dates, review: vi.fn().mockResolvedValue({ review: review(now, { points: [], market: '', watch: [], evidence: {}, written: false }) }) })
+    const list = within(await screen.findByRole('region', { name: '最重要的事' }))
+    expect(list.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/news/truce', '/news/kyiv'])
   })
 
   it('still reads when the calendar does not load', async () => {
