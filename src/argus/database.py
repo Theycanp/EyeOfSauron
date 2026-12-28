@@ -29,7 +29,6 @@ from .digest import (
     DIGEST_RETRY_INTERVAL_SECONDS, DigestCluster, DigestDocument, DigestNote, DigestRetryState, SourceCoverage,
 )
 from .digest_text import phone_message, phone_title
-from .attention import EventJudgement
 from .news_assessment import EventSalienceAggregate, importance_from_salience
 from .digest_operations import digest_run_state
 from .event_identity import EventOccurrenceIdentity
@@ -3457,9 +3456,6 @@ class Database(OutboxStore, IngestStore):
     def event_report_high_water(self) -> int:
         return SQLiteAttention(self).event_report_high_water()
 
-    def get_event_judgements(self, event_keys: Sequence[str]) -> dict[str, EventJudgement]:
-        return {key: item.judgement for key, item in SQLiteAttention(self).get_judgements(event_keys).items()}
-
     def list_recent_titles(self, since: int, *, limit: int = 12000) -> list[str]:
         return SQLiteAttention(self).list_recent_titles(since, limit=limit)
 
@@ -4778,6 +4774,17 @@ class Database(OutboxStore, IngestStore):
             "sources": sources,
         }
 
+    def share_between_threads(self) -> None:
+        """Reopen the connection for the console, whose threads take turns behind one lock.
+
+        Everywhere else SQLite's check stays on: there a second thread is a mistake.
+        """
+        self.connection.close()
+        self.connection = sqlite3.connect(self.path, timeout=5.0, check_same_thread=False)
+        self.connection.row_factory = sqlite3.Row
+        for setting in ("synchronous=FULL", "foreign_keys=ON", "busy_timeout=5000"):
+            self.connection.execute(f"PRAGMA {setting}")
+
     @staticmethod
     def _public_admin_user(row: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -4833,7 +4840,7 @@ class Database(OutboxStore, IngestStore):
                     (user_id, actor[:128], json.dumps({"role": role}, sort_keys=True), now),
                 )
         except sqlite3.IntegrityError as exc:
-            raise ValueError("username already exists") from exc
+            raise ValueError("这个用户名已经有人用了。") from exc
         row = self.connection.execute("SELECT * FROM admin_users WHERE id = ?", (user_id,)).fetchone()
         assert row is not None
         return self._public_admin_user(dict(row))
@@ -4851,13 +4858,13 @@ class Database(OutboxStore, IngestStore):
             raise ValueError("admin user update is invalid")
         name = display_name.strip()
         if not name or len(name) > 80:
-            raise ValueError("admin user display name is invalid")
+            raise ValueError("显示名称不能为空，最多 80 个字。")
         with self.unit_of_work():
             current = self.connection.execute(
                 "SELECT role, enabled FROM admin_users WHERE id = ?", (user_id,)
             ).fetchone()
             if current is None:
-                raise KeyError("admin user not found")
+                raise KeyError("找不到这个用户。")
             removes_admin = current["role"] == "admin" and current["enabled"] and (
                 role != "admin" or not enabled
             )
@@ -4867,7 +4874,7 @@ class Database(OutboxStore, IngestStore):
                     (user_id,),
                 ).fetchone()[0])
                 if remaining == 0:
-                    raise ValueError("cannot disable or demote the final enabled administrator")
+                    raise ValueError("这是最后一个可用的管理员，不能停用或降级。")
             self.connection.execute(
                 "UPDATE admin_users SET display_name = ?, role = ?, enabled = ?, "
                 "session_version = session_version + 1, updated_at = ? WHERE id = ?",
@@ -4915,7 +4922,7 @@ class Database(OutboxStore, IngestStore):
             if self.connection.execute(
                 "SELECT 1 FROM admin_users WHERE id = ?", (user_id,)
             ).fetchone() is None:
-                raise KeyError("admin user not found")
+                raise KeyError("找不到这个用户。")
             updated = self.connection.execute(
                 "UPDATE admin_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
                 (now, user_id),
@@ -4929,16 +4936,16 @@ class Database(OutboxStore, IngestStore):
 
     def admin_login_blocked_until(self, subject_hash: str, now: int) -> int:
         row = self.connection.execute(
-            "SELECT window_started_at, blocked_until FROM admin_login_limits WHERE subject_hash = ?",
-            (subject_hash,),
+            "SELECT blocked_until FROM admin_login_limits WHERE subject_hash = ?", (subject_hash,),
         ).fetchone()
-        if row is None or now - int(row["window_started_at"]) > 900:
-            return 0
-        return int(row["blocked_until"])
+        return int(row["blocked_until"]) if row is not None and int(row["blocked_until"]) > now else 0
 
     def record_admin_login_attempt(self, subject_hash: str, success: bool, now: int) -> int:
         if len(subject_hash) != 64 or now < 0:
             raise ValueError("admin login attempt is invalid")
+        # Five failures block, and every further one doubles the block. They
+        # are forgotten after a quiet quarter of an hour, or a quiet day once
+        # there was a block: otherwise waiting out each block starts over.
         with self.unit_of_work():
             if success:
                 self.connection.execute(
@@ -4946,12 +4953,13 @@ class Database(OutboxStore, IngestStore):
                 )
                 return 0
             row = self.connection.execute(
-                "SELECT failures, window_started_at FROM admin_login_limits WHERE subject_hash = ?",
+                "SELECT failures, window_started_at, updated_at FROM admin_login_limits WHERE subject_hash = ?",
                 (subject_hash,),
             ).fetchone()
-            failures = int(row["failures"]) + 1 if row is not None and now - int(row["window_started_at"]) <= 900 else 1
-            started = int(row["window_started_at"]) if row is not None and now - int(row["window_started_at"]) <= 900 else now
-            blocked = now + min(3600, 300 * (2 ** max(0, failures - 5))) if failures >= 5 else 0
+            remembered = row is not None and now - int(row["updated_at"]) <= (86400 if int(row["failures"]) >= 5 else 900)
+            failures = int(row["failures"]) + 1 if remembered else 1
+            started = int(row["window_started_at"]) if remembered else now
+            blocked = now + min(3600, 300 * 2 ** min(4, failures - 5)) if failures >= 5 else 0
             self.connection.execute(
                 "INSERT INTO admin_login_limits(subject_hash, failures, window_started_at, blocked_until, updated_at) "
                 "VALUES (?, ?, ?, ?, ?) ON CONFLICT(subject_hash) DO UPDATE SET failures = excluded.failures, "
@@ -4960,8 +4968,17 @@ class Database(OutboxStore, IngestStore):
             )
         return blocked
 
+    def record_admin_login_failure(self, user_id: int | None, details: Mapping[str, Any], now: int) -> None:
+        with self.unit_of_work():
+            self.connection.execute(
+                "INSERT INTO admin_auth_audit(user_id, action, actor, details_json, created_at) "
+                "VALUES (?, 'login_failed', 'anonymous', ?, ?)",
+                (user_id, json.dumps(dict(details), ensure_ascii=False, sort_keys=True), now),
+            )
+
     def create_admin_session(
-        self, session_hash: str, csrf_hash: str, user_id: int, now: int, expires_at: int
+        self, session_hash: str, csrf_hash: str, user_id: int, now: int, expires_at: int,
+        *, details: Mapping[str, Any] | None = None,
     ) -> None:
         with self.unit_of_work():
             row = self.connection.execute(
@@ -4979,8 +4996,9 @@ class Database(OutboxStore, IngestStore):
                 (now, now, user_id),
             )
             self.connection.execute(
-                "INSERT INTO admin_auth_audit(user_id, action, actor, created_at) "
-                "VALUES (?, 'login', ?, ?)", (user_id, "self", now),
+                "INSERT INTO admin_auth_audit(user_id, action, actor, details_json, created_at) "
+                "VALUES (?, 'login', 'self', ?, ?)",
+                (user_id, json.dumps(dict(details or {}), ensure_ascii=False, sort_keys=True), now),
             )
 
     def resolve_admin_session(self, session_hash: str, now: int) -> dict[str, Any] | None:
@@ -4994,11 +5012,19 @@ class Database(OutboxStore, IngestStore):
         if row is None:
             return None
         if now - int(row["last_seen_at"]) >= 300:
-            with self.connection:
-                self.connection.execute(
-                    "UPDATE admin_sessions SET last_seen_at = ? WHERE session_hash = ?",
-                    (now, session_hash),
-                )
+            # Only a note for the user list: a busy database must not turn
+            # reading a page into an error or a five second wait.
+            self.connection.execute("PRAGMA busy_timeout=20")
+            try:
+                with self.connection:
+                    self.connection.execute(
+                        "UPDATE admin_sessions SET last_seen_at = ? WHERE session_hash = ?",
+                        (now, session_hash),
+                    )
+            except sqlite3.OperationalError:
+                pass
+            finally:
+                self.connection.execute("PRAGMA busy_timeout=5000")
         return dict(row)
 
     def revoke_admin_session(self, session_hash: str, now: int) -> bool:

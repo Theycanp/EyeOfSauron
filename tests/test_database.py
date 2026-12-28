@@ -234,6 +234,15 @@ class DatabaseTests(unittest.TestCase):
             self.database.connection.execute("UPDATE alerts SET status='dead' WHERE dedupe_key='news-a'")
             self.assertTrue(self.database._insert_alert(replace(candidate, dedupe_key="news-c"), None, NOW + 120))
 
+    def test_config_revision_history(self) -> None:
+        payload = {"sources": [], "rules": []}
+        self.database.record_config_revision(1, payload, "tester", "initial")
+        self.database.record_config_revision(2, payload, "tester", "change")
+        revisions = self.database.list_config_revisions()
+        self.assertEqual([2, 1], [item["revision"] for item in revisions])
+        self.assertEqual(1, revisions[0]["active"])
+        self.assertEqual(2, self.database.status()["config_revision"]["revision"])
+
     def test_prometheus_metrics_include_source_and_incident_counts(self) -> None:
         self._success("bloomberg_markets", observation("baseline", "Ordinary market article"))
         metrics = self.database.metrics_prometheus()

@@ -38,9 +38,23 @@ class ProviderValidationTests(unittest.TestCase):
                             "https://api.x.com#secret", "https://unapproved.example", 123):
                 with self.subTest(kind=kind, invalid=invalid), self.assertRaises(ProviderConfigError):
                     self.validate(kind, {**settings, "api_base_url": invalid})
-        approved = self.validate("market", {**self.market(), "api_base_url": "https://feed.example"},
-                                 allowed_hosts=("feed.example",))
-        self.assertEqual("https://feed.example", approved.settings["api_base_url"])
+
+    def test_a_source_cannot_approve_its_own_host_or_name_foreign_credentials(self) -> None:
+        for kind, settings in (("market", self.market()), ("x", self.x())):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ProviderConfigError, "host is not allowed"):
+                self.validate(kind, {**settings, "api_base_url": "https://feed.example"}, allowed_hosts=("feed.example",))
+        for kind, settings, field in (("x", self.x(), "bearer_token_env"), ("market", self.market(), "api_secret_env"),
+                                      ("imap", self.imap(), "password_env"), ("imap", self.imap(), "username_env")):
+            for variable in ("NTFY_TOKEN", "ARGUS_ANALYSIS_API_KEY", "ARGUS_ADMIN_TOKEN", "PATH"):
+                with self.subTest(kind=kind, variable=variable), self.assertRaisesRegex(ProviderConfigError, "starting with"):
+                    self.validate(kind, {**settings, field: variable})
+
+    def test_mail_servers_must_have_a_public_name(self) -> None:
+        for host in ("127.0.0.1", "[::1]", "::1", "10.0.0.8", "2130706433", "localhost", "mail", "mail.localhost",
+                     "nas.local", "mail.internal", "imap.example.com:993", "imap.example.com/x", "user@imap.example.com"):
+            with self.subTest(host=host), self.assertRaises(ProviderConfigError):
+                self.validate("imap", {**self.imap(), "host": host})
+        self.assertEqual("imap.example.com", self.validate("imap", {**self.imap(), "host": " IMAP.example.com "}).settings["host"])
 
     def test_market_rejects_invalid_symbols_templates_thresholds_and_flags(self) -> None:
         invalid_values = {

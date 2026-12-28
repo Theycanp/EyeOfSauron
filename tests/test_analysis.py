@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from argus.analysis import HANDLING_ARCHIVE, HANDLING_DIGEST, HANDLING_IMMEDIATE, analyze_observation, merge_advisory_analysis
+from argus.analysis import HANDLING_ARCHIVE, HANDLING_DIGEST, HANDLING_IMMEDIATE, analyze_observation
 from tests.helpers import observation
 
 
@@ -29,12 +29,3 @@ class AnalysisTests(unittest.TestCase):
             "importance": 1, "relevance": 1,
         })
         self.assertEqual(HANDLING_ARCHIVE, analyze_observation(item).handling)
-
-    def test_advisory_model_cannot_escalate_to_immediate(self):
-        baseline = analyze_observation(observation("model", "常规报道"))
-        merged = merge_advisory_analysis(baseline, {
-            "importance": 5, "urgency": 5, "confidence": 1.0,
-            "handling": "immediate", "rationale": "模型建议",
-        })
-        self.assertNotEqual(HANDLING_IMMEDIATE, merged.handling)
-        self.assertLessEqual(merged.importance, baseline.importance + 1)

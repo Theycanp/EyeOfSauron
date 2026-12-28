@@ -81,7 +81,10 @@ produce a duplicate, but cannot silently lose the alert.
   model synthesis.
 - `prompts.py`: trusted, versioned built-in Prompt definitions.
 - `notifiers.py`: notification adapters; ntfy is the current implementation.
-- `admin.py`, `admin_server.py`: revisioned management API and authenticated reader.
+- `admin.py`: the console's server. `admin_pages.py` and `admin_actions.py` hold its
+  routes with their permissions, `admin_http.py` requests, errors, files and threads,
+  `admin_queries.py` and `admin_views.py` what a page receives, `managed_config.py`
+  the revisioned configuration.
 - `frontend/`: React source; `src/argus/admin_web/` is its deployable static build.
 
 Business services depend on narrow ports rather than `Database`, ntfy, or one AI

@@ -7,7 +7,7 @@ import math
 import unittest
 from typing import Mapping, Sequence
 
-from argus.analysis import analyze_observation, merge_advisory_analysis
+from argus.analysis import analyze_observation
 from argus.coverage_model import CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from argus.event_similarity import CorpusWeights, EventGrouper, GroupingPolicy, report_issuer, report_similarity, vectorize
 from argus.news_assessment import (
@@ -150,8 +150,6 @@ class AssessmentTests(unittest.TestCase):
         analysis = analyze_observation(item)
         self.assertIsNotNone(analysis.salience)
         self.assertEqual("digest", analysis.handling)
-        merged = merge_advisory_analysis(analysis, {"importance": 1, "urgency": 1, "relevance": 1, "confidence": 0.9})
-        self.assertEqual((analysis.salience, "digest"), (merged.salience, merged.handling))
 
     def test_routine_item_is_archived_even_with_a_high_source_default(self) -> None:
         item = observation("y", "Decision: Company Names Tribunal decision: Example Ltd", source_id="uk_government_government")

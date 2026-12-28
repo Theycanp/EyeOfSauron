@@ -57,7 +57,9 @@ class ExtensionTests(unittest.TestCase):
 
     def test_managed_store_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            store = ManagedConfigStore(Path(directory) / "managed.json")
+            database = Database(Path(directory) / "state.db")
+            self.addCleanup(database.close)
+            store = ManagedConfigStore(Path(directory) / "managed.json", database=database)
             source = {
                 "id": "stocks", "kind": "market", "publisher": "Test", "section": "Watchlist",
                 "dedupe_scope": "market", "enabled": False, "poll_interval_seconds": 300,
@@ -70,7 +72,9 @@ class ExtensionTests(unittest.TestCase):
 
     def test_managed_store_rejects_embedded_secret(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            store = ManagedConfigStore(Path(directory) / "managed.json")
+            database = Database(Path(directory) / "state.db")
+            self.addCleanup(database.close)
+            store = ManagedConfigStore(Path(directory) / "managed.json", database=database)
             source = {
                 "id": "mail", "kind": "imap", "publisher": "Mail", "section": "Inbox",
                 "dedupe_scope": "mail", "poll_interval_seconds": 300, "request_timeout_seconds": 5,
@@ -84,11 +88,12 @@ class ExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = load_config(PROJECT_ROOT / "config" / "argus.example.toml")
-            store = ManagedConfigStore(root / "managed.json", {source.id for source in config.sources}, {rule.id for rule in config.rules})
             ready: queue.Queue[tuple[HTTPServer, int]] = queue.Queue()
 
             def run_server() -> None:
                 database = Database(root / "state.db")
+                store = ManagedConfigStore(root / "managed.json", {source.id for source in config.sources},
+                                           {rule.id for rule in config.rules}, database)
                 server = HTTPServer(("127.0.0.1", 0), make_handler(store, database, "token"))
                 ready.put((server, server.server_port))
                 try:
@@ -106,13 +111,10 @@ class ExtensionTests(unittest.TestCase):
                 with urllib.request.urlopen(request) as response:
                     self.assertEqual(200, response.status)
                 request = urllib.request.Request(
-                    f"http://127.0.0.1:{server_port}/api/validate",
-                    data=json.dumps({"sources": [], "rules": []}).encode(),
-                    headers={"Authorization": "Bearer token", "Content-Type": "application/json"},
-                    method="POST",
-                )
+                    f"http://127.0.0.1:{server_port}/metrics", headers={"Authorization": "Bearer token"})
                 with urllib.request.urlopen(request) as response:
-                    self.assertTrue(json.loads(response.read())["valid"])
+                    self.assertIn("text/plain", response.headers["Content-Type"])
+                    self.assertIn(b"argus_engine_heartbeat_age_seconds", response.read())
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{server_port}/api/reminders",
                     data=json.dumps({
@@ -146,15 +148,12 @@ class ExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = load_config(PROJECT_ROOT / "config" / "argus.example.toml")
-            store = ManagedConfigStore(
-                root / "managed.json",
-                {source.id for source in config.sources},
-                {rule.id for rule in config.rules},
-            )
             ready: queue.Queue[tuple[HTTPServer, int]] = queue.Queue()
 
             def run_server() -> None:
                 database = Database(root / "state.db")
+                store = ManagedConfigStore(root / "managed.json", {source.id for source in config.sources},
+                                           {rule.id for rule in config.rules}, database)
                 server = HTTPServer(("127.0.0.1", 0), make_handler(store, database, "token"))
                 ready.put((server, server.server_port))
                 try:
@@ -166,7 +165,7 @@ class ExtensionTests(unittest.TestCase):
             thread = threading.Thread(target=run_server, daemon=True)
             thread.start()
             server, server_port = ready.get(timeout=5)
-            headers = {"Authorization": "Bearer token", "Content-Type": "application/json"}
+            headers = {"Authorization": "Bearer token", "Content-Type": "application/json", "If-Match": '"0"'}
             source = {
                 "id": "bundle_feed",
                 "kind": "rss",
@@ -207,7 +206,7 @@ class ExtensionTests(unittest.TestCase):
                     self.assertEqual("bundle_feed_notify", payload["saved"]["rule"]["id"])
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{server_port}/api/source-bundles/bundle_feed",
-                    headers={"Authorization": "Bearer token"},
+                    headers={"Authorization": "Bearer token", "If-Match": '"1"'},
                     method="DELETE",
                 )
                 with urllib.request.urlopen(request) as response:
