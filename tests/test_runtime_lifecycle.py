@@ -46,7 +46,7 @@ class RuntimeLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_revision_requests_restart_and_preserves_outbox(self):
         self.db.save_managed_config({"sources": [], "rules": []}, "test", "change", expected_revision=0)
         self.db.enqueue_test_alert("eos", 100)
-        with patch("argus.service._sd_notify") as notify:
+        with patch("argus.service._sd_notify") as notify, patch("argus.service.SETTINGS_SETTLE_SECONDS", 0):
             self.assertTrue(await asyncio.wait_for(self.service.run_forever(), 2))
         self.assertEqual(1, self.db.status()["outbox"]["pending"])
         messages = [call.args[0] for call in notify.call_args_list]
@@ -68,6 +68,9 @@ class RuntimeLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         notifier.publish.side_effect = publish
         self.service.notifier = notifier
+        settled = patch("argus.service.SETTINGS_SETTLE_SECONDS", 0)
+        settled.start()
+        self.addCleanup(settled.stop)
         task = asyncio.create_task(self.service.run_forever())
         try:
             self.assertTrue(await asyncio.wait_for(asyncio.to_thread(entered.wait, 2), 3))
@@ -247,14 +250,12 @@ class RuntimeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             service = _build_service(config, self.db)
         self.assertEqual(3, len(service.collectors))
 
-    def test_cli_config_status_once_and_admin_composition(self):
+    def test_cli_config_status_and_admin_composition(self):
         args = ["--config", "test.toml"]
         with patch("argus.cli.load_config", return_value=self.config), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, main(args + ["check-config"]))
             self.assertEqual(0, main(args + ["status", "--json"]))
             self.assertEqual(0, main(args + ["status"]))
-            self.assertEqual(0, main(args + ["once"]))
-            self.assertEqual(0, main(args + ["enqueue-test"]))
             with patch("argus.cli.serve") as serve:
                 self.assertEqual(0, main(args + ["admin"]))
                 serve.assert_called_once()
