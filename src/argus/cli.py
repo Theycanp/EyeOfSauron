@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -32,11 +33,8 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-config", help="validate configuration without reading secrets")
     commands.add_parser("run", help="run the long-lived service")
-    once = commands.add_parser("once", help="poll every source once")
-    once.add_argument("--deliver", action="store_true", help="also drain notifications currently due")
     status = commands.add_parser("status", help="show persisted collector and outbox status")
     status.add_argument("--json", action="store_true", help="emit machine-readable JSON")
-    commands.add_parser("enqueue-test", help="queue one clearly labeled ntfy test message")
     commands.add_parser("weather-test", help="queue one clearly labeled current weather snapshot")
     commands.add_parser("admin", help="run the loopback-only management API")
     return parser
@@ -128,6 +126,9 @@ def _print_status(status: dict, as_json: bool) -> None:
         f"enabled={reminders.get('enabled', 0)} "
         f"disabled={reminders.get('disabled', 0)}"
     )
+    for loop in status["loops"]:
+        if loop["failures"]:
+            print(f"part {loop['name']}: failures={loop['failures']} last_success={loop['last_success_at'] or '-'}")
     for source in status["sources"]:
         print(
             f"source {source['source_id']}: initialized={bool(source['initialized'])} "
@@ -158,6 +159,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        if arguments.command == "status":
+            # The watchdog asks every two minutes, perhaps from a newer release
+            # than the one that runs: looking must not change anything.
+            database = Database(base_config.service.database_path, read_only=True)
+            try:
+                _print_status(database.status(), arguments.json)
+            finally:
+                database.close()
+            return 0
+
         database = Database(base_config.service.database_path)
         try:
             managed_path = base_config.service.managed_sources_path or (
@@ -185,13 +196,6 @@ def main(argv: list[str] | None = None) -> int:
                 default_topic=base_config.ntfy.default_topic, base_policy=base_config.notifications,
             )
             database.configure_notification_router(routing)
-            if arguments.command == "status":
-                _print_status(database.status(), arguments.json)
-                return 0
-            if arguments.command == "enqueue-test":
-                queued = database.enqueue_test_alert(config.ntfy.default_topic, now_epoch())
-                print("test notification queued" if queued else "test notification already queued")
-                return 0
             if arguments.command == "weather-test":
                 base_url = config.admin.public_base_url or config.digest.public_base_url
                 queued = database.weather.enqueue_test(
@@ -224,18 +228,10 @@ def main(argv: list[str] | None = None) -> int:
                 int(active_revision["revision"]) if active_revision is not None else None,
             )
             with ProcessLock(config.service.lock_path):
-                if arguments.command == "run":
-                    reload_requested = asyncio.run(_run_service(service))
-                    if reload_requested:
-                        return 75
-                elif arguments.command == "once":
-                    asyncio.run(service.run_once(deliver=arguments.deliver))
-                else:
-                    raise AssertionError(f"unhandled command: {arguments.command}")
-            return 0
+                return 75 if asyncio.run(_run_service(service)) else 0
         finally:
             database.close()
-    except (ConfigError, NotifyError, AdapterError, AlreadyRunningError, OSError, RuntimeError) as exc:
+    except (ConfigError, NotifyError, AdapterError, AlreadyRunningError, OSError, RuntimeError, sqlite3.Error) as exc:
         print(f"argus: {exc}", file=sys.stderr)
         return 2
 

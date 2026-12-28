@@ -97,7 +97,8 @@ class EventBriefs:
 
     def continue_story(self, event_key: str, earlier_key: str, now: int) -> bool:
         """``event_key`` is a later chapter of ``earlier_key``; circles are refused."""
-        seen, cursor = {event_key}, earlier_key
+        seen = {event_key}
+        cursor: str | None = earlier_key
         while cursor is not None:
             if cursor in seen:
                 return False

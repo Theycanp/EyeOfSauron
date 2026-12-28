@@ -147,13 +147,13 @@ class OutboxStore:
             (candidate.incident_key,),
         ).fetchone()
         if row is None:
-            source_ids: list[str] = []
+            first_source: list[str] = []
             if observation_id is not None:
                 source_row = self.connection.execute(
                     "SELECT source_id FROM observations WHERE id = ?", (observation_id,)
                 ).fetchone()
                 if source_row:
-                    source_ids.append(str(source_row["source_id"]))
+                    first_source.append(str(source_row["source_id"]))
             self.connection.execute(
                 """
                 INSERT INTO incidents(
@@ -170,7 +170,7 @@ class OutboxStore:
                     now if status == "recovered" else None,
                     candidate.confidence,
                     json.dumps(list(candidate.evidence), ensure_ascii=False),
-                    json.dumps(source_ids, ensure_ascii=False),
+                    json.dumps(first_source, ensure_ascii=False),
                     1 if observation_id is not None else 0,
                     now,
                 ),

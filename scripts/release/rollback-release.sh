@@ -74,9 +74,9 @@ restore_current() {
     rm -f "$recovery_link"
     ln -s "$previous" "$recovery_link" && mv -Tf "$recovery_link" "$install_root/current" || exit 1
     restore_units "$safety_backup/units" || exit 1
-    release_systemctl start argus argus-admin || exit 1
+    start_services || exit 1
   elif ((services_stopped)); then
-    release_systemctl start argus argus-admin
+    start_services
   fi
   exit "$exit_code"
 }
@@ -126,7 +126,7 @@ else
   install_release_units "$target"
 fi
 release_systemctl daemon-reload
-release_systemctl start argus argus-admin
+start_services
 release_health_gate "$target"
 rollback_required=0
 services_stopped=0

@@ -34,7 +34,7 @@ the current adapter; the React/API and Argus service do not query those tables
 directly. Digest facts are immutable selected-report snapshots rather than live
 Claim references. A manual correction updates the live graph, audit and outbox
 atomically while historical digest snapshots remain unchanged. See `DATA.md`,
-`EVENT_FACTS.md`, and `WEATHER.md` for migration, fact, and provider details.
+`EVENTS.md`, and `WEATHER.md` for migration, event, and provider details.
 
 ```text
 collectors -> normalized observations -> triage -> rules -> incidents -> SQLite outbox -> notifiers

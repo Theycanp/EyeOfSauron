@@ -217,7 +217,7 @@ class DigestScheduler:
     # Publication
     def _publish(self, document: DigestDocument, now: int) -> DigestDocument:
         saved = self.repository.save_digest(document)
-        published = self.repository.publish_digest(saved.digest_key, saved.version, now)
+        published: DigestDocument = self.repository.publish_digest(saved.digest_key, saved.version, now)
         self._announce(published, now)
         return published
 

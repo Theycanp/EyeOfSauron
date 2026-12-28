@@ -15,3 +15,7 @@ credit on the same screen or in the same message when displaying records to
 others; personal use needs no visible credit. Relays must retain the credit link
 and pass on this condition. This fixture contains no original post text and
 tests announcement parsing, not account eligibility or reset completion.
+
+`state-v0.32.sql` is a small database written by the released v0.32.1 code (schema 33);
+the upgrade tests and the release drill load it. The place in it is invented.
+`tibo-reset-profile.json` is the source and rule of the subscription in `docs/TIBO_RESETS.md`.

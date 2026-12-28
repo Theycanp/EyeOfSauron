@@ -49,12 +49,10 @@ default concurrency when the variable is absent.
 6. Create the first admin user with `scripts/operations/manage_admin_user.py`.
 7. Publish the loopback admin service through a dedicated TLS reverse proxy and
    retain application-level auth. Never expose port 18080 directly.
-8. Preview and apply reviewed sources with `activate_news_sources.py`, using the
-   current active revision and requiring every new-source probe to pass.
-   The optional Tibo announcement subscription uses
-   `activate_tibo_reset_monitor.py --config /etc/argus/config.toml --expect-revision N`
-   with the same preview-before-apply policy. See [its handoff](TIBO_RESETS.md) for
-   the public feed, dedicated rule, management and explicit coverage gaps.
+8. Preview and apply the reviewed sources with `activate_news_sources.py --coverage
+   --config /etc/argus/config.toml --expect-revision N`, then again with `--apply`;
+   every new source must be readable. The optional Tibo subscription is one source and
+   one rule, see [its page](TIBO_RESETS.md).
 
 ## Acceptance
 
