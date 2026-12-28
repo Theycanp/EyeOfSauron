@@ -278,11 +278,10 @@ class ReminderStore(OutboxStore):
         with self.connection:
             self.connection.execute("INSERT INTO reminder_tokens(token_hash,occurrence_id,created_at,expires_at) VALUES(?,?,?,?)",
                                     (_hash(token), int(row[0]), now, now + TOKEN_SECONDS))
-        address = f"{base_url}/api/reminder-actions/{token}"
         return replace(alert, actions=(
-            {"label": "已收到", "url": f"{address}/done", "method": "POST"},
+            {"label": "已收到", "url": f"{base_url}/api/reminders/ack/{token}", "method": "POST"},
             *({"label": f"{minutes} 分钟后" if minutes < 60 else f"{minutes // 60} 小时后",
-               "url": f"{address}/snooze/{minutes}", "method": "POST"} for minutes in SNOOZE_MINUTES)))
+               "url": f"{base_url}/api/reminders/snooze/{token}?minutes={minutes}", "method": "POST"} for minutes in SNOOZE_MINUTES)))
 
     # Ringing
 

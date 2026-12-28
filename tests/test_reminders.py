@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -352,19 +353,20 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual(saved["next_run_at"], saved["next_times"][0])
         self.assertIsNone(saved["run_at"])
 
-    def token(self, alert, action: str) -> str:  # type: ignore[no-untyped-def]
-        button = next(item for item in alert.actions if item["url"].endswith(action))
+    def token(self, alert, label: str) -> str:  # type: ignore[no-untyped-def]
+        button = next(item for item in alert.actions if item["label"] == label)
         self.assertEqual("POST", button["method"])
-        prefix = "https://eos.example.test/api/reminder-actions/"
-        self.assertTrue(button["url"].startswith(prefix))
-        return str(button["url"]).removeprefix(prefix).removesuffix(action)
+        address = {"已收到": r"ack/([\w-]+)", "10 分钟后": r"snooze/([\w-]+)\?minutes=10", "1 小时后": r"snooze/([\w-]+)\?minutes=60"}[label]
+        found = re.fullmatch(rf"https://eos\.example\.test/api/reminders/{address}", button["url"])
+        assert found is not None, button["url"]
+        return found.group(1)
 
     def test_button_confirms_once_and_only_its_hash_is_stored(self) -> None:
         saved = self.save(text="一小时后 关火", ack_enabled=True, repeat_interval_seconds=60)
         due = int(saved["next_run_at"])
         alert = self.deliver(due)[0]
         self.assertEqual(["已收到", "10 分钟后", "1 小时后"], [item["label"] for item in alert.actions])
-        token = self.token(alert, "/done")
+        token = self.token(alert, "已收到")
         self.assertNotIn(token, "\n".join(self.database.connection.iterdump()))
         self.assertFalse(self.database.acknowledge_by_token("x" * 32, due + 1))
         self.assertTrue(self.database.acknowledge_by_token(token, due + 10))
@@ -378,7 +380,7 @@ class ReminderTests(unittest.TestCase):
                 extra = {"ack_enabled": True, "repeat_interval_seconds": 120} if confirmed else {}
                 due = int(self.save(text="一小时后 关火", **extra)["next_run_at"])
                 first = self.deliver(due)[0]
-                token = self.token(first, "/snooze/10")
+                token = self.token(first, "10 分钟后")
                 for minutes in (0, -5, 1441, True):
                     self.assertFalse(self.database.snooze_by_token(token, minutes, due + 5))
                 self.assertTrue(self.database.snooze_by_token(token, 10, due + 5))
@@ -387,13 +389,13 @@ class ReminderTests(unittest.TestCase):
                 self.assertEqual([], self.deliver(due + 604))
                 again = self.deliver(due + 605)
                 self.assertEqual(["关火"], [alert.title for alert in again])
-                self.assertTrue(self.database.acknowledge_by_token(self.token(again[0], "/done"), due + 610))
+                self.assertTrue(self.database.acknowledge_by_token(self.token(again[0], "已收到"), due + 610))
                 self.assertEqual([], self.deliver(due + 7200))
 
     def test_button_expires_and_works_for_nothing_but_its_occurrence(self) -> None:
         due = int(self.save(text="每天 9:00 量血压")["next_run_at"])
-        old = self.token(self.deliver(due)[0], "/done")
-        new = self.token(self.deliver(due + 86400)[0], "/snooze/60")
+        old = self.token(self.deliver(due)[0], "已收到")
+        new = self.token(self.deliver(due + 86400)[0], "1 小时后")
         self.assertFalse(self.database.snooze_by_token(old, 60, due + 86401))  # settled by the newer one
         self.assertFalse(self.database.acknowledge_by_token(new, due + 9 * 86400))
         self.assertTrue(self.database.snooze_by_token(new, 60, due + 86401))

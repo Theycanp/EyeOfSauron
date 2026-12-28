@@ -54,8 +54,6 @@ ROLLING_REVIEW_SECONDS = 1800
 # minute of collecting and asks every source again.
 SETTINGS_SETTLE_SECONDS = 20
 SETTINGS_LONGEST_WAIT = 180
-# A shorter gap is an ordinary restart; a longer one the owner has to hear about.
-ABSENCE_SECONDS = 1800
 # The bundled prior saw three months of news; only a comparable local sample
 # may replace it.
 MINIMUM_LOCAL_EXAMPLES = 8000
@@ -434,11 +432,12 @@ class ArgusService:
     async def _source_loop(
         self, source_id: str, interval: int, initial_delay: float = 0.0
     ) -> None:
+        kind = next((source.kind for source in self.config.sources if source.id == source_id), "")
+
         async def poll() -> None:
             try:
                 await self.poll_source_once(source_id)
             except Exception as exc:
-                kind = next((source.kind for source in self.config.sources if source.id == source_id), "")
                 self.database.record_source_failure(
                     source_id, exc, self.config.service.source_failure_alert_after,
                     self.config.ntfy.default_topic, now_epoch(),
@@ -452,7 +451,9 @@ class ArgusService:
                     sanitize_error(exc),
                 )
 
-        await self.loops.run("sources", poll, pause=interval, first=initial_delay)
+        # The check of this machine works without a network, so it must not
+        # vouch for the sources that need one.
+        await self.loops.run("host-check" if kind == "host" else "sources", poll, pause=interval, first=initial_delay)
 
     async def _delivery_loop(self) -> None:
         async def deliver() -> float:
@@ -827,14 +828,9 @@ class ArgusService:
         await self.loops.run("weather", self.weather.run, pause=10.0)
 
     def _report_absence(self, last_heartbeat: int | None, now: int) -> None:
-        """Say that EOS was off; a silent gap looks like a quiet day."""
-        if last_heartbeat is None or now - last_heartbeat < ABSENCE_SECONDS:
-            return
+        """Say that EOS was off. Failing to say it must not keep EOS off."""
         try:
-            restarts = len(self.database.watchdog_restarts(last_heartbeat))
-            self.database.report_absence(
-                last_heartbeat, now, now, topic=self.config.ntfy.default_topic,
-                detail=f"这期间自动重启了 {restarts} 次。" if restarts else "")
+            self.database.report_gap(last_heartbeat, now, self.config.ntfy.default_topic)
         except Exception as exc:
             LOGGER.error("absence_not_reported error=%s", sanitize_error(exc))
 

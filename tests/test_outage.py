@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from argus.config import load_config
 from argus.database import Database
+from argus.models import FeedFetchResult
 from argus.rules import RuleSet
 from argus.service import ArgusService
 
@@ -34,7 +35,11 @@ def feeds() -> list[dict[str, object]]:
         "url": f"https://feed{number}.example.com/rss", "allowed_hosts": [f"feed{number}.example.com"],
         "poll_interval_seconds": 60 if number < 3 else 120 if number < 8 else 300 if number < 60 else 900,
         "request_timeout_seconds": 20, "request_attempts": 3, "retry_base_seconds": 2, "max_response_bytes": 65536,
-    } for number in range(108)]
+    } for number in range(108)] + [{
+        "id": "local_host", "kind": "host", "publisher": "Host", "section": "Host", "dedupe_scope": "local_host",
+        "poll_interval_seconds": 60, "request_timeout_seconds": 10, "request_attempts": 1, "retry_base_seconds": 1,
+        "max_response_bytes": 4096, "settings": {"paths": ["/"]},
+    }]
 
 
 class NetworkOutageTests(unittest.TestCase):
@@ -66,12 +71,15 @@ class NetworkOutageTests(unittest.TestCase):
                 await asyncio.sleep(seconds_per_request)
                 raise TimeoutError("timed out")
 
+            async def local(_function, _state):  # type: ignore[no-untyped-def]
+                return FeedFetchResult((), None, None)
+
             sources = [source for source in self.config.sources if source.enabled]
             service = ArgusService(self.config, self.database, {source.id: type("Feed", (), {"fetch": None})() for source in sources},
                                    RuleSet(()), None, config_revision=self.revision)
             service.loops.clock = clock
             with patch("argus.service.now_epoch", clock), patch("argus.service.run_network_call", no_answer), \
-                    patch("time.time", clock):
+                    patch("argus.service.run_local_call", local), patch("time.time", clock):
                 self.database.sync_source_runtime(
                     [(source.id, source.kind, source.enabled, source.poll_interval_seconds) for source in sources],
                     set(service.collectors), config_revision=self.revision, now=clock())
@@ -102,6 +110,7 @@ class NetworkOutageTests(unittest.TestCase):
         self.assertEqual(1, sum("同时" in title for title in titles), titles)
 
     def test_engine_that_asks_nobody_is_restarted(self) -> None:
+        # Every connection hangs for good; only the check of this machine goes on.
         reports = self.watch(60, 1e9)
         self.assertEqual([], reports[0]["restart"])
         self.assertIn("no source has been asked", " ".join(reports[-1]["restart"]))

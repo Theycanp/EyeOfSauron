@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 RESTART_RECORD = "watchdog-restarts.jsonl"
+# A shorter gap is an ordinary restart; a longer one the owner has to hear about.
+ABSENCE_SECONDS = 1800
 _LABELS = {
-    "sources": "采集来源", "delivery": "发送通知", "reminders": "提醒", "content-fetch": "下载正文", "digest": "日报",
+    "sources": "采集来源", "host-check": "检查本机", "delivery": "发送通知", "reminders": "提醒", "content-fetch": "下载正文", "digest": "日报",
     "maintenance": "清理旧数据", "event-pool": "归并同一事件的报道", "attention": "判断重要新闻", "news-quality": "评估新闻",
     "social-topics": "社会热点", "rolling-review": "提前审阅要闻", "ai-models": "AI 模型列表", "weather": "天气",
-    "admin-jobs": "后台测试", "config-revision": "让新设置生效",
+    "triage": "判断新标题", "admin-jobs": "后台测试", "config-revision": "让新设置生效",
 }
 
 
@@ -30,6 +32,9 @@ class OperationsStore:
 
     connection: sqlite3.Connection
     path: Path
+
+    if TYPE_CHECKING:
+        def report_absence(self, start: int, end: int, now: int, *, topic: str, detail: str = "") -> bool: ...
 
     def record_loops(self, instance_id: str, loops: Sequence[Mapping[str, Any]], polls: Mapping[str, int], now: int) -> None:
         """Save the state of every loop and the polls started since the last call."""
@@ -74,3 +79,10 @@ class OperationsStore:
             except (ValueError, KeyError, TypeError):
                 continue
         return found
+
+    def report_gap(self, last_heartbeat: int | None, now: int, topic: str) -> bool:
+        """Tell the owner that EOS was off; a silent gap looks like a quiet day."""
+        if last_heartbeat is None or now - last_heartbeat < ABSENCE_SECONDS:
+            return False
+        restarts = len(self.watchdog_restarts(last_heartbeat))
+        return self.report_absence(last_heartbeat, now, now, topic=topic, detail=f"这期间自动重启了 {restarts} 次。" if restarts else "")

@@ -287,7 +287,7 @@ after actual delivery. What still waits for an answer is listed separately from 
 reminders themselves.
 
 Each notification has the buttons 已收到, 10 分钟后 and 1 小时后. They call `POST
-/api/reminder-actions/<token>/done` or `/snooze/<minutes>` without a sign-in. A token
+/api/reminders/ack/<token>` or `/api/reminders/snooze/<token>?minutes=10` without a sign-in. A token
 is made when the message is sent, is stored only as a hash, works once, for seven
 days, and can do nothing but settle or put off that one occurrence.
 

@@ -101,7 +101,7 @@ def evaluate_status(
         if int(loop.get("failures") or 0):
             failing.append(name)
             errors.append(f"part {name} fails on every pass: {loop.get('last_error') or 'unknown error'}")
-        elif name != "sources" and loop.get("busy_since") and now - int(loop["busy_since"]) > STUCK_SECONDS:
+        elif name not in {"sources", "host-check"} and loop.get("busy_since") and now - int(loop["busy_since"]) > STUCK_SECONDS:
             errors.append(f"part {name} has been busy with one pass for more than an hour")
 
     source_results: list[dict[str, Any]] = []
