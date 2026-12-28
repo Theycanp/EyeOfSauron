@@ -137,6 +137,9 @@ class ReviewDeskTests(EngineFixture):
         self.change = self.database.preferences.set
         self.change(KEPT, MONDAY, "test", MONDAY)
         self.change("reviews", {"weekly": True, "monthly": False}, "test", MONDAY)
+        with self.database.unit_of_work():
+            for week in range(week_of(MONDAY) - 13, week_of(MONDAY)):
+                self.database.reviews.keep_week(week, 300, {"k:rate": 5})
 
     def desk(self, *answers: Any) -> ReviewDesk:
         self.writer = Writer(*answers)
@@ -205,8 +208,12 @@ class ReviewDeskTests(EngineFixture):
         self.assertEqual(3, len(rows))
         self.assertEqual([[at("2026-12-22 10:00") - 120, "Media 0", rows[0]["title"]]], json.loads(rows[0]["reports_json"]))
         self.assertEqual(MONDAY, self.database.preferences.get(KEPT))
-        for _ in range(16):
-            self.run_desk(self.desk())
+        self.database.connection.execute("DELETE FROM topic_weeks")
+        self.database.connection.commit()
+        self.change("reviews", {"weekly": True, "monthly": False}, "test", MONDAY)
+        desk = self.desk(TEXT)
+        self.assertEqual([None] * 13, [self.run_desk(desk) for _ in range(13)], "the review waits for the counts it reads")
+        self.assertEqual("weekly:2026-12-27", self.run_desk(desk))
         week = week_of(at("2026-12-22 10:00"))
         self.assertIn(week, self.database.reviews.counted_weeks())
         self.assertEqual(3, self.database.reviews.weeks([week])[week][""])

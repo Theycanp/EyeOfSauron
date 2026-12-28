@@ -112,7 +112,8 @@ class ReviewDesk:
 
     async def process_once(self, now: int) -> str | None:
         """The key of the review that was published, if one was."""
-        await self._keep_ledger(now)
+        if await self._keep_ledger(now):
+            return None  # the review reads what is being counted: first the one, then the other
         enabled = review_settings(self.database)
         for due in latest_periods(now, self.database.zone):
             if enabled[due.kind] and due.at <= now < due.at + LATEST and await self._publish(due, now):
@@ -213,17 +214,18 @@ class ReviewDesk:
         return True
 
     # The ledger
-    async def _keep_ledger(self, now: int) -> None:
-        """Small steps, so that the first one after an upgrade catches up over some minutes."""
+    async def _keep_ledger(self, now: int) -> bool:
+        """One small step, if there is one to take: after an upgrade it catches up over some minutes."""
         path, store = self.database.path, self.database.reviews
         week = next((week for week in range(week_of(now) - TREND_WEEKS, week_of(now)) if week not in store.counted_weeks()), None)
-        if week is not None and now >= week_start(week + 1) + 6 * 3600:
+        counting = week is not None and now >= week_start(week + 1) + 6 * 3600
+        if week is not None and counting:
             total, terms = await asyncio.to_thread(count_week, path, week)
             with self.database.unit_of_work():
                 store.keep_week(week, total, terms)
         until = int(self.database.preferences.get(KEPT) or now - 88 * DAY)
         if now - until < DAY:
-            return
+            return counting
         # Events of the last days may still have grown or been joined with others.
         start, end = until - LEDGER_LOOK, min(now, until + WEEK)
         events = await asyncio.to_thread(read_events, path, start, end)
@@ -231,3 +233,4 @@ class ReviewDesk:
             self.database.connection.execute("DELETE FROM event_ledger WHERE first_at>=? AND first_at<?", (start, end))
             store.keep_events(ledger_entries(events))
             self.database.preferences.set(KEPT, end, "engine", now)
+        return True
