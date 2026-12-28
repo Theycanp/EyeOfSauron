@@ -14,7 +14,7 @@ from argus.database import SCHEMA_VERSION, Database
 from argus.weather import WeatherAlertSettings, WeatherError, WeatherNotice, wind_scale
 from argus.weather_rules import WeatherMemory
 from test_news_quality_operations import load
-from weather_helpers import DAY, HOUR, ZONE, at, current, outlook
+from weather_helpers import DAY, ZONE, at, current, outlook
 
 
 class WeatherStoreTests(unittest.TestCase):

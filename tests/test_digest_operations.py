@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from unittest.mock import Mock, patch
 
 from argus.auth import AdminAuth
