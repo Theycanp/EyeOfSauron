@@ -108,10 +108,8 @@ class ProviderValidationTests(unittest.TestCase):
         self.validate("youtube", {"channel_id": "UC123"})
         with self.assertRaises(ProviderConfigError):
             self.validate("youtube", {"channel_id": "   "})
-        for kind in ("mqtt", "heartbeat"):
-            with self.subTest(kind=kind), self.assertRaises(ProviderConfigError):
-                self.validate(kind, {})
-            self.validate(kind, {}, enabled=False)
+        with self.assertRaises(ProviderConfigError):
+            self.validate("mqtt", {}, enabled=False)
         self.assertEqual({}, self.validate("market", {}, enabled=False).credential_refs)
 
     def test_optional_rss_content_age_requires_bounded_integer(self) -> None:

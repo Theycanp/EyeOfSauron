@@ -289,7 +289,7 @@ class BoundaryTests(unittest.TestCase):
             compile_safe_regex(r"(a+)+$")
         self.assertIsNotNone(compile_safe_regex(r"(?:breaking|urgent)\b"))
 
-    def test_enabled_experimental_source_fails_closed(self) -> None:
+    def test_unknown_source_kind_fails_closed(self) -> None:
         config = source("mqtt", {})
         with self.assertRaises(AdapterError):
             build_collector(config)
