@@ -7,7 +7,7 @@ const pages: Array<[string, string, string]> = [
   ['today', '/', '推送给你的'], ['digests', '/digests', '共 60 期'], ['digest', '/digests/daily%3A2026-12-27', '要闻'], ['news', '/news', '日本央行把利率提高到 1.25%'], ['event', '/news/truce', '新进展'],
   ['message', '/events/1201', '新进展'], ['message-weather', '/events/1198', '未来几天'], ['message-source', '/events/1199', '看这个来源的情况'], ['messages', '/events', '共 982 条'],
   ['social', '/#/social', '某超市用猪肉冒充卤牛腱出售'], ['weather', '/#/weather', '未来几天'], ['reminders', '/#/reminders', '交供暖费'], ['more', '/#/maintenance', '一切正常'],
-  ['sources', '/#/sources', 'Bloomberg Markets'], ['source', '/#/sources?source=economist_finance', '连续失败'], ['source-add', '/#/sources?add=1', 'The Wall Street Journal'], ['settings', '/#/settings', '更关心哪里'],
+  ['sources', '/#/sources', 'Bloomberg · Markets'], ['source', '/#/sources?source=economist_finance', '连续失败'], ['source-add', '/#/sources?add=1', 'The Wall Street Journal'], ['settings', '/#/settings', '更关心哪里'],
   ['notifications', '/#/notifications', '哪类消息发到哪里'], ['attention', '/#/attention', '差一点就推送'], ['ai', '/#/ai', '每项工作用哪个模型'], ['digest-runs', '/#/digest-runs', '每期最多试 5 次'], ['add-event', '/#/add-event', '创建并发送'], ['users', '/#/users', '新增用户'],
 ]
 const at = now()
@@ -42,7 +42,8 @@ for (const [name, address, text] of pages) {
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       if (desktop) await page.setViewportSize({ width: 1280, height: 800 })
-      await page.screenshot({ path: testInfo.outputPath(`${name}-${colorScheme}.png`), fullPage: true })
+      await page.screenshot({ path: testInfo.outputPath(`${name}-${colorScheme}.png`) })
+      await page.screenshot({ path: testInfo.outputPath(`${name}-${colorScheme}-full.png`), fullPage: true })
     }
     await page.evaluate(() => document.querySelectorAll('main details').forEach((node) => { (node as HTMLDetailsElement).open = true }))
     await expectReadable(page)

@@ -18,7 +18,7 @@ export function WeatherRecord({ status }: { status: WeatherStatus }) {
   return <section className="weather-record" aria-label="准确度与提醒记录">
     <div className="weather-section-heading"><Target size={19} /><h3>提前一天的预报准不准</h3></div>
     {rows.length ? <div className="weather-accuracy"><table>
-      <thead><tr><th>近 30 天</th><th>最低温平均差</th><th>最高温平均差</th><th>雨雪</th></tr></thead>
+      <thead><tr><th>近 30 天</th><th>最低温差多少</th><th>最高温差多少</th><th>雨雪</th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.provider}><th scope="row">{providers[row.provider] ?? row.provider}<small>{row.days} 天</small></th>
         <td>{row.low.toFixed(1)}℃</td><td>{row.high.toFixed(1)}℃</td><td>{rain(row)}</td></tr>)}</tbody>
     </table></div> : <p className="weather-chart-note">每晚 8 点把次日预报留档，与实况对比；第一份对比在留档两天后出现。</p>}

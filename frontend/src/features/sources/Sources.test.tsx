@@ -25,7 +25,7 @@ describe('the list of sources', () => {
     const { newsCatalog } = open()
     const rows = within(await screen.findByRole('list', { name: '监测来源' })).getAllByRole('link')
     await screen.findByText('收到 2210 条，重要 180，进日报 96，推送 21')
-    expect(rows.map((row) => row.querySelector('strong')?.firstChild?.textContent)).toEqual(['The Economist', 'Bloomberg Markets', 'Financial Times', '财政部', 'Old Weekly'])
+    expect(rows.map((row) => row.querySelector('strong')?.textContent)).toEqual(['The Economist · Finance and economics', 'Bloomberg · Markets', 'Financial Times · World', '财政部 · Policy', 'Old Weekly · News'])
     expect(rows[0]).toHaveTextContent('取不到，7 小时前开始')
     expect(rows[4]).toHaveTextContent('已停用')
     expect(rows[1]).toHaveAttribute('href', '/#/sources?source=bloomberg_markets')
@@ -51,7 +51,7 @@ describe('the list of sources', () => {
 describe('one source', () => {
   it('explains a failure and keeps blocked full texts apart from it', async () => {
     open({ source: 'economist_finance' })
-    expect(await screen.findByRole('heading', { name: 'The Economist' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'The Economist · Finance and economics' })).toBeVisible()
     expect(await screen.findByText('41 次')).toBeVisible()
     expect(screen.getByText(/2 条，多半是原网站不允许；标题和摘要不受影响/)).toBeVisible()
     expect(screen.getByText('错误信息：HTTP 403')).toBeVisible()
@@ -60,7 +60,7 @@ describe('one source', () => {
   it('says which rules go with a source and which stay', async () => {
     const { console, configMutate } = open({ source: 'china_mof' })
     await userEvent.click(await screen.findByRole('button', { name: '删除' }))
-    expect(console.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '删除“财政部”？', detail: expect.stringContaining('共用的 1 条规则继续对其他来源有效') as string }))
+    expect(console.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '删除“财政部 · Policy”？', detail: expect.stringContaining('共用的 1 条规则继续对其他来源有效') as string }))
     await waitFor(() => expect(configMutate).toHaveBeenCalledWith('/api/source-bundles/china_mof', 'DELETE', 27))
     expect(deletionDetail('a', [{ id: 'own', kind: 'x', source_ids: ['a'] }])).toContain('只为它设的通知规则一起删除')
   })

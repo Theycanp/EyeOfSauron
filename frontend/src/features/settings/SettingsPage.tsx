@@ -28,7 +28,7 @@ function Card({ title, icon: Icon, hint, children }: { title: string; icon: type
 
 function Appearance() {
   const theme = useTheme()
-  const choices: Array<[ThemeChoice, string]> = [['system', '跟随手机'], ['light', '浅色'], ['dark', '深色']]
+  const choices: Array<[ThemeChoice, string]> = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']]
   return <Card title="外观" icon={Palette}><div className="segmented" role="group" aria-label="外观">{choices.map(([value, label]) => <button key={value} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{label}</button>)}</div></Card>
 }
 

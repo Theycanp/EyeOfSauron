@@ -46,13 +46,18 @@ describe('AttentionPage', () => {
     expect(await screen.findByText('推送策略已保存，几秒内生效')).toBeInTheDocument()
   })
 
-  it('records feedback and keeps settings read-only for viewers', async () => {
+  it('records feedback', async () => {
     const { api, eventFeedback } = client()
-    renderPage(<AttentionPage />, api, { canWrite: false })
+    renderPage(<AttentionPage />, api)
     await userEvent.click(await screen.findByRole('button', { name: '该推：Bank merger' }))
     expect(eventFeedback).toHaveBeenCalledWith('b', 'push')
     expect(screen.getByRole('button', { name: '该推：Bank merger' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByLabelText('推送线')).toBeDisabled()
+  })
+
+  it('lets viewers read but neither judge nor change the policy', async () => {
+    renderPage(<AttentionPage />, client().api, { canWrite: false })
+    expect(await screen.findByLabelText('推送线')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /该推：/ })).not.toBeInTheDocument()
   })
 
   it('shows a verdict given earlier, in the words of either release', async () => {
@@ -60,6 +65,14 @@ describe('AttentionPage', () => {
     renderPage(<AttentionPage />, client(() => Promise.resolve({ ...snapshot, decisions: [{ ...first!, verdict: 'should_push' }, { ...second!, verdict: 'no_push' }] })).api)
     expect(await screen.findByRole('button', { name: '该推：休战延长六个月' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: '不该推：Bank merger' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('counts only what was pushed within the window, not old pushes judged again', async () => {
+    const [first, second] = snapshot.decisions
+    const now = Math.floor(Date.now() / 1000)
+    renderPage(<AttentionPage />, client(() => Promise.resolve({ ...snapshot, decisions: [{ ...first!, last_push_at: now - 60 }, { ...second!, last_push_at: now - 50 * 3600, decided_at: now }] })).api)
+    expect(await screen.findByText(/过去 48 小时推送 1 件/)).toBeInTheDocument()
+    expect(screen.queryByText('Bank merger')).not.toBeInTheDocument()
   })
 
   it('names the quiet hours that news shares with the weather', async () => {

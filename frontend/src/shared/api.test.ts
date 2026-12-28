@@ -92,7 +92,7 @@ describe('AdminApi', () => {
       [() => Promise.resolve(new Response('<html>502 Bad Gateway</html>', { status: 502 })), '服务器暂时没有响应'],
       [() => Promise.resolve(jsonResponse({ error: 'not found' }, 404)), '没有找到，可能已经被删除'],
       [() => Promise.resolve(jsonResponse({ error: 'Traceback in admin.py' }, 500)), '服务器出错了'],
-      [() => Promise.resolve(jsonResponse({ error: '名称不能为空' }, 400)), '名称不能为空'],
+      [() => Promise.resolve(jsonResponse({ error: '名称不能为空。' }, 400)), '名称不能为空'],
       [() => Promise.resolve(jsonResponse({ error: 'too many attempts' }, 429)), '操作太频繁，请过一会儿再试'],
     ]
     for (const [answer, text] of answers) {

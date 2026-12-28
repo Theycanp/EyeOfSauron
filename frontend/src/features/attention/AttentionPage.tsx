@@ -41,7 +41,9 @@ export function AttentionPage() {
   const judged = (key: string, verdict: Verdict | null) => snapshot.change((current) => ({ ...current, decisions: current.decisions.map((item) => item.event_key === key ? { ...item, verdict } : item) }))
 
   return <div className="page-stack attention-page"><ResourceView resource={snapshot} waiting="正在读取推送决策…">{(data) => {
-    const pushes = data.decisions.filter((item) => item.last_push_at)
+    // An older push that was judged again belongs to neither list.
+    const since = (snapshot.at ?? 0) / 1000 - data.window_hours * 3600
+    const pushes = data.decisions.filter((item) => item.last_push_at && item.last_push_at >= since)
     const nearMisses = data.decisions.filter((item) => !item.last_push_at)
     const quiet = status.data?.quiet_hours
     const settings = draft.value || data.settings

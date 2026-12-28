@@ -173,8 +173,8 @@ export function config(now: number): ConfigResponse {
 export function sourceReport(now: number): SourceReport {
   const row = (source_id: string, name: string, collected: number, notable: number, digested: number, pushed: number, more: object = {}) => ({ source_id, name, enabled: true, collected, notable, digest: digested, pushed, last_item_at: now - HOUR, failing_since: null, ...more })
   return { days: 30, items: [
-    row('bloomberg_markets', 'Bloomberg Markets', 2210, 180, 96, 21), row('ft_world', 'Financial Times', 940, 88, 41, 7), row('china_mof', '财政部', 61, 9, 6, 0),
-    row('economist_finance', 'The Economist', 38, 2, 1, 0, { failing_since: now - 7 * HOUR }), row('old_feed', 'Old Weekly', 0, 0, 0, 0, { enabled: false, last_item_at: null }),
+    row('bloomberg_markets', 'Bloomberg · Markets', 2210, 180, 96, 21), row('ft_world', 'Financial Times · World', 940, 88, 41, 7), row('china_mof', '财政部 · Policy', 61, 9, 6, 0),
+    row('economist_finance', 'The Economist · Finance and economics', 38, 2, 1, 0, { failing_since: now - 7 * HOUR }), row('old_feed', 'Old Weekly · News', 0, 0, 0, 0, { enabled: false, last_item_at: null }),
   ] }
 }
 

@@ -19,7 +19,8 @@ export function sourceRows(sources: ManagedSource[], states: SourceState[], repo
     const source = sources.find((item) => item.id === id) || null
     const state = states.find((item) => item.source_id === id)
     const gave = report.find((item) => item.source_id === id)
-    return { id, source, state, gave, name: gave?.name || source?.publisher || id, section: source?.section || '',
+    return { id, source, state, gave, // The report already names a source together with its section.
+      name: gave?.name || source?.publisher || id, section: gave ? '' : source?.section || '',
       enabled: source ? source.enabled !== false : state ? state.runtime_status !== 'disabled' : gave?.enabled !== false }
   })
   const rank = (row: SourceRow) => !row.enabled ? 2 : failing(row) ? 0 : 1
@@ -42,8 +43,8 @@ export function sourceCondition(row: SourceRow): { text: string; tone: Tone } {
   return { text: '正常', tone: 'positive' }
 }
 
-export function contribution(gave: SourceContribution | undefined): string {
-  if (!gave) return '还没有统计'
+export function contribution({ gave, source, state }: SourceRow): string {
+  if (!gave) return (source?.kind || state?.kind) === 'host' ? '检查这台服务器，不收集新闻' : '还没有统计'
   if (!gave.collected) return '没有收到内容'
   return `收到 ${gave.collected} 条，重要 ${gave.notable}，进日报 ${gave.digest}，推送 ${gave.pushed}`
 }

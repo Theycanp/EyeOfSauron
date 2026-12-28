@@ -26,13 +26,9 @@ function Section({ area, title, icon: Icon, href, all, children }: { area: strin
 function TodayContent({ today }: { today: TodayResponse }) {
   const { weather, digest } = today
   const others = today.events.filter((event) => !event.pushed)
-  return <div className="today">
-    <ProblemList problems={today.problems} />
-    {weather && <section className="today-section today-weather" aria-label="天气"><Link className="today-weather-card" href={hrefTo('weather')}>
-      <CloudSun size={26} /><div><strong>{weather.title}</strong>{weather.lines.map((line) => <p key={line}>{line}</p>)}
-        {weather.warnings.map((warning) => <p className="today-warning" key={warning.title}><AlertTriangle size={15} />{warning.title}，到 {shortTime(warning.ends_at)}</p>)}
-        <small>{weather.place} · {shortTime(weather.as_of)} 更新</small></div><ChevronRight size={18} />
-    </Link></section>}
+  // On a phone the two columns dissolve into one: weather first, then the news (see .today in the style sheet).
+  return <><ProblemList problems={today.problems} /><div className="today">
+    <div className="today-main">
     <Section area="pushes" title="推送给你的" icon={Send} href={hrefTo('messages')} all="全部消息">
       {today.pushes.length ? <ul className="read-list">{today.pushes.map((message) => <MessageRow key={message.id} message={message} />)}</ul>
         : <p className="quiet-note">过去 24 小时没有需要打断你的事。</p>}
@@ -41,6 +37,13 @@ function TodayContent({ today }: { today: TodayResponse }) {
       {others.length ? <ul className="read-list">{others.map((event) => <EventRow key={event.event_key} event={event} />)}</ul>
         : <p className="quiet-note">今天还没有其他重要的事。</p>}
     </Section>
+    </div>
+    <div className="today-side">
+    {weather && <section className="today-section today-weather" aria-label="天气"><Link className="today-weather-card" href={hrefTo('weather')}>
+      <CloudSun size={26} /><div><strong>{weather.title}</strong>{weather.lines.map((line) => <p key={line}>{line}</p>)}
+        {weather.warnings.map((warning) => <p className="today-warning" key={warning.title}><AlertTriangle size={15} />{warning.title}，到 {shortTime(warning.ends_at)}</p>)}
+        <small>{weather.place} · {shortTime(weather.as_of)} 更新</small></div><ChevronRight size={18} />
+    </Link></section>}
     {digest && <Section area="digest" title="日报" icon={FileText} href={hrefTo('digests')} all="往期">
       <Link className="read-row today-digest-row" href={hrefTo('digests', digest.digest_key)}><strong>{dateHeading(digest.date)}</strong>
         <ol>{digest.headlines.map((headline) => <li key={headline}>{headline}</li>)}</ol></Link>
@@ -52,7 +55,8 @@ function TodayContent({ today }: { today: TodayResponse }) {
       {today.reminders.length > 0 && <ul className="read-list">{today.reminders.map((reminder) => <li key={reminder.id}><Link className="read-row one-line" href={hrefTo('reminders')}><strong>{reminder.title}</strong><time>{shortTime(reminder.next_at)}</time></Link></li>)}</ul>}
       <Link className="button subtle today-new-reminder" href={hrefTo('reminders', null, { new: 1 })}><Plus size={17} />新建提醒</Link>
     </Section>
-  </div>
+    </div>
+  </div></>
 }
 
 function EventRow({ event }: { event: TodayEvent }) {

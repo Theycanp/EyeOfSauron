@@ -17,7 +17,7 @@ export function SourceDetail({ row, days, busy, onEdit, onToggle, onDelete }: { 
   return <article className="reader" aria-label={`来源 ${row.name}`}>
     <h2 className="reader-title">{row.name}</h2>
     <p className="reader-when">{row.section}<span className={`status-pill ${condition.tone}`}>{condition.text}</span></p>
-    <p className="reader-text">最近 {days} 天{contribution(row.gave)}。{row.gave?.last_item_at ? `最近一条在 ${shortTime(row.gave.last_item_at)}。` : ''}</p>
+    <p className="reader-text">{row.gave ? `最近 ${days} 天` : ''}{contribution(row)}。{row.gave?.last_item_at ? `最近一条在 ${shortTime(row.gave.last_item_at)}。` : ''}</p>
     {row.source ? <div className="row-actions"><button className="button subtle" disabled={locked} onClick={onEdit}><Pencil size={16} />修改</button><button className="button subtle" disabled={locked} onClick={onToggle}>{row.enabled ? '停用' : '启用'}</button><button className="button subtle danger-text" disabled={locked} onClick={onDelete}><Trash2 size={16} />删除</button></div>
       : <p className="quiet-note">这是安装时自带的来源，不在这里修改。</p>}
     <ResourceView resource={health} waiting="正在读取采集情况…">{(data) => <Health health={data} />}</ResourceView>

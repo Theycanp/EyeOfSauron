@@ -36,7 +36,8 @@ function serverFailure(answer: unknown, status: number): ApiError {
   const body = (typeof answer === 'object' && answer !== null ? answer : {}) as ApiErrorPayload
   const nested = typeof body.error === 'object' && body.error ? body.error : null
   const code = body.code || nested?.code || null
-  const detail = (typeof body.error === 'string' ? body.error : nested?.message) || ''
+  // Pages go on with the sentence, so the server's full stop is left out.
+  const detail = ((typeof body.error === 'string' ? body.error : nested?.message) || '').replace(/。$/, '')
   if (status === 401) return code === 'login_failed' ? new ApiError('用户名或密码不对', status, code) : new ApiError('登录已失效，请重新登录', status, code || 'unauthorized')
   if (status === 403) return new ApiError(code === 'csrf_failed' ? '安全校验已失效，请刷新页面后重试' : '当前账户没有执行此操作的权限', status, code || 'forbidden')
   if (status === 409 && code === 'revision_conflict') return new ApiError('配置已在别处修改。请先刷新数据，核对后再改一次。', status, code)

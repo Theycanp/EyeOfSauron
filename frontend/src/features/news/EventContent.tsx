@@ -27,7 +27,7 @@ export function EventContent({ event, reason, currentMessage, onVerdict }: {
   return <>
     {reason && <p className="event-reason">{reason}</p>}
     {certainty && <p className={`event-certainty ${brief.certainty}`}><certainty.icon size={17} />{certainty.text}</p>}
-    {!brief && <p className="quiet-note">这件事还没有中文说明，下面是原始报道。</p>}
+    {!brief && <p className="quiet-note">这件事还没有更详细的说明，下面是全部报道。</p>}
     <section className="event-block" aria-label="推送得对吗"><VerdictButtons eventKey={event.event_key} headline={headline} verdict={event.verdict} onChange={onVerdict} />
       {pushed.length > 0 ? <ul className="event-pushes">{pushed.map((push) => <li key={push.id}><Link href={hrefTo('messages', push.id)}>{shortTime(push.at)} 推送过{push.title === headline ? '' : `：${push.title}`}</Link></li>)}</ul>
         : !event.pushed.length && <p className="quiet-note">没有为这件事打断过你。</p>}</section>

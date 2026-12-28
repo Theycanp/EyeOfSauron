@@ -73,7 +73,7 @@ describe('EventPage', () => {
   it('is still useful before anybody has written about the event', async () => {
     renderPage(<EventPage eventKey="truce" />, { newsEvent: vi.fn().mockResolvedValue(eventDetail(now, { brief: null, pushed: [] })) })
     expect(await screen.findByRole('heading', { name: 'US, China Agree to Six-Month Extension of Trade Truce' })).toBeVisible()
-    expect(screen.getByText(/还没有中文说明/)).toBeVisible()
+    expect(screen.getByText(/还没有更详细的说明/)).toBeVisible()
     expect(screen.getByText('没有为这件事打断过你。')).toBeVisible()
   })
 
