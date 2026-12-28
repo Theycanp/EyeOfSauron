@@ -23,6 +23,20 @@ HOT_BOARD_FORMATS = frozenset({
     "baidu", "toutiao", "zhihu", "douyin", "tieba", "thepaper", "tencent", "bluesky", "google_trends", "rss_rank"})
 
 _ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+# A source names the variables that hold its credentials, and the engine sends
+# their values to the host the source names. Both ends are therefore fixed
+# here: otherwise editing a source could send the push or AI key anywhere.
+CREDENTIAL_PREFIXES = {
+    "x": ("X_", "TWITTER_"),
+    "market": ("ALPACA_", "APCA_"),
+    "imap": ("IMAP_", "MAIL_"),
+}
+CREDENTIAL_HOSTS = {
+    "x": frozenset({"api.x.com", "api.twitter.com"}),
+    "market": frozenset({"data.alpaca.markets", "api.alpaca.markets", "paper-api.alpaca.markets"}),
+}
+_PUBLIC_NAME_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
+_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".intranet", ".lan", ".home", ".corp", ".arpa", ".onion")
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,9 +147,7 @@ def _validate_declared_settings(spec: Any, settings: Mapping[str, Any], location
             )
 
 
-def _validate_market(
-    settings: Mapping[str, Any], allowed_hosts: tuple[str, ...], location: str
-) -> dict[str, Any]:
+def _validate_market(settings: Mapping[str, Any], location: str) -> dict[str, Any]:
     normalized = dict(settings)
     symbols = settings.get("symbols")
     if (
@@ -147,8 +159,7 @@ def _validate_market(
         raise ProviderConfigError(f"{location}.symbols must contain 1 to 500 symbols")
     normalized["symbols"] = list(dict.fromkeys(item.strip().upper() for item in symbols))
     api_base, api_host = _plain_https_base(settings.get("api_base_url"), f"{location}.api_base_url")
-    trusted = {"data.alpaca.markets", "api.alpaca.markets", "paper-api.alpaca.markets"}
-    if api_host not in (set(allowed_hosts) or trusted):
+    if api_host not in CREDENTIAL_HOSTS["market"]:
         raise ProviderConfigError(
             f"{location}.api_base_url host is not allowed for its credentials"
         )
@@ -188,9 +199,7 @@ def _validate_market(
     return normalized
 
 
-def _validate_x(
-    settings: Mapping[str, Any], allowed_hosts: tuple[str, ...], location: str
-) -> dict[str, Any]:
+def _validate_x(settings: Mapping[str, Any], location: str) -> dict[str, Any]:
     normalized = dict(settings)
     if not str(settings.get("user_id", "")).isdigit():
         raise ProviderConfigError(f"{location}.user_id must be numeric")
@@ -198,8 +207,7 @@ def _validate_x(
         settings.get("api_base_url", "https://api.x.com/2"),
         f"{location}.api_base_url",
     )
-    trusted = {"api.x.com", "api.twitter.com"}
-    if api_host not in (set(allowed_hosts) or trusted):
+    if api_host not in CREDENTIAL_HOSTS["x"]:
         raise ProviderConfigError(
             f"{location}.api_base_url host is not allowed for its credential"
         )
@@ -219,9 +227,10 @@ def _validate_imap(
 ) -> dict[str, Any]:
     normalized = dict(settings)
     host = settings.get("host")
-    if not isinstance(host, str) or not host.strip() or any(character.isspace() for character in host):
-        raise ProviderConfigError(f"{location}.host is required")
-    normalized["host"] = host.strip()
+    name = host.strip().lower() if isinstance(host, str) else ""
+    if not _PUBLIC_NAME_RE.fullmatch(name) or name.endswith(_LOCAL_SUFFIXES):
+        raise ProviderConfigError(f"{location}.host must be the public name of a mail server")
+    normalized["host"] = name
     normalized["port"] = _setting_int(settings, "port", 993, location, 1, 65535)
     normalized["batch_size"] = _setting_int(settings, "batch_size", 100, location, 1, 500)
     normalized["max_message_bytes"] = _setting_int(
@@ -333,9 +342,9 @@ def validate_provider_configuration(
             except (ValueError, ZoneInfoNotFoundError) as exc:
                 raise ProviderConfigError("official list timezone is invalid") from exc
         if kind == "market":
-            normalized = _validate_market(settings, allowed_hosts, location)
+            normalized = _validate_market(settings, location)
         elif kind == "x":
-            normalized = _validate_x(settings, allowed_hosts, location)
+            normalized = _validate_x(settings, location)
         elif kind == "hot_board" and settings.get("board_format") not in HOT_BOARD_FORMATS:
             raise ProviderConfigError(f"{location}.board_format is unsupported")
         elif kind == "youtube" and not str(settings.get("channel_id", "")).strip():
@@ -349,7 +358,11 @@ def validate_provider_configuration(
     if enabled:
         for requirement in spec.credentials:
             if requirement.required_when_enabled:
-                credential_refs[requirement.setting_name] = _secret_ref(
-                    settings, requirement.setting_name, location
-                )
+                variable = _secret_ref(settings, requirement.setting_name, location)
+                prefixes = CREDENTIAL_PREFIXES.get(kind, ())
+                if not variable.startswith(prefixes):
+                    raise ProviderConfigError(
+                        f"{location}.{requirement.setting_name} must name a variable starting with {' or '.join(prefixes)}"
+                    )
+                credential_refs[requirement.setting_name] = variable
     return ProviderValidationResult(normalized, credential_refs)
