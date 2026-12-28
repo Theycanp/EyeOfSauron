@@ -5,6 +5,13 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-28
+
+### Changed
+
+- A matter may stand among the news and among the hot topics of one page or digest: people look
+  at it from another side, and often at another time. The two still lead to each other.
+
 ## [0.36.0] - 2026-12-28
 
 ### Added

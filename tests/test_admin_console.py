@@ -299,7 +299,7 @@ class PageTests(ConsoleTestCase):
         self.assertEqual(self.database.canonical_event_key("rates"), self.get("/api/messages")["items"][0]["event_key"])
         self.assertEqual(404, self.call("/api/news-events/unknown")[0])
 
-    def test_a_topic_and_its_news_point_at_each_other_and_are_told_once(self) -> None:
+    def test_a_topic_and_its_news_point_at_each_other_and_both_are_shown(self) -> None:
         store = self.database.social
         for title in ("美联储加息引发网友热议", "外卖员猝死引发讨论"):
             store.record_board("微博", "CN", 1.0, [HotEntry(1, title, "", "https://x.test/")], self.now)
@@ -313,7 +313,7 @@ class PageTests(ConsoleTestCase):
         self.assertEqual(self.now, shown["外卖员猝死引发讨论"]["listed_at"])
         today = self.get("/api/today")
         self.assertEqual([True], [item["talked"] for item in today["events"] if item["event_key"] == "rates"])
-        self.assertEqual(["外卖员猝死引发讨论"], [item["title"] for item in today["social"]], "what is among the news is not told twice")
+        self.assertEqual(set(topics), {item["title"] for item in today["social"]}, "news and talk are two sides, both stay")
         self.assertEqual("反映普遍处境", self.get("/api/news-events/rates")["talk"]["reason"])
         self.assertEqual({"rates"}, {item["event_key"] for item in self.get("/api/news-events?hours=72")["events"] if item["talked"]})
 

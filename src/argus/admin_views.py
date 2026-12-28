@@ -29,7 +29,7 @@ from .market_watch import GROUP_NAMES, quote_group
 from .news_assessment import importance_from_salience
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .persistence import ControlPlaneRepository
-from .social_topics import DIGEST_MIN_VALUE, SocialTopic, mix_regions, one_per_event, present_topic
+from .social_topics import DIGEST_MIN_VALUE, SocialTopic, mix_regions, present_topic
 
 
 def report_payload(report: PersistedEventReport) -> dict[str, Any]:
@@ -150,7 +150,7 @@ def social_payload(database: ControlPlaneRepository, *, hours: int, now: int) ->
             "listed_at": max(item.first_seen_at, item.judged_at or 0),
             "boards": [{"name": board.board, "rank": board.best_rank, "last_rank": board.last_rank, "url": board.url, "last_seen_at": board.last_seen_at}
                        for board in sorted(item.boards, key=lambda board: board.best_rank)],
-        } for item in mix_regions(one_per_event(topics, links))],
+        } for item in mix_regions(topics)],
     }
 
 
@@ -385,9 +385,8 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
     events = today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered]))
     talked = database.social.topics_of_events(now - TALK_SECONDS)
     topics = [item for item in database.social.list_topics(since=day, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE]
-    # What stands among the news of this page is marked there instead of being told twice.
-    told = {str(item["event_key"]) for item in (*pushes, *events) if item["event_key"]}
-    topics = mix_regions(one_per_event(topics, database.social.linked_events([item.topic_id for item in topics]), told=told))[:TODAY_TOPICS]
+    # A matter may stand here and among the news: people look at it from another side, and often at another time.
+    topics = mix_regions(topics)[:TODAY_TOPICS]
     return {
         "generated_at": now,
         "weather": today_weather(database.weather.status(now), now),
