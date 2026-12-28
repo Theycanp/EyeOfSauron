@@ -15,7 +15,7 @@ export function MaintenancePage() {
   const status = useResource<StatusResponse>('status', () => api.status())
   const list = (ids: PageId[]) => <ul className="read-list panel">{ids.map((id) => { const Icon = icons[id]; return <li key={id}><Link className="read-row menu-row" href={hrefTo(id)}><Icon size={20} /><span><strong>{pages[id].label}</strong><small>{pages[id].subtitle}</small></span><ChevronRight size={17} /></Link></li> })}</ul>
   return <div className="page-stack">
-    <nav className="only-narrow" aria-label="其他页面">{list(['social', 'messages', 'reminders'])}</nav>
+    <nav className="only-narrow" aria-label="其他页面">{list(['digests', 'messages', 'reminders'])}</nav>
     <ResourceView resource={status} waiting="正在读取运行情况…">{(data) => <section aria-label="运行情况">
       {data.problems.length ? <ProblemList problems={data.problems} /> : <p className="all-well"><CircleCheck size={18} />一切正常</p>}
       <p className="quiet-note">{data.counts.sources} 个来源在用{data.counts.failing ? `，${data.counts.failing} 个取不到` : ''}{data.counts.pending ? `，${data.counts.pending} 条消息等着发` : ''}。{data.engine.heartbeat_age_seconds !== null && `收集程序${relativeTime(data.now - data.engine.heartbeat_age_seconds, data.now)}有动静`}{data.version && `，版本 ${data.version}`}。</p>

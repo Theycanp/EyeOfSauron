@@ -1,9 +1,9 @@
 /** Every page of the console. The address alone decides which page and which item is shown. */
 export const pages = {
   today: { path: '/', label: '今天', subtitle: '值得知道的事', also: ['overview'] },
-  digests: { path: '/digests', label: '日报', subtitle: '每天一份，读完就够', also: [] },
-  news: { path: '/news', label: '新闻', subtitle: '重要的排在前面', also: ['daily-events'] },
-  social: { path: '/#/social', label: '社会热点', subtitle: '大家在关注什么，为什么关注', also: [] },
+  news: { path: '/news', label: '新闻', subtitle: '发生了什么，按有多重要排', also: ['daily-events'] },
+  social: { path: '/#/social', label: '社会热点', subtitle: '大家在议论什么，按有多受关注排', also: [] },
+  digests: { path: '/digests', label: '日报', subtitle: '每晚一份，新闻和热点合在一起', also: [] },
   weather: { path: '/#/weather', label: '天气', subtitle: '接下来几天怎么准备', also: [] },
   messages: { path: '/events', label: '消息', subtitle: '发到手机上的每一条', also: [] },
   reminders: { path: '/#/reminders', label: '提醒', subtitle: '到时间叫你', also: [] },

@@ -25,6 +25,7 @@ writers and must be stopped for an offline restore or schema downgrade.
 | `weather_*` | place, settings, readings, forecasts on record, messages, channel health |
 | `reminders`, `reminder_occurrences`, `reminder_tokens` | reminders, each time one was due, and the buttons under it |
 | `ai_*` | model choice, catalogue, health, calls, same-event answers |
+| `hot_topic_events` | the news event a hot topic is about, empty while none was found |
 | `market_history` | every price read for eight days, then the last one of each day, kept for good (about 12,000 short rows a year) |
 | `market_quotes`, `loop_health`, `preferences` | latest prices, the service's own health, quiet hours and the agenda of coming releases |
 | `config_revisions`, `config_audit` | immutable configuration and who changed it |
@@ -41,8 +42,8 @@ quiet hours, reminder rules, source records, market prices and the service's own
 empties tables nothing uses any more without dropping them. Going back to schema 33 needs
 `scripts/operations/downgrade_audit_schema.py` with both services stopped; v0.32
 then runs as before, with the emptied tables empty. Roll the configuration back to a
-revision without the `quotes` source first: v0.32 does not know that kind and would not start; the same holds for the `agenda` source and v0.33. `market_history` came with v0.35 under the same number: older
-versions never look at it. Older steps, newest first:
+revision without the `quotes` source first: v0.32 does not know that kind and would not start; the same holds for the `agenda` source and v0.33. `market_history` (v0.35) and `hot_topic_events` (v0.36) came
+under the same number: older versions never look at them. Older steps, newest first:
 
 | Schema | Added | Way back |
 |---|---|---|

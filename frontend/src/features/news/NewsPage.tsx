@@ -8,6 +8,7 @@ import { shortTime } from '../../shared/time'
 import { Link } from '../../shared/ui/Link'
 import { MoreButton } from '../../shared/ui/MoreButton'
 import { ResourceView } from '../../shared/ui/ResourceView'
+import { TalkedPill } from '../../shared/ui/TalkedPill'
 
 const DEFAULT_HOURS = 28
 const windows: Array<[number, string]> = [[DEFAULT_HOURS, '一天'], [72, '三天'], [168, '一周'], [720, '一个月']]
@@ -49,6 +50,6 @@ function NewsRow({ event }: { event: NewsEvent }) {
   return <li><Link className="read-row" href={hrefTo('news', event.event_key)}>
     <strong>{event.insight?.headline_zh || event.title}</strong>
     {reason && <p>{reason}</p>}
-    <small><time>{shortTime(event.last_seen_at)}</time>{event.independent_source_count > 1 && <span>{event.independent_source_count} 家媒体</span>}{event.insight?.pushed_at && <span className="status-pill info">推送过</span>}</small>
+    <small><time>{shortTime(event.last_seen_at)}</time>{event.independent_source_count > 1 && <span>{event.independent_source_count} 家媒体</span>}{event.insight?.pushed_at && <span className="status-pill info">推送过</span>}{event.talked && <TalkedPill />}</small>
   </Link></li>
 }

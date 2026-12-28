@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, ChevronRight } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Flame } from 'lucide-react'
 import type { EventDetail, Verdict } from '../../shared/types'
 import { certainties } from '../../shared/certainty'
 import { hrefTo } from '../../shared/routes'
@@ -38,6 +38,8 @@ export function EventContent({ event, reason, doubtTold = false, currentMessage,
     {brief && brief.developments.length > 0 && <section className="event-block" aria-label="新进展"><h2>新进展</h2>
       <ol className="developments">{brief.developments.map((item) => <li key={`${item.at}:${item.headline}`} className={item.change >= 3 ? 'major' : undefined}><time>{shortTime(item.at)}</time><strong>{item.headline}</strong>{item.text && item.text !== item.headline && <p>{item.text}</p>}</li>)}</ol></section>}
     {brief?.earlier && <Link className="event-earlier" href={hrefTo('news', brief.earlier.event_key)}><span><small>这件事的前情 · {shortTime(brief.earlier.at)}</small><strong>{brief.earlier.headline}</strong></span><ChevronRight size={18} /></Link>}
+    {event.talk && <section className="event-block event-talk" aria-label="大家在议论"><h2><Flame size={17} />大家在议论</h2>
+      {event.talk.reason && <p>{event.talk.reason}</p>}<small>{event.talk.boards.map((board) => `${board.name} 第 ${board.rank}`).join(' · ')}</small></section>}
     <Reports reports={event.reports} />
   </>
 }

@@ -29,7 +29,7 @@ from .market_watch import GROUP_NAMES, quote_group
 from .news_assessment import importance_from_salience
 from .news_catalog import NEWS_SOURCE_CATALOG
 from .persistence import ControlPlaneRepository
-from .social_topics import DIGEST_MIN_VALUE, mix_regions, present_topic
+from .social_topics import DIGEST_MIN_VALUE, SocialTopic, mix_regions, one_per_event, present_topic
 
 
 def report_payload(report: PersistedEventReport) -> dict[str, Any]:
@@ -124,18 +124,33 @@ def news_event_payload(item: EventListItem) -> dict[str, Any]:
     }
 
 
+def talk(topic: SocialTopic) -> dict[str, Any]:
+    """What people make of an event, for the event's own page and lists."""
+    shown = present_topic(topic)
+    return {"topic_id": shown.topic_id, "reason": shown.reason, "heat": shown.heat, "boards": [{"name": name, "rank": rank} for name, rank in shown.boards]}
+
+
 def social_payload(database: ControlPlaneRepository, *, hours: int, now: int) -> dict[str, Any]:
-    """Accepted hot topics with where and how long they were seen."""
+    """Accepted hot topics with where and how long they were seen, and the news about them."""
     store = database.social
-    topics = mix_regions([item for item in store.list_topics(since=now - hours * 3600, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE])
+    topics = [item for item in store.list_topics(since=now - hours * 3600, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE]
+    links = store.linked_events([item.topic_id for item in topics])
+    media = store.media_count(list(links.values()))
+
+    def news(topic_id: int) -> dict[str, Any] | None:
+        key = links.get(topic_id, "")
+        return {"event_key": key, "publishers": media[key]} if media.get(key) else None
+
     return {
         "window_hours": hours, "server_time": now, "totals": store.totals(since=now - hours * 3600),
         "topics": [{
             **present_topic(item).to_payload(), "original": item.title, "detail": item.detail, "last_seen_at": item.last_seen_at,
-            "reviewed": item.judged_by is not None,
+            "reviewed": item.judged_by is not None, "news": news(item.topic_id),
+            # When the reader could first see it: a topic waits for its judgement.
+            "listed_at": max(item.first_seen_at, item.judged_at or 0),
             "boards": [{"name": board.board, "rank": board.best_rank, "last_rank": board.last_rank, "url": board.url, "last_seen_at": board.last_seen_at}
                        for board in sorted(item.boards, key=lambda board: board.best_rank)],
-        } for item in topics],
+        } for item in mix_regions(one_per_event(topics, links))],
     }
 
 
@@ -347,6 +362,8 @@ def today_events(rows: Sequence[Mapping[str, Any]], sections: Mapping[str, str],
 
 
 AGENDA_HOURS, AGENDA_LINES = 36, 8
+TODAY_TOPICS = 5
+TALK_SECONDS = 48 * 3600
 
 
 def today_markets(rows: Sequence[Mapping[str, Any]], history: Mapping[str, Sequence[tuple[int, float]]], now: int) -> list[dict[str, Any]]:
@@ -361,15 +378,21 @@ def today_markets(rows: Sequence[Mapping[str, Any]], history: Mapping[str, Seque
 def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
                   revision: Mapping[str, Any], *, now: int, heartbeat_timeout: int) -> dict[str, Any]:
     day = now - 86400
-    topics = mix_regions([item for item in database.social.list_topics(since=day, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE])[:3]
     digests, _ = queries.digests(limit=1)
     latest = digests[0] if digests and digests[0]["generated_at"] >= now - 2 * 86400 else None
     considered = queries.considered_events(day)
+    pushes = [message_payload(row) for row in queries.recent_pushes(day)]
+    events = today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered]))
+    talked = database.social.topics_of_events(now - TALK_SECONDS)
+    topics = [item for item in database.social.list_topics(since=day, limit=200) if (item.value or 0) >= DIGEST_MIN_VALUE]
+    # What stands among the news of this page is marked there instead of being told twice.
+    told = {str(item["event_key"]) for item in (*pushes, *events) if item["event_key"]}
+    topics = mix_regions(one_per_event(topics, database.social.linked_events([item.topic_id for item in topics]), told=told))[:TODAY_TOPICS]
     return {
         "generated_at": now,
         "weather": today_weather(database.weather.status(now), now),
-        "pushes": [message_payload(row) for row in queries.recent_pushes(day)],
-        "events": today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered])),
+        "pushes": pushes,
+        "events": [{**item, "talked": item["event_key"] in talked} for item in events],
         "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in map(present_topic, topics)],
         # A price that stood still for days is a closed exchange, unless the reading itself is old.
         "markets": today_markets([item for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600],
@@ -394,7 +417,7 @@ def _spoken_verdict(stored: str | None) -> str | None:
     return next((name for name, value in VERDICTS.items() if value == stored), None)
 
 
-def event_detail(database: Any, queries: ConsoleQueries, event_key: str) -> dict[str, Any] | None:
+def event_detail(database: Any, queries: ConsoleQueries, event_key: str, now: int) -> dict[str, Any] | None:
     """What is known about one event, also under the key of an event merged into it."""
     key = database.canonical_event_key(event_key)
     event = queries.event(key)
@@ -413,6 +436,7 @@ def event_detail(database: Any, queries: ConsoleQueries, event_key: str) -> dict
         "reports": reports,
         "pushed": queries.event_pushes(event["id"], database.attention.merged_event_keys(key)),
         "section": database.attention.sections([key]).get(key, "news"),
+        "talk": talk(topic) if (topic := database.social.topics_of_events(now - 30 * 86400).get(key)) else None,
         "verdict": _spoken_verdict(stored),
     }
 

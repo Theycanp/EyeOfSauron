@@ -33,6 +33,7 @@ from .loops import LoopRunner
 from .market_brief import queue_market_brief
 from .market_moves import market_context
 from .social_topics import BATCH as SOCIAL_BATCH, SocialDesk
+from .topic_links import BATCH as TOPIC_BATCH, TopicLinker
 from .triage import BATCH as TRIAGE_BATCH, HeadlineTriage
 from .config import AppConfig, parse_source_config
 from .persistence import RuntimeRepository
@@ -158,8 +159,9 @@ class ArgusService:
         self.model_router = model_router
         self.triage = HeadlineTriage(database.attention, model_router)
         self.social_desk = SocialDesk(database.social, model_router)
-        self.event_linker = EventLinker(
-            database.attention, self.event_pool, RoutedLinkJudge(model_router) if model_router is not None else None)
+        link_judge = RoutedLinkJudge(model_router) if model_router is not None else None
+        self.event_linker = EventLinker(database.attention, self.event_pool, link_judge)
+        self.topic_linker = TopicLinker(database.social, self.event_pool, link_judge)
         if digest_scheduler is not None:
             # One projector owns the live grouping; digest preparation only
             # asks it to catch up.
@@ -647,7 +649,15 @@ class ArgusService:
         async def sort() -> float:
             settings, _ = self.database.ai.load_settings()
             self.social_desk.enabled = settings.sort_hot_topics
-            return 5.0 if await self.social_desk.process_once() >= SOCIAL_BATCH else 120.0
+            sorted_topics = await self.social_desk.process_once()
+            linked = 0
+            if self._event_pool_settled:
+                try:
+                    linked = await self.topic_linker.process_once(now_epoch())
+                except Exception as exc:
+                    # A missing link costs a line on a page, never the topics themselves.
+                    LOGGER.error("topic_links_failed error=%s", sanitize_error(exc))
+            return 5.0 if sorted_topics >= SOCIAL_BATCH or linked >= TOPIC_BATCH else 120.0
 
         await self.loops.run("social-topics", sort, pause=120.0, retry=60.0)
 

@@ -207,7 +207,7 @@ class PageTests(ConsoleTestCase):
         payload = self.get("/api/today")
         self.assertEqual({"generated_at", "weather", "pushes", "events", "social", "markets", "agenda", "digest", "reminders", "problems"}, set(payload))
         event, other = payload["events"]
-        self.assertEqual({"event_key", "headline", "original", "reason", "importance", "section", "publishers", "last_at", "pushed"}, set(event))
+        self.assertEqual({"event_key", "headline", "original", "reason", "importance", "section", "publishers", "last_at", "pushed", "talked"}, set(event))
         self.assertEqual(("rates", "美联储加息 50 个基点", "利率决定影响全球资金", 5, "news", True),
                          tuple(event[name] for name in ("event_key", "headline", "reason", "importance", "section", "pushed")))
         self.assertEqual(("chips", "technology", False, "主要央行利率决定"), tuple(other[name] for name in ("event_key", "section", "pushed", "reason")))
@@ -280,7 +280,7 @@ class PageTests(ConsoleTestCase):
             detail = self.get(f"/api/alerts/{alert_id}")
         brief.assert_called_once_with("rates")
         event = detail["event"]
-        self.assertEqual({"event_key", "title", "brief", "reports", "pushed", "section", "verdict"}, set(event))
+        self.assertEqual({"event_key", "title", "brief", "reports", "pushed", "section", "talk", "verdict"}, set(event))
         self.assertEqual(("rates", "rates", "美联储加息 50 个基点", {"headline": "加息"}, "no_push"),
                          (detail["event_key"], event["event_key"], event["title"], event["brief"], event["verdict"]))
         self.assertEqual([("Federal Reserve", True), ("FT", False)], [(item["publisher"], item["official"]) for item in event["reports"]])
@@ -298,6 +298,24 @@ class PageTests(ConsoleTestCase):
             self.assertEqual(1, len(detail["pushed"]))
         self.assertEqual(self.database.canonical_event_key("rates"), self.get("/api/messages")["items"][0]["event_key"])
         self.assertEqual(404, self.call("/api/news-events/unknown")[0])
+
+    def test_a_topic_and_its_news_point_at_each_other_and_are_told_once(self) -> None:
+        store = self.database.social
+        for title in ("美联储加息引发网友热议", "外卖员猝死引发讨论"):
+            store.record_board("微博", "CN", 1.0, [HotEntry(1, title, "", "https://x.test/")], self.now)
+        topics = {item.title: item.topic_id for item in store.list_topics(since=0, state="new")}
+        for title, topic in topics.items():
+            store.save_verdict(topic, SocialVerdict(True, "劳动就业", 4, title, "反映普遍处境"), model="m", now=self.now)
+        store.save_links({topics["美联储加息引发网友热议"]: "rates"}, self.now)
+        shown = {item["title"]: item for item in self.get("/api/social?hours=24")["topics"]}
+        self.assertEqual("rates", shown["美联储加息引发网友热议"]["news"]["event_key"])
+        self.assertIsNone(shown["外卖员猝死引发讨论"]["news"])
+        self.assertEqual(self.now, shown["外卖员猝死引发讨论"]["listed_at"])
+        today = self.get("/api/today")
+        self.assertEqual([True], [item["talked"] for item in today["events"] if item["event_key"] == "rates"])
+        self.assertEqual(["外卖员猝死引发讨论"], [item["title"] for item in today["social"]], "what is among the news is not told twice")
+        self.assertEqual("反映普遍处境", self.get("/api/news-events/rates")["talk"]["reason"])
+        self.assertEqual({"rates"}, {item["event_key"] for item in self.get("/api/news-events?hours=72")["events"] if item["talked"]})
 
     # --- digests and sources -----------------------------------------------------------
     def test_digests_page_by_date(self) -> None:

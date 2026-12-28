@@ -16,3 +16,10 @@
 .social-title strong { font-size: 16px; line-height: 1.45; font-weight: 650; }
 @media (max-width: 900px) { .social-copy summary { min-height: 44px; } }
 @media (max-width: 620px) { .social-list > li { grid-template-columns: 42px minmax(0, 1fr) auto; gap: 10px; padding: 12px; } }
+.social-news { width: fit-content; min-height: 32px; display: flex; align-items: center; gap: 5px; font-size: 14px; font-weight: 600; text-decoration: none; }
+.social-news small { font-weight: 400; }
+.social-new { display: inline-block; width: 8px; height: 8px; margin: 0 7px 2px 0; border-radius: 50%; background: var(--negative); }
+.social-fresh[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 900px) { .social-news { min-height: 44px; } }
+.social-tools select { min-height: 44px; }
+@media (max-width: 620px) { .social-tools { flex-wrap: nowrap; } .social-tools .segmented { flex: 1; } }

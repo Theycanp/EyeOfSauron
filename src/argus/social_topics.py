@@ -94,6 +94,7 @@ class SocialTopic:
     headline_zh: str = ""
     reason_zh: str = ""
     judged_by: str | None = None
+    judged_at: int | None = None
 
     @property
     def detail(self) -> str:
@@ -380,6 +381,19 @@ def mix_regions(topics: Sequence[SocialTopic]) -> list[SocialTopic]:
         sides[topic_region(item) == "CN"].append(item)
     return [item for _, _, item in sorted(
         ((place / len(side), not home, item) for home, side in sides.items() for place, item in enumerate(side)), key=lambda entry: entry[:2])]
+
+
+def one_per_event(topics: Sequence[SocialTopic], links: Mapping[int, str], *, told: Collection[str] = ()) -> list[SocialTopic]:
+    """The first topic about each event; none about an event that is told elsewhere on the same page."""
+    seen = set(told)
+    kept = []
+    for item in topics:
+        event = links.get(item.topic_id)
+        if event is None or event not in seen:
+            kept.append(item)
+        if event is not None:
+            seen.add(event)
+    return kept
 
 
 def select_for_digest(topics: Sequence[SocialTopic]) -> tuple[SocialTopic, ...]:

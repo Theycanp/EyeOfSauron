@@ -238,6 +238,19 @@ class EventPoolProjector:
         return self._headlines(group, 3), len(group.rows), [
             LinkCandidate(other.key, self._headlines(other, 2), len(other.rows), round(closeness, 4)) for closeness, other in ranked]
 
+    def nominate(self, title: str, detail: str, at: int, *, floor: float, limit: int) -> list[LinkCandidate]:
+        """Live events that share unusual wording with a text that is no report itself, closest first."""
+        from .event_linker import LinkCandidate
+
+        grouper = self._grouper or self._load(at)
+        vector = vectorize(title, detail, grouper.weights)
+        found = []
+        for group in grouper.candidates(vector, at, limit=60, earlier=True):
+            closeness = max(report_similarity(vector, member) for _, member, _ in group.members[-self.policy.recent_members:])
+            if closeness >= floor:
+                found.append(LinkCandidate(group.key, self._headlines(group, 3), len(group.rows), round(closeness, 4)))
+        return sorted(found, key=lambda item: (-item.similarity, item.event_key))[:limit]
+
     @staticmethod
     def _leading(group: EventGroup, count: int) -> list[tuple[str, ReportVector, int]]:
         salience = {str(row["id"]): float(str(row.get("salience") or 0.0)) for row in group.rows}

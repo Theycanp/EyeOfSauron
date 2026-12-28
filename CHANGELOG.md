@@ -5,6 +5,25 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-28
+
+### Added
+
+- A hot topic and the news about the same matter know of each other: the topic leads to the
+  reporting, the event says what people make of it, and lists mark an event that is talked
+  about. Words nominate up to five events, the model for equal events decides; without a
+  model only near-identical wording counts. Unanswered topics are looked at again every two
+  hours, because the reporting follows the talk.
+- The page of the hot topics marks what came since the last visit and can show only that.
+
+### Changed
+
+- Hot topics took the place of the digest in the menu and in the bar of the phone, below the
+  news they belong to; the digest moved behind them. On the first page they stand under the
+  news.
+- One matter has one place on a page: topics about one event are one row, and what is among
+  the news of the first page or of a digest is not told again as a topic.
+
 ### Fixed
 
 - A price no longer counts as live after the closing bell because its source keeps renewing

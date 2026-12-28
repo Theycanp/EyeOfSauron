@@ -79,6 +79,8 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .main-nav a:hover { color: #f3ebe6; background: rgba(255, 255, 255, .05); }
 .main-nav a[aria-current] { color: #fff; background: rgba(239, 161, 92, .16); }
 .main-nav a[aria-current] svg { color: #efa15c; }
+.main-nav a.under { position: relative; margin-left: 20px; }
+.main-nav a.under::before { content: ""; position: absolute; left: 0; top: -8px; height: 28px; width: 8px; margin-left: -1px; border: solid rgba(255, 255, 255, .16); border-width: 0 0 1px 1px; border-radius: 0 0 0 5px; }
 .sub-nav { display: grid; margin-left: 14px; padding-left: 8px; border-left: 1px solid rgba(255, 255, 255, .1); }
 .sub-nav a { min-height: 34px; padding-block: 4px; font-size: 14px; }
 .main-nav i, .bottom-bar i { min-width: 19px; height: 19px; display: grid; place-items: center; margin-left: auto; padding: 0 5px; border-radius: 999px; color: #24140a; background: #f0b55f; font-size: 12px; font-style: normal; font-weight: 700; line-height: 1; }
@@ -119,6 +121,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .status-pill.warning { color: var(--warning); background: var(--warning-soft); }
 .status-pill.negative { color: var(--negative); background: var(--negative-soft); }
 .status-pill.info { color: var(--accent); background: var(--accent-soft); }
+.status-pill.talked { color: light-dark(#a03c1c, #ffab86); background: light-dark(#ffe9e0, #3d2118); }
 .status-pill.neutral { color: var(--text-soft); background: var(--surface-soft); box-shadow: inset 0 0 0 1px var(--border); }
 .health-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: #9aa1aa; }
 .health-dot.ok { background: #45d09a; }
@@ -300,6 +303,9 @@ section:first-child > .day-heading, .page-stack .day-heading { margin-top: 0; }
 .message-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
 
 /* Digests */
+.event-talk h2 { display: flex; align-items: center; gap: 7px; }
+.event-talk h2 svg { color: light-dark(#c4502a, #ff9a6e); }
+.event-talk small { color: var(--text-soft); }
 .digest-summary { display: grid; gap: 12px; font-size: 16px; line-height: 1.8; }
 .digest-summary p { white-space: pre-line; }
 .digest-summary h2 { margin-bottom: 2px; font-size: 16px; font-weight: 680; }
