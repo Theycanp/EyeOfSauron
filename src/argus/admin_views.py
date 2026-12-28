@@ -226,7 +226,7 @@ def lasting(seconds: int) -> str:
 def message_payload(row: Mapping[str, Any]) -> dict[str, Any]:
     """One notification with the page of the console that belongs to it."""
     href = f"/events/{row['id']}"
-    if (path := urllib.parse.urlsplit(str(row["click_url"] or "")).path).startswith("/digests/") and str(row["rule_id"]).startswith("digest."):
+    if (path := urllib.parse.urlsplit(str(row["click_url"] or "")).path).startswith("/digests/") and str(row["rule_id"]).startswith(("digest.", "review.")):
         href = path
     elif row["reminder_occurrence_id"] is not None:
         href = f"/#/reminders?occurrence={row['reminder_occurrence_id']}"
@@ -380,6 +380,7 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
     day = now - 86400
     digests, _ = queries.digests(limit=1)
     latest = digests[0] if digests and digests[0]["generated_at"] >= now - 2 * 86400 else None
+    review = database.reviews.latest(now - 2 * 86400)
     considered = queries.considered_events(day)
     pushes = [message_payload(row) for row in queries.recent_pushes(day)]
     events = today_events(considered, database.attention.sections([str(row["event_key"]) for row in considered]))
@@ -398,6 +399,7 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
                                  database.markets.history(now - (MONTH_DAYS + 8) * 86400), now),
         "agenda": [{"when": clock, "text": text} for clock, text in agenda_items(
             database, now, now + AGENDA_HOURS * 3600, database.zone, AGENDA_LINES)],
+        "review": None if review is None else {name: review[name] for name in ("digest_key", "kind", "name", "lead")},
         "digest": None if latest is None else {name: latest[name] for name in ("digest_key", "date", "title", "headlines")},
         # Every reminder of the quick form has the same title; what it is about is in its text.
         "reminders": [{"id": item["id"], "next_at": item["next_run_at"],

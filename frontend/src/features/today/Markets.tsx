@@ -20,8 +20,12 @@ export function Markets({ groups }: { groups: MarketGroup[] }) {
       <div className="market-tools">{months && <div className="market-span" role="group" aria-label="走势范围">{spans.map(([value, label]) => <button key={value} aria-pressed={span === value} onClick={() => choose(value)}>{label}</button>)}</div>}
         {/* On a phone the first group stands alone, so that the messages stay on the first screen. */}
         {groups.length > 1 && <button className="market-more" aria-expanded={all} onClick={unfold}>{all ? '收起' : '全部'}<ChevronDown size={15} /></button>}</div></header>
-    <div className={`market-groups${all ? ' all' : ''}`}>{groups.map((group) => <Group key={group.id} group={group} span={span} />)}</div>
+    <MarketGroups groups={groups} span={span} all={all} />
   </section>
+}
+
+export function MarketGroups({ groups, span, all = true }: { groups: MarketGroup[]; span: Span; all?: boolean }) {
+  return <div className={`market-groups${all ? ' all' : ''}`}>{groups.map((group) => <Group key={group.id} group={group} span={span} />)}</div>
 }
 
 function Group({ group, span }: { group: MarketGroup; span: Span }) {

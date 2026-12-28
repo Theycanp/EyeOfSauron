@@ -39,6 +39,8 @@ from .config import AppConfig, parse_source_config
 from .persistence import RuntimeRepository
 from .models import FeedFetchResult, Observation, SourceState
 from .notifier import Notifier, delivery_error_details
+from .review_schedule import ReviewDesk
+from .review_writer import ReviewWriter
 from .rules import RuleSet
 from .runtime_io import run_delivery_call, run_local_call, run_network_call
 from .util import now_epoch, sanitize_error
@@ -161,6 +163,9 @@ class ArgusService:
         self.social_desk = SocialDesk(database.social, model_router)
         link_judge = RoutedLinkJudge(model_router) if model_router is not None else None
         self.event_linker = EventLinker(database.attention, self.event_pool, link_judge)
+        self.review_desk = ReviewDesk(
+            database, topic=config.ntfy.default_topic, base_url=config.digest.public_base_url or config.admin.public_base_url,
+            writer=ReviewWriter(model_router) if model_router is not None else None)
         self.topic_linker = TopicLinker(database.social, self.event_pool, link_judge)
         if digest_scheduler is not None:
             # One projector owns the live grouping; digest preparation only
@@ -661,6 +666,15 @@ class ArgusService:
 
         await self.loops.run("social-topics", sort, pause=120.0, retry=60.0)
 
+    async def _review_loop(self) -> None:
+        """The look back at a week and a month, and the ledger both are written from."""
+        async def look_back() -> None:
+            if self._event_pool_settled:
+                await self.review_desk.process_once(now_epoch())
+
+        # Mostly nothing is due; the ledger takes one small step each time.
+        await self.loops.run("reviews", look_back, pause=60.0, first=120.0, retry=60.0)
+
     async def refresh_models(self, now: int) -> list[str]:
         """Ask the gateway what it offers, so new models can be chosen."""
         assert self.model_router is not None
@@ -907,6 +921,7 @@ class ArgusService:
                 group.create_task(self._attention_loop(), name="attention")
                 group.create_task(self._news_quality_loop(), name="news-quality")
                 group.create_task(self._social_loop(), name="social-topics")
+                group.create_task(self._review_loop(), name="reviews")
                 group.create_task(self._triage_loop(), name="triage")
                 group.create_task(self._rolling_review_loop(), name="rolling-review")
                 if self.model_router is not None:

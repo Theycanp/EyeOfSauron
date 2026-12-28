@@ -175,7 +175,8 @@ Analysis policy uses `POST /api/analysis`, daily publication policy
 sent. The authenticated read surface is
 `GET /api/digests?before=<date>`, `GET /api/digest-dates` for the calendar and
 `GET /api/digests/<digest-key>`. A key is the kind and the last day it covers, `daily:2026-12-27`;
-`kind=weekly|monthly|yearly` lists the others. Browser routes under
+`kind=weekly|monthly` lists the reviews, `GET /api/reviews/<key>` is one of them, and
+`GET`/`POST /api/reviews` reads and sets whether they are written. Browser routes under
 `/digests` support direct refresh. Configure `[digest].public_base_url` as the
 externally reachable HTTPS origin before enabling notifications.
 

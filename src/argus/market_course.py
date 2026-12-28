@@ -131,6 +131,23 @@ def month_course(code: str, price: float, threshold: float, at: int, readings: S
     return Course(change, _heat(change, usual), points, line)
 
 
+def period_course(code: str, threshold: float, start: int, end: int, readings: Sequence[Reading]) -> tuple[float, Course] | None:
+    """A week or a month by its closes, against the close before it began: the last price and the course."""
+    before = [reading for reading in readings if reading[0] < start]
+    closes: dict[int, Reading] = {}
+    for reading in readings:
+        if start <= reading[0] < end:
+            closes[reading[0] // DAY] = reading
+    if not before or not closes:
+        return None
+    base, days = before[-1][1], sorted(closes.values())
+    # Five trading days in a week, and moves grow with the square root of time.
+    usual = (_VIX_USUAL if code == VIX else threshold) * math.sqrt(max(1.0, (end - start) / DAY * 5 / 7))
+    change = _move(code, days[-1][1], base)
+    points, line = _drawn(code, [(start, base), *days], start, days[-1][0], base, usual * _QUIET)
+    return days[-1][1], Course(change, _heat(change, usual), points, line)
+
+
 def mood(price: float) -> dict[str, Any]:
     """Where fear stands on a scale from 10 to 50, and the word for it."""
     low, high = _GAUGE

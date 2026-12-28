@@ -25,6 +25,8 @@ writers and must be stopped for an offline restore or schema downgrade.
 | `weather_*` | place, settings, readings, forecasts on record, messages, channel health |
 | `reminders`, `reminder_occurrences`, `reminder_tokens` | reminders, each time one was due, and the buttons under it |
 | `ai_*` | model choice, catalogue, health, calls, same-event answers |
+| `reviews` | weekly and monthly reviews as they were published |
+| `event_ledger`, `topic_weeks` | what outlives the raw reports: weighty events with a few dated headlines, reports per term and week |
 | `hot_topic_events` | the news event a hot topic is about, empty while none was found |
 | `market_history` | every price read for eight days, then the last one of each day, kept for good (about 12,000 short rows a year) |
 | `market_quotes`, `loop_health`, `preferences` | latest prices, the service's own health, quiet hours and the agenda of coming releases |
@@ -42,8 +44,8 @@ quiet hours, reminder rules, source records, market prices and the service's own
 empties tables nothing uses any more without dropping them. Going back to schema 33 needs
 `scripts/operations/downgrade_audit_schema.py` with both services stopped; v0.32
 then runs as before, with the emptied tables empty. Roll the configuration back to a
-revision without the `quotes` source first: v0.32 does not know that kind and would not start; the same holds for the `agenda` source and v0.33. `market_history` (v0.35) and `hot_topic_events` (v0.36) came
-under the same number: older versions never look at them. Older steps, newest first:
+revision without the `quotes` source first: v0.32 does not know that kind and would not start; the same holds for the `agenda` source and v0.33. `market_history` (v0.35), `hot_topic_events` (v0.36), `reviews`,
+`event_ledger` and `topic_weeks` (v0.37) came under the same number: older versions never look at them. Older steps, newest first:
 
 | Schema | Added | Way back |
 |---|---|---|
@@ -55,7 +57,8 @@ under the same number: older versions never look at them. Older steps, newest fi
 
 ## Retention and backup
 
-Observations and delivered alerts are normally retained for 90 days; operational
+Observations and delivered alerts are normally retained for 90 days; the ledger, the reviews and
+the closing prices are kept for good (`DIGESTS.md`); operational
 audit and configuration history have their own cleanup rules. Cleanup never
 removes an active outbox lease or current runtime state.
 

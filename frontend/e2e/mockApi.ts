@@ -44,6 +44,8 @@ export async function mockApi(page: Page, { signedIn = true, answers = {} }: { s
       '/api/news-events/truce-first': sample.eventDetail(at, { event_key: 'truce-first', title: 'US and China Announce Truce', brief: null, pushed: [] }),
       '/api/digest-dates': { dates: sample.digestDates() },
       '/api/digests': sample.digestPage(url.searchParams.get('before')), '/api/digests/daily:2026-12-27': { digest: sample.digest(at) },
+      '/api/reviews': { settings: { weekly: true, monthly: false } }, '/api/reviews/weekly:2026-12-27': { review: sample.review(at) },
+      '/api/reviews/weekly:2026-12-20': { review: sample.review(at, { digest_key: 'weekly:2026-12-20', written: false, points: [], market: '', watch: [], evidence: {}, lead: 'AI 暂时用不了，先列出这段时间最重要的事，写好后再发给你。' }) },
       '/api/social': sample.social(at, Number(url.searchParams.get('hours'))),
       '/api/weather': sample.weatherStatus('snow', at),
       '/api/weather/providers': { subscription_id: 'home', policies: [] },

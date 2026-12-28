@@ -38,14 +38,16 @@ def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_outbox import extend_alerts
     from .sqlite_preferences import create_preferences_table
     from .sqlite_reminders import extend_reminders
+    from .sqlite_reviews import create_review_tables
     from .sqlite_social import create_topic_links, extend_social
 
     return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai, extend_social, create_operations_tables, extend_reminders,
-            create_ingest_tables, create_content_url_index, create_market_tables, create_topic_links, empty_retired_tables, release_machine_events)
+            create_ingest_tables, create_content_url_index, create_market_tables, create_topic_links, create_review_tables, empty_retired_tables, release_machine_events)
 
 
 def upgrade_34(database: Database) -> None:
     from .sqlite_markets import create_market_tables
+    from .sqlite_reviews import create_review_tables
     from .sqlite_social import create_topic_links
 
     connection = database.connection
@@ -54,6 +56,7 @@ def upgrade_34(database: Database) -> None:
             # Tables added since without a new number. Earlier versions never look at them, so going back needs no step.
             create_market_tables(connection)
             create_topic_links(connection)
+            create_review_tables(connection)
             return
         for step in _steps():
             step(connection)

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { AlertTriangle, BellRing, CalendarClock, ChevronRight, CloudSun, FileText, Flame, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, BellRing, CalendarClock, CalendarRange, ChevronRight, CloudSun, FileText, Flame, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
 import type { TodayEvent, TodayResponse } from '../../shared/types'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
@@ -54,6 +54,9 @@ function TodayContent({ today }: { today: TodayResponse }) {
       <header><h2><CalendarClock size={17} />接下来</h2></header>
       <ul className="agenda-list">{today.agenda.map((item) => <li key={`${item.when} ${item.text}`}><time>{item.when}</time> <span>{item.text}</span></li>)}</ul>
     </section>}
+    {today.review && <Section area="review" title={today.review.kind === 'weekly' ? '周报' : '月报'} icon={CalendarRange} href={hrefTo('digests', null, { kind: today.review.kind })} all="往期">
+      <Link className="read-row today-digest-row" href={hrefTo('digests', today.review.digest_key)}><strong>{today.review.name}</strong><p>{today.review.lead}</p></Link>
+    </Section>}
     {digest && <Section area="digest" title="日报" icon={FileText} href={hrefTo('digests')} all="往期">
       <Link className="read-row today-digest-row" href={hrefTo('digests', digest.digest_key)}><strong>{dateHeading(digest.date)}</strong>
         <ol>{digest.headlines.map((headline) => <li key={headline}>{headline}</li>)}</ol></Link>
