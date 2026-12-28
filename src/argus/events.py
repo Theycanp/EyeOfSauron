@@ -105,84 +105,6 @@ class PersistedEventReport:
 
 
 @dataclass(frozen=True, slots=True)
-class PersistedEventClaim:
-    event_key: str
-    claim_key: str
-    text: str
-    status: str
-    confidence: float
-    first_seen_at: int
-    last_seen_at: int
-    supersedes_claim_key: str | None = None
-    claim_id: int | None = None
-    created_at: int = 0
-    updated_at: int = 0
-    producer: str = "manual"
-    extractor_version: int | None = None
-    slot_key: str | None = None
-    fact: dict[str, Any] | None = None
-
-    def __post_init__(self) -> None:
-        if not self.event_key or not self.claim_key or len(self.claim_key) > 160:
-            raise ValueError("event claim identity is invalid")
-        if not self.text.strip() or len(self.text) > 4000:
-            raise ValueError("event claim text is invalid")
-        if self.status not in CLAIM_STATUSES:
-            raise ValueError("event claim status is invalid")
-        if not 0.0 <= self.confidence <= 1.0:
-            raise ValueError("event claim confidence is out of range")
-        if self.first_seen_at < 0 or self.last_seen_at < self.first_seen_at:
-            raise ValueError("event claim timestamps are invalid")
-        if self.created_at < 0 or self.updated_at < 0:
-            raise ValueError("event claim audit timestamps are invalid")
-
-
-@dataclass(frozen=True, slots=True)
-class PersistedEventClaimEvidence:
-    claim_key: str
-    report_id: int
-    stance: str
-    note: str = ""
-    created_at: int = 0
-    evidence_id: int | None = None
-    producer: str = "manual"
-
-    def __post_init__(self) -> None:
-        if not self.claim_key or self.report_id < 1:
-            raise ValueError("claim evidence identity is invalid")
-        if self.stance not in {"supports", "refutes", "context"}:
-            raise ValueError("claim evidence stance is invalid")
-        if len(self.note) > 2000 or self.created_at < 0:
-            raise ValueError("claim evidence is invalid")
-
-
-@dataclass(frozen=True, slots=True)
-class PersistedEventTimelineItem:
-    event_key: str
-    occurred_at: int
-    kind: str
-    text: str
-    confidence: float
-    report_id: int | None = None
-    timeline_id: int | None = None
-    created_at: int = 0
-    producer: str = "manual"
-    timeline_key: str | None = None
-
-    def __post_init__(self) -> None:
-        if not self.event_key or not self.kind or len(self.kind) > 80:
-            raise ValueError("event timeline identity is invalid")
-        if not self.text.strip() or len(self.text) > 4000:
-            raise ValueError("event timeline text is invalid")
-        if not 0.0 <= self.confidence <= 1.0:
-            raise ValueError("event timeline confidence is out of range")
-        if self.occurred_at < 0 or self.created_at < 0:
-            raise ValueError("event timeline timestamps are invalid")
-        if self.report_id is not None and self.report_id < 1:
-            raise ValueError("event timeline report ID is invalid")
-
-
-@dataclass(frozen=True, slots=True)
 class EventListItem:
     """Bounded read model shared by the event browser and digest selector."""
 
@@ -208,24 +130,6 @@ class EventPage:
     next_cursor: str | None
     window_since: int | None = None
     window_until: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class EventEvidenceGraph:
-    """One consistent, bounded read of an event and its evidence history."""
-
-    event: PersistedEvent
-    reports: tuple[PersistedEventReport, ...]
-    claims: tuple[PersistedEventClaim, ...]
-    evidence: tuple[PersistedEventClaimEvidence, ...]
-    timeline: tuple[PersistedEventTimelineItem, ...]
-    notifications: tuple[dict[str, Any], ...]
-    truncated: dict[str, bool]
-
-
-@runtime_checkable
-class EventEvidenceRepository(Protocol):
-    def read_event_evidence(self, event_key: str) -> EventEvidenceGraph | None: ...
 
 
 @runtime_checkable
@@ -260,10 +164,6 @@ class EventPoolRepository(EventPageRepository, Protocol):
         self, *, since: int | None = None, until: int | None = None, limit: int = 500,
         fetched_since: int | None = None,
     ) -> list[dict[str, Any]]: ...
-
-    def list_event_candidates(
-        self, since: int, until: int, *, limit: int = 200
-    ) -> list[PersistedEvent]: ...
 
     def find_event_by_occurrence(self, occurrence_key: str) -> PersistedEvent | None: ...
 
@@ -309,66 +209,15 @@ class EventRepository(Protocol):
 
     def list_event_reports(self, event_key: str, *, limit: int = 500) -> list[PersistedEventReport]: ...
 
-    def save_event_claim(self, claim: PersistedEventClaim) -> PersistedEventClaim: ...
-
-    def list_event_claims(self, event_key: str, *, limit: int = 500) -> list[PersistedEventClaim]: ...
-
-    def save_claim_evidence(self, evidence: PersistedEventClaimEvidence) -> PersistedEventClaimEvidence: ...
-
-    def list_claim_evidence(
-        self, claim_key: str, *, limit: int = 500, event_key: str | None = None
-    ) -> list[PersistedEventClaimEvidence]: ...
-
-    def save_event_timeline(self, item: PersistedEventTimelineItem) -> PersistedEventTimelineItem: ...
-
-    def list_event_timeline(self, event_key: str, *, limit: int = 500) -> list[PersistedEventTimelineItem]: ...
-
-
-@runtime_checkable
-class EventRepairRepository(Protocol):
-    """Explicit, audited repair port; never used automatically by a collector."""
-
-    def merge_semantic_event_group(
-        self, event_keys: Sequence[str], *, expected_observation_ids: Sequence[int],
-        actor: str, now: int, primary_source_ids: Sequence[str] = (),
-    ) -> str: ...
-
 
 class EventWorkspaceConflict(ValueError):
     """The evidence changed after the operator's preview."""
 
 
-@runtime_checkable
-class EventEditorialRepository(Protocol):
-    def get_event_digest_choices(self, event_keys: Sequence[str]) -> dict[str, str]: ...
-
-
-@runtime_checkable
-class EventFactCorrectionRepository(Protocol):
-    """Explicit human correction commands, independent of the storage adapter."""
-
-    def preview_event_fact_correction(
-        self, event_key: str, old_claim_key: str, new_claim_key: str, report_id: int,
-    ) -> dict[str, Any]: ...
-
-    def apply_event_fact_correction(
-        self, event_key: str, old_claim_key: str, new_claim_key: str, report_id: int, *,
-        expected_revision: str, actor: str, reason: str, topic: str, now: int,
-    ) -> dict[str, Any]: ...
-
-
-class EventWorkspaceRepository(EventEditorialRepository, Protocol):
+class EventWorkspaceRepository(Protocol):
     """Review commands are separate from collection and immutable digest storage."""
 
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int: ...
-
-    def event_workspace_state(self, event_keys: Sequence[str], actor: str) -> dict[str, Any]: ...
-
-    def set_event_preference(self, event_key: str, actor: str, *, read: bool,
-                             followed: bool, ignored: bool, now: int) -> None: ...
-
-    def set_event_digest_choice(self, event_key: str, choice: str, *, actor: str,
-                                reason: str, now: int) -> None: ...
 
     def preview_event_repair(self, action: str, event_keys: Sequence[str], *,
                              observation_ids: Sequence[int] = ()) -> dict[str, Any]: ...

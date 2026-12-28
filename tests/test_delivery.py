@@ -43,7 +43,7 @@ class PhraseTests(unittest.TestCase):
     def test_usefulness_and_night(self) -> None:
         self.assertLess(useful_until("weather.nowcast", 0), useful_until("weather.daily", 0))
         self.assertLess(useful_until("attention.event", 0), useful_until("reminder.manual", 0))
-        self.assertEqual([2, 5, 2, 4, 4], [night_priority("news", 4), night_priority("news", 5), night_priority("system", 4),
+        self.assertEqual([2, 5, 2, 4, 4], [night_priority("news", 5), night_priority("news", 5, wakes=True), night_priority("system", 4),
                                            night_priority("weather", 4), night_priority("reminders", 4)])
 
 
@@ -127,7 +127,7 @@ class QueueTests(unittest.TestCase):
     def test_news_is_silent_at_night_unless_extreme(self) -> None:
         self.now = at(3, 23.5)
         for key, priority in (("普通", 4), ("极重大", 5)):
-            self.put(alert(key, priority=priority))
+            self.put(alert(key, priority=priority, wakes=priority == 5))
         self.put(alert("服药", rule="reminder.manual", category="reminders"))
         self.assertEqual({"普通": 2, "极重大": 5, "服药": 4},
                          {str(row["title"]): row["priority"] for row in self.database.list_alerts()})

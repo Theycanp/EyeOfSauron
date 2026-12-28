@@ -165,7 +165,7 @@ class EventLinker:
             LOGGER.info("event_link_refused left=%s right=%s reason=%s", left, right, sanitize_error(exc))
             return False
         self.projector.absorb((left, right), target, marker_before=marker)
-        self._remember(target, now)
+        self.remember([target], now)
         return True
 
     def _merge(self, question: LinkQuestion, same: frozenset[str], now: int) -> int:
@@ -180,8 +180,9 @@ class EventLinker:
         keys = json.loads(self.repository.get_state(GROWN) or "[]")
         return list(dict.fromkeys(self.repository.database.canonical_event_key(str(key)) for key in keys))
 
-    def _remember(self, key: str, now: int) -> None:
-        self.repository.set_state(GROWN, json.dumps([*self.grown(), key][-200:]), now)
+    def remember(self, keys: Sequence[str], now: int) -> None:
+        if keys:
+            self.repository.set_state(GROWN, json.dumps([*self.grown(), *keys][-200:]), now)
 
     def settle_grown(self, handled: Sequence[str], now: int | None = None) -> None:
         left = [key for key in self.grown() if key not in set(handled)]

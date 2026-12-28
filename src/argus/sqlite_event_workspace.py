@@ -8,11 +8,9 @@ import uuid
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
-from .event_clustering import explain_event_match
 from .news_assessment import ReportSignal, event_salience, importance_from_salience
+from .event_identity import SAME_QUAKE_SECONDS
 from .events import EVENT_CLOSED_SECONDS, EVENT_QUIET_SECONDS, EventWorkspaceConflict, event_lifecycle
-from .event_fact_projection import SQLiteEventFacts
-from .event_facts import FACT_PRODUCER
 
 if TYPE_CHECKING:
     from .database import Database
@@ -85,59 +83,6 @@ class SQLiteEventWorkspace:
             )
             return len(rows)
 
-    def get_event_digest_choices(self, event_keys: Sequence[str]) -> dict[str, str]:
-        if len(event_keys) > 1000:
-            raise ValueError("event selection is too large")
-        rows = self.connection.execute(
-            "SELECT e.event_key,c.choice FROM event_editorial c JOIN events e ON e.id=c.event_id "
-            "WHERE e.event_key IN (SELECT value FROM json_each(?))", (json.dumps(list(event_keys)),),
-        )
-        return {str(row[0]): str(row[1]) for row in rows}
-
-    def event_workspace_state(self, event_keys: Sequence[str], actor: str) -> dict[str, Any]:
-        if len(event_keys) > 1000 or not actor or len(actor) > 128:
-            raise ValueError("event preference query is invalid")
-        rows = self.connection.execute(
-            "SELECT e.event_key,p.is_read,p.followed,p.ignored,c.choice,c.reason FROM events e "
-            "LEFT JOIN event_preferences p ON p.event_id=e.id AND p.actor=? "
-            "LEFT JOIN event_editorial c ON c.event_id=e.id "
-            "WHERE e.event_key IN (SELECT value FROM json_each(?))", (actor, json.dumps(list(event_keys))),
-        )
-        return {str(row["event_key"]): {
-            "read": bool(row["is_read"]), "followed": bool(row["followed"]), "ignored": bool(row["ignored"]),
-            "digest_choice": row["choice"] or "auto", "digest_reason": row["reason"] or "",
-        } for row in rows}
-
-    def set_event_preference(self, event_key: str, actor: str, *, read: bool,
-                             followed: bool, ignored: bool, now: int) -> None:
-        self._metadata(actor, "personal preference", now)
-        if any(type(value) is not bool for value in (read, followed, ignored)):
-            raise ValueError("event preferences must be boolean")
-        with self.database.unit_of_work():
-            identifier = self._id(event_key)
-            self.connection.execute(
-                "INSERT INTO event_preferences(event_id,actor,is_read,followed,ignored,updated_at) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(event_id,actor) DO UPDATE SET is_read=excluded.is_read,followed=excluded.followed,ignored=excluded.ignored,updated_at=excluded.updated_at",
-                (identifier, actor, read, followed, ignored, now),
-            )
-
-    def set_event_digest_choice(self, event_key: str, choice: str, *, actor: str,
-                                reason: str, now: int) -> None:
-        self._metadata(actor, reason, now)
-        if choice not in {"auto", "include", "exclude"}:
-            raise ValueError("event digest choice is invalid")
-        with self.database.unit_of_work():
-            identifier = self._id(event_key)
-            if choice == "auto":
-                self.connection.execute("DELETE FROM event_editorial WHERE event_id=?", (identifier,))
-            else:
-                self.connection.execute(
-                    "INSERT INTO event_editorial(event_id,choice,actor,reason,updated_at) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(event_id) DO UPDATE SET choice=excluded.choice,actor=excluded.actor,reason=excluded.reason,updated_at=excluded.updated_at",
-                    (identifier, choice, actor, reason.strip(), now),
-                )
-            self._audit("digest_choice", actor, reason, now, {"event_key": event_key, "choice": choice}, [identifier])
-
     def preview_event_repair(self, action: str, event_keys: Sequence[str], *,
                              observation_ids: Sequence[int] = ()) -> dict[str, Any]:
         keys = sorted(set(event_keys))
@@ -156,12 +101,15 @@ class SQLiteEventWorkspace:
         if action == "split" and not set(selected) < {report.observation_id for report in reports}:
             raise ValueError("split must select some, but not all, existing observations")
         occurrences = self.connection.execute(
-            "SELECT er.observation_id,ro.occurrence_key FROM event_report_occurrences ro "
+            "SELECT er.observation_id,er.published_at,ro.occurrence_key,(SELECT json_extract(o.identity_json,'$.kind') FROM event_occurrences o "
+            "WHERE o.occurrence_key=ro.occurrence_key) AS kind FROM event_report_occurrences ro "
             "JOIN event_reports er ON er.id=ro.report_id WHERE er.event_id IN "
             "(SELECT value FROM json_each(?)) ORDER BY er.observation_id",
             (json.dumps(identifiers),),
         ).fetchall()
-        if action == "merge" and len({str(row["occurrence_key"]) for row in occurrences}) > 1:
+        moments = [int(row["published_at"]) for row in occurrences]
+        if (action == "merge" and len({str(row["occurrence_key"]) for row in occurrences}) > 1
+                and (any(row["kind"] != "earthquake" for row in occurrences) or max(moments) - min(moments) > SAME_QUAKE_SECONDS)):
             raise ValueError("distinct verified occurrences cannot be merged")
         if action == "split":
             moving_keys = {str(row["occurrence_key"]) for row in occurrences
@@ -170,30 +118,14 @@ class SQLiteEventWorkspace:
                              if int(row["observation_id"]) not in selected}
             if moving_keys & retained_keys:
                 raise ValueError("one verified occurrence cannot be split across events")
-        if self.connection.execute(
-            "SELECT 1 FROM event_claims WHERE event_id IN (SELECT value FROM json_each(?)) "
-            "AND producer!=? LIMIT 1", (json.dumps(identifiers), FACT_PRODUCER),
-        ).fetchone():
-            raise ValueError("events with manual claims require a claim-aware repair")
-        if self.connection.execute(
-            "SELECT 1 FROM event_timeline WHERE event_id IN (SELECT value FROM json_each(?)) "
-            "AND report_id IS NOT NULL AND producer!=? LIMIT 1",
-            (json.dumps(identifiers), FACT_PRODUCER),
-        ).fetchone():
-            raise ValueError("events with manual report-linked timelines require a claim-aware repair")
-        choices = self.get_event_digest_choices(keys)
-        if action == "merge" and len(set(choices.values())) > 1:
-            raise ValueError("conflicting digest choices must be resolved before merging")
         serialized = [asdict(report) for report in sorted(reports, key=lambda item: item.observation_id)]
         evidence = {"action": action, "event_keys": keys, "observation_ids": selected,
-                    "reports": serialized, "digest_choices": choices,
+                    "reports": serialized,
                     "occurrences": [(int(row["observation_id"]), str(row["occurrence_key"]))
                                     for row in occurrences]}
         revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        representative = serialized[0]
-        comparisons = [{"observation_id": item["observation_id"], **explain_event_match(item, representative)} for item in serialized[1:]]
-        return {**evidence, "revision": revision, "comparisons": comparisons,
-                "warning": "人工调整只改变事件归属，不重发通知；低匹配分需要人工核对，拆分不训练聚类规则。"}
+        return {**evidence, "revision": revision,
+                "warning": "只改变报道归到哪个事件，不会重发通知。"}
 
     def _freeze_digest_reports(self, identifiers: Sequence[int]) -> None:
         rows = self.connection.execute(
@@ -271,32 +203,6 @@ class SQLiteEventWorkspace:
             "UPDATE event_occurrences SET event_id=? WHERE event_id IN "
             "(SELECT value FROM json_each(?))", (target_id, json.dumps(identifiers)),
         )
-        # An unread event remains unread after a merge; following any
-        # member keeps the combined event in this user's bookmarks.
-        preferences = self.connection.execute(
-            "SELECT actor,COUNT(*) AS members,MIN(is_read) AS is_read,MAX(followed) AS followed,MIN(ignored) AS ignored "
-            "FROM event_preferences WHERE event_id IN (SELECT value FROM json_each(?)) GROUP BY actor",
-            (json.dumps(identifiers),),
-        ).fetchall()
-        for preference in preferences:
-            target_preference = self.connection.execute(
-                "SELECT is_read,ignored FROM event_preferences WHERE event_id=? AND actor=?",
-                (target_id, preference["actor"]),
-            ).fetchone()
-            self.connection.execute(
-                "INSERT INTO event_preferences(event_id,actor,is_read,followed,ignored,updated_at) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(event_id,actor) DO UPDATE SET is_read=excluded.is_read,followed=excluded.followed,ignored=excluded.ignored,updated_at=excluded.updated_at",
-                (target_id, preference["actor"],
-                 preference["is_read"] if preference["members"] == len(identifiers) else (target_preference["is_read"] if target_preference is not None else 0),
-                 preference["followed"],
-                 preference["ignored"] if preference["members"] == len(identifiers) else (target_preference["ignored"] if target_preference is not None else 0), now),
-            )
-        choices = preview["digest_choices"]
-        if choices:
-            self.connection.execute(
-                "INSERT INTO event_editorial(event_id,choice,actor,reason,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING",
-                (target_id, next(iter(choices.values())), actor, reason, now),
-            )
         self.database.attention.transfer_decisions(preview["event_keys"], target)
         return target
 
@@ -314,8 +220,6 @@ class SQLiteEventWorkspace:
             identifiers = [self._id(key) for key in keys]
             self._freeze_digest_reports(identifiers)
             target = self._merge_target(preview)
-            moving = [int(report["report_id"]) for report in preview["reports"] if report["event_key"] != target]
-            SQLiteEventFacts(self.database).detach_automatic_facts(moving, now)
             self._merge(preview, identifiers, actor, reason, now)
             self._rebuild(target, now)
             self._audit("merge", actor, reason, now, {
@@ -335,16 +239,6 @@ class SQLiteEventWorkspace:
             keys = preview["event_keys"]
             identifiers = [self._id(key) for key in keys]
             self._freeze_digest_reports(identifiers)
-            moving_report_ids = [
-                int(report["report_id"]) for report in preview["reports"]
-                if (action == "split" and report["observation_id"] in preview["observation_ids"])
-                or (action == "merge" and report["event_key"] != min(
-                    preview["reports"], key=lambda item: (
-                        item["source_tier"] != "primary", item["published_at"], item["observation_id"]
-                    ))["event_key"])
-            ]
-            if moving_report_ids:
-                SQLiteEventFacts(self.database).detach_automatic_facts(moving_report_ids, now)
             if action == "merge":
                 target = self._merge(preview, identifiers, actor, reason, now)
             else:
@@ -390,6 +284,6 @@ class SQLiteEventWorkspace:
     def _audit_summary(details: dict[str, Any]) -> dict[str, Any]:
         # Full pre-operation evidence stays in durable audit storage; browsing
         # the history need not retransmit hundreds of article bodies per action.
-        return {**{key: value for key, value in details.items() if key not in {"reports", "comparisons"}},
+        return {**{key: value for key, value in details.items() if key != "reports"},
                 "previous_assignments": [{"observation_id": item["observation_id"], "event_key": item["event_key"]}
                                          for item in details.get("reports", [])]}

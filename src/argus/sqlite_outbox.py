@@ -59,6 +59,8 @@ class OutboxStore:
             candidate = replace(candidate, topic=route.topic, category=route.category)
             routing_revision = route.revision
             muted = route.topic is None
+        if within_quiet_hours(now, self.zone, *self.preferences.quiet_hours()):
+            candidate = replace(candidate, priority=night_priority(candidate.category, candidate.priority, wakes=candidate.wakes))
         incident_id: int | None = None
         if candidate.incident_key:
             before = self.connection.execute(
@@ -68,8 +70,6 @@ class OutboxStore:
                 return False
         if muted:
             return False
-        if within_quiet_hours(now, self.zone, *self.preferences.quiet_hours()):
-            candidate = replace(candidate, priority=night_priority(candidate.category, candidate.priority))
         cursor = self.connection.execute(
             """
             INSERT INTO alerts(

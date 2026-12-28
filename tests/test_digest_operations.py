@@ -1,21 +1,14 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import unittest
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from unittest.mock import Mock, patch
 
 from argus.auth import AdminAuth
-from argus.config import DigestConfig
 from argus.database import Database
-from argus.digest import DigestCluster, DigestDocument, DigestScheduler, SourceCoverage, with_api_summary
-from argus.digest_analysis import ApiDigestSummarizer
-from argus.event_pool import EventPoolProjector
-from argus.model_analyzers import AnalyzerSettings, OpenAICompatibleAnalyzer
+from argus.digest import DigestCluster, DigestDocument, SourceCoverage
+from argus.digest_schedule import with_overview
 
 
 NOW = 1_789_214_400
@@ -77,7 +70,7 @@ class DigestRunRepositoryTests(unittest.TestCase):
             try:
                 algorithm = database.save_digest(digest())
                 algorithm = database.publish_digest(algorithm.digest_key, algorithm.version, NOW)
-                ai = database.save_digest(with_api_summary(algorithm, "AI summary", created_at=NOW + 1))
+                ai = database.save_digest(with_overview(algorithm, "AI summary", created_at=NOW + 1))
                 database.publish_digest(ai.digest_key, ai.version, NOW + 1)
 
                 run = database.get_digest_run(ai.digest_key, now=NOW + 2)
@@ -129,25 +122,6 @@ class DigestRunRepositoryTests(unittest.TestCase):
                 self.assertEqual(attempt, run_again["attempts"][0]["id"])
             finally:
                 reopened.close()
-
-    def test_provider_trace_is_allowlisted_and_sanitized(self) -> None:
-        first = OpenAICompatibleAnalyzer(AnalyzerSettings("https://api.example.test/v1", "first"))
-        second = OpenAICompatibleAnalyzer(AnalyzerSettings("https://api.example.test/v1", "second"))
-        first.complete = Mock(side_effect=RuntimeError(
-            "Bearer TOPSECRET token=https://user:password@example.test/x?api_key=SECRET"))  # type: ignore[method-assign]
-        second.complete = Mock(return_value=json.dumps({
-            "summary": "这是一段足够长的摘要，用于验证备用模型成功并且引用能够和证据编号严格对应。[1]", "citations": [1],
-        }))  # type: ignore[method-assign]
-        summarizer = ApiDigestSummarizer((first, second))
-        self.assertIn("备用模型成功", summarizer.summarize(digest()))
-        self.assertEqual(2, len(summarizer.last_attempts))
-        trace = summarizer.last_attempts[0]
-        self.assertEqual({"provider", "model", "prompt_id", "prompt_version", "prompt_hash", "status", "error", "elapsed_ms"}, set(trace))
-        self.assertNotIn("TOPSECRET", json.dumps(trace))
-        self.assertNotIn("password", json.dumps(trace))
-        self.assertNotIn("SECRET", json.dumps(trace))
-        self.assertEqual("failed", trace["status"])
-        self.assertEqual("succeeded", summarizer.last_attempts[1]["status"])
 
     def test_corrupt_provider_trace_does_not_break_the_read_model(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -221,83 +195,6 @@ class DigestRetryAuthTests(unittest.TestCase):
                 self.assertTrue(auth.validate_csrf(reader, {"Cookie": f"__Host-eos_session={reader_session}; __Host-eos_csrf={reader_csrf}", "X-CSRF-Token": reader_csrf}))
             finally:
                 database.close()
-
-
-class DigestPreparationSchedulerTests(unittest.IsolatedAsyncioTestCase):
-    def test_sync_projection_failure_is_recorded(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            database = Database(Path(directory) / "state.db")
-            try:
-                config = DigestConfig(enabled=True, timezone="UTC", daily_time="00:00", notify=False)
-                scheduler = DigestScheduler(config, database, topic="eos")
-                with patch.object(EventPoolProjector, "project_pending", side_effect=RuntimeError(
-                    "projection failed"
-                )):
-                    with self.assertRaisesRegex(RuntimeError, "projection failed"):
-                        scheduler.process_once(NOW)
-                key = f"daily:{datetime.fromtimestamp(NOW, UTC).date().isoformat()}"
-                run = database.get_digest_run(key, now=NOW)
-                assert run is not None
-                self.assertEqual("preparation_failed", run["state"])
-                self.assertEqual("projection", run["preparation"]["stage"])
-                self.assertEqual(0, run["reserved_attempts"])
-            finally:
-                database.close()
-
-    async def test_projection_and_build_failures_survive_restart_and_clear_on_recovery(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "state.db"
-            database = Database(path)
-            key = f"daily:{datetime.fromtimestamp(NOW, UTC).date().isoformat()}"
-            config = DigestConfig(enabled=True, timezone="UTC", daily_time="00:00", notify=False)
-            summarizer = Mock()
-            scheduler = DigestScheduler(config, database, topic="eos", summarizer=summarizer)
-            try:
-                with patch.object(EventPoolProjector, "project_pending", side_effect=RuntimeError(
-                    "Bearer PROJECTION_SECRET token=HIDDEN"
-                )):
-                    with self.assertRaises(RuntimeError):
-                        await scheduler.process_once_async(NOW)
-                run = database.get_digest_run(key, now=NOW)
-                assert run is not None
-                self.assertEqual("preparation_failed", run["state"])
-                self.assertEqual("projection", run["preparation"]["stage"])
-                self.assertEqual(1, run["preparation"]["failure_count"])
-                self.assertNotIn("PROJECTION_SECRET", run["preparation"]["last_error"])
-                self.assertNotIn("HIDDEN", run["preparation"]["last_error"])
-                self.assertEqual(0, run["reserved_attempts"])
-                summarizer.summarize.assert_not_called()
-            finally:
-                database.close()
-
-            reopened = Database(path)
-            try:
-                scheduler = DigestScheduler(config, reopened, topic="eos", summarizer=summarizer)
-                with patch.object(scheduler.builder, "build", side_effect=RuntimeError(
-                    "password=BUILD_SECRET"
-                )):
-                    with self.assertRaises(RuntimeError):
-                        await scheduler.process_once_async(NOW + 1)
-                run = reopened.get_digest_run(key, now=NOW + 1)
-                assert run is not None
-                self.assertEqual("build", run["preparation"]["stage"])
-                self.assertEqual(2, run["preparation"]["failure_count"])
-                self.assertEqual(NOW, run["preparation"]["first_failed_at"])
-                self.assertEqual(NOW + 1, run["preparation"]["last_failed_at"])
-                self.assertNotIn("BUILD_SECRET", run["preparation"]["last_error"])
-                self.assertEqual(0, run["reserved_attempts"])
-                summarizer.summarize.assert_not_called()
-
-                recovered = DigestScheduler(config, reopened, topic="eos")
-                published = await recovered.process_once_async(NOW + 2)
-                assert published is not None
-                run = reopened.get_digest_run(key, now=NOW + 2)
-                assert run is not None
-                self.assertEqual("algorithm_published", run["state"])
-                self.assertIsNone(run["preparation"])
-                self.assertEqual(0, run["reserved_attempts"])
-            finally:
-                reopened.close()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""A daily digest while the shared model gateway has nothing to give."""
+"""What gets into a digest: review before printing, public topics, places for technology."""
 
 from __future__ import annotations
 
@@ -9,39 +9,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from argus.ai_models import AiUnavailable
 from argus.attention import EventJudgement
 from argus.config import DigestConfig
-from argus.database import Database, _digest_message
-from argus.digest import DigestDocument, DigestScheduler
+from argus.database import Database
+from argus.digest import DigestWindow
+from argus.digest_schedule import DigestScheduler
 from argus.digest_selection import TECHNOLOGY_PLACES, is_technology, select_digest_clusters
 from argus.hot_boards import HotEntry
 from argus.models import FeedFetchResult, Observation
 from argus.rules import RuleSet
-from argus.social_topics import DigestTopic, SocialVerdict
+from argus.social_topics import SocialVerdict
 
 from test_attention import cluster
 
 EVENING = int(datetime(2026, 12, 28, 20, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp())
 
 
-class _Writer:
-    """A digest writer behind a gateway that answers from ``ready_at`` on."""
-
-    def __init__(self, ready_at: int) -> None:
-        self.ready_at, self.now, self.asked = ready_at, 0, 0
-        self.last_attempts: list[dict[str, object]] = []
-
-    def prepare(self) -> None:
-        if self.now < self.ready_at:
-            raise AiUnavailable("resting", "所有已配置的模型都在暂停中")
-
-    def summarize(self, document: DigestDocument) -> str:
-        self.asked += 1
-        return "模型写的综述，概括了当天的主要变化。"
-
-
-class DigestOutageTests(unittest.TestCase):
+class DigestReviewTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.database = Database(Path(self.temp.name) / "state.db")
@@ -54,31 +38,6 @@ class DigestOutageTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.database.close()
         self.temp.cleanup()
-
-    def evening(self, ready_at: int, until: int) -> tuple[_Writer, DigestScheduler]:
-        writer = _Writer(ready_at)
-        config = DigestConfig(enabled=True, daily_time="20:00", timezone="Asia/Shanghai", notify=True, api_summary=True)
-        scheduler = DigestScheduler(config, self.database, topic="eos", summarizer=writer)  # type: ignore[arg-type]
-        for now in range(EVENING, until + 1, 60):
-            writer.now = now
-            asyncio.run(scheduler.process_once_async(now))
-        return writer, scheduler
-
-    def test_waiting_for_the_gateway_uses_up_no_attempt(self) -> None:
-        writer, _ = self.evening(EVENING + 4 * 3600, EVENING + 4 * 3600 + 900)
-        self.assertEqual(1, writer.asked)
-        published = self.database.get_digest("daily:2026-12-28", published_only=True)
-        assert published is not None
-        self.assertEqual("api", published.generation_kind)
-        self.assertEqual("succeeded", self.database.get_digest_retry("daily:2026-12-28").status)  # type: ignore[union-attr]
-        titles = [row[0] for row in self.database.connection.execute("SELECT title FROM alerts WHERE rule_id LIKE 'digest%'")]
-        self.assertEqual(2, len(titles))
-
-    def test_an_evening_without_any_model_ends_at_the_deadline(self) -> None:
-        writer, _ = self.evening(EVENING + 10 * 3600, EVENING + 5 * 3600 + 600)
-        self.assertEqual(0, writer.asked)
-        self.assertEqual("failed", self.database.get_digest_retry("daily:2026-12-28").status)  # type: ignore[union-attr]
-        self.assertEqual("algorithm", self.database.get_digest("daily:2026-12-28", published_only=True).generation_kind)  # type: ignore[union-attr]
 
     def test_chosen_items_are_read_once_more_before_printing(self) -> None:
         scheduler = DigestScheduler(DigestConfig(enabled=True, daily_time="20:00", timezone="Asia/Shanghai"), self.database, topic="eos")
@@ -101,26 +60,17 @@ class DigestOutageTests(unittest.TestCase):
         self.database.social.record_board("百度", "CN", 1.0, [HotEntry(1, "超市用猪肉冒充牛腱子出售")], EVENING - 3600)
         self.database.social.save_verdict(1, SocialVerdict(True, "食品药品", 4, "超市用猪肉冒充牛腱子", ""), model="m", now=EVENING - 3500)
         scheduler = DigestScheduler(DigestConfig(enabled=True, daily_time="20:00", timezone="Asia/Shanghai"), self.database, topic="eos")
-        draft = scheduler._prepare(EVENING)
-        assert draft is not None
-        self.database.save_digest(draft)
-        again = scheduler._prepare(EVENING + 60)
-        assert again is not None
-        self.assertEqual(1, len(again.social))
+        window = DigestWindow(EVENING - 86400, EVENING)
+        for minute in range(2):
+            draft = scheduler.builder.build(digest_key="daily:2026-12-28", window=window, timezone="Asia/Shanghai", created_at=EVENING + minute, title="日报")
+            self.assertEqual(1, len(draft.social))
+            self.database.save_digest(draft)
 
 
-class DigestPresentationTests(unittest.TestCase):
-    def test_phone_text_keeps_the_public_topics(self) -> None:
-        topic = DigestTopic(1, "超市用猪肉冒充牛腱子出售", "", "食品药品", 4, "CN", 50.0, (), "", 1)
-        document = DigestDocument("daily:x", 1, 1, 2, "Asia/Shanghai", "t", "重" * 4000, "api", (), (), 3, social=(topic,) * 10)
-        message = _digest_message(document)
-        self.assertLess(len(message.encode()), 4000)
-        self.assertEqual(10, message.count("· 超市"))
-        self.assertIn("全文见日报", message)
-
+class DigestSelectionTests(unittest.TestCase):
     @staticmethod
     def choose(clusters, limit):  # type: ignore[no-untyped-def]
-        return select_digest_clusters(clusters, region_weights={}, quality_weights={}, judgements={}, included=set(), max_items=limit)
+        return select_digest_clusters(clusters, region_weights={}, judgements={}, max_items=limit)
 
     def test_technology_keeps_its_places_on_a_crowded_day(self) -> None:
         def words(prefix: str, number: int) -> str:
@@ -137,7 +87,7 @@ class DigestPresentationTests(unittest.TestCase):
         opinion = {"t": EventJudgement(2, False, "英伟达开设礼品店", "")}
         keep = {"t": EventJudgement(3, False, "英伟达开设礼品店", "")}
         for judgements, expected in ((opinion, False), (keep, True), ({}, True)):
-            chosen = select_digest_clusters(items, region_weights={}, quality_weights={}, judgements=judgements, included=frozenset(), max_items=50)
+            chosen = select_digest_clusters(items, region_weights={}, judgements=judgements, max_items=50)
             self.assertEqual(expected, "t" in {item.cluster_key for item in chosen}, judgements)
 
     def test_borrowed_technical_words_are_not_technology(self) -> None:

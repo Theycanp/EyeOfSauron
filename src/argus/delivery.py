@@ -31,15 +31,14 @@ def useful_until(rule_id: str, created_at: int) -> int:
     return created_at + next((seconds for prefix, seconds in _USEFUL if rule_id.startswith(prefix)), DAY)
 
 
-def night_priority(category: str, priority: int) -> int:
-    """At night only the gravest news rings; the rest waits silently in the drawer.
+def night_priority(category: str, priority: int, *, wakes: bool = False) -> int:
+    """At night only the gravest news rings; the rest waits silently in the drawer
+    and is listed once in the morning.
 
     Weather decides for itself what may wake the owner, and a reminder rings
     because the owner asked for that minute.
     """
-    if category in {"weather", "reminders"} or priority <= 2:
-        return priority
-    return priority if category == "news" and priority >= 5 else 2
+    return priority if wakes or category in {"weather", "reminders"} else min(priority, 2)
 
 
 def clock(at: int, now: int, zone: ZoneInfo) -> str:

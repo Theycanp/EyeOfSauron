@@ -117,6 +117,9 @@ class EventJudgement:
     news_zh: str = ""
     change: int = 0
     certainty: str = "confirmed"  # confirmed | claimed | disputed
+    # Another event the reader was told about that this one repeats or continues.
+    same_as: str | None = None
+    wake: bool = False  # worth waking the reader for
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +147,8 @@ class AttentionDecision:
     judgement_useful: bool = False
     # The reader knows the event; this is about what has changed since.
     follow_up: bool = False
+    # May ring at night.
+    wakes: bool = False
 
 
 # How far below the confirmed-push line an event may be and still be reviewed.
@@ -209,8 +214,9 @@ def decide_attention(
 
     def result(outcome: str, reason: str, *, priority: int | None = None, useful: bool = False,
                follow_up: bool = False) -> AttentionDecision:
+        wakes = judgement.wake if judgement is not None else priority == 5 and voices >= settings.corroborated_publishers
         return AttentionDecision(outcome, round(score, 2), priority, publishers,
-                                 tuple(dict.fromkeys([*reasons, reason])), headline, useful, follow_up)
+                                 tuple(dict.fromkeys([*reasons, reason])), headline, useful, follow_up, wakes)
 
     if not settings.enabled:
         return result("hold", "推送策略已停用")
@@ -228,6 +234,11 @@ def decide_attention(
     # approval lowers the bar instead of replacing it.
     useful = judgement is None and score >= settings.corroborated_score - REVIEW_MARGIN
     minimum = 40.0
+    # The gravest events are never lost to wording the rules do not know, nor to
+    # a busy day. One unproven voice alone still has to wait for a second.
+    grave = judgement is not None and judgement.interrupt and judgement.importance == 5 and (
+        voices >= 2 or headline.source_tier == "primary" or base >= settings.corroborated_score - REVIEW_MARGIN
+        or judgement.certainty == "confirmed")
     if judgement is not None and judgement.interrupt and base >= settings.corroborated_score - REVIEW_MARGIN:
         needed -= 14.0 if judgement.importance == 5 else 6.0
         minimum = 20.0
@@ -253,11 +264,14 @@ def decide_attention(
     related = max((push for push in recent_pushes
                    if push.similarity >= 0.24 and now - push.pushed_at < settings.story_cooldown_hours * 3600),
                   key=lambda push: push.similarity, default=None)
-    if previous_push is None and related is not None and (
+    # Shared words are the fallback; a model that read both headlines knows better.
+    if judgement is None and previous_push is None and related is not None and (
             score < max(needed + 10.0, related.score + 6.0) or strongest < related.salience + 10.0):
         return result("suppress", "同一话题近期已推送", useful=False)
+    if grave and len(day) < 3 * max(1, settings.daily_limit):
+        return result("push", "重大事件", priority=5 if score >= settings.urgent_score or voices >= 2 else 4)
     if len(day) >= settings.daily_limit and score < settings.urgent_score + 6.0:
-        return result("hold", "已达到每日推送上限")
+        return result("hold", "已达到每日推送上限", useful=useful)
     if judgement is not None and judgement.importance <= 3 and score < settings.urgent_score:
         return result("hold", "AI 认为不必打断")
     if score < needed or strongest < minimum:

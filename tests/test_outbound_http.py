@@ -61,13 +61,13 @@ class OutboundHttpTests(unittest.TestCase):
 
     def test_notifier_http_retry_classification(self):
         notifier = NtfyNotifier("https://ntfy.example", "test-token", 5)
-        alert = Mock(topic="eos", title="test", message="test", priority=3, tags=(), click_url=None)
+        alert = Mock(topic="eos", title="test", message="test", priority=3, tags=(), click_url=None, actions=(), rule_id="")
         for code in (301, 400, 401, 403, 404, 408, 425, 429, 500, 503):
             with self.subTest(code=code):
                 error = urllib.error.HTTPError(notifier.base_url, code, "private", {}, None)
                 with patch.object(notifier._opener, "open", side_effect=error), self.assertRaises(NotifyError) as raised:
                     notifier.publish(alert)
-                self.assertEqual(code in (408, 425, 429, 500, 503), raised.exception.retryable)
+                self.assertEqual(code in (401, 403, 408, 425, 429, 500, 503), raised.exception.retryable)
                 self.assertNotIn("private", str(raised.exception))
         with patch.object(notifier._opener, "open", side_effect=TimeoutError("private")), self.assertRaises(NotifyError) as raised:
             notifier.publish(alert)

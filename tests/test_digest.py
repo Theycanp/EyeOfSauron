@@ -1,333 +1,32 @@
+"""Digests: what they contain, how they are stored, how they read on the phone, when they are written."""
+
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
+from argus.ai_models import AiUnavailable, ModelError
+from argus.attention import EventJudgement
 from argus.config import DigestConfig
 from argus.database import SCHEMA_VERSION, Database
-from argus.digest import (
-    DigestBuilder,
-    DigestCluster,
-    DigestDocument,
-    SourceCoverage,
-    cluster_observations,
-    with_api_summary,
-    DigestScheduler,
-    adaptive_digest_item_count,
-)
-from argus.events import (
-    EventListItem, EventPage, PersistedEvent, PersistedEventClaim,
-    PersistedEventClaimEvidence, PersistedEventReport,
-)
+from argus.digest import DigestBuilder, DigestCluster, DigestDocument, DigestNote, DigestWindow, SourceCoverage
+from argus.digest_overview import overview_payload, parse_overview
+from argus.digest_schedule import DigestScheduler, with_overview
+from argus.digest_text import MESSAGE_BYTES, phone_message, phone_title
+from argus.models import FeedFetchResult, Observation
+from argus.rules import RuleSet
+from argus.social_topics import DigestTopic
 import test_event_page_consistency as event_fixtures
 
 
 START = 1_788_307_200
 END = START + 86_400
-
-
-def _row(
-    identifier: int,
-    title: str,
-    *,
-    source_id: str,
-    region: str = "CN",
-    topic: str = "policy",
-    importance: int = 4,
-    urgency: int = 3,
-) -> dict[str, Any]:
-    return {
-        "id": identifier,
-        "source_id": source_id,
-        "publisher": source_id,
-        "published_at": START + identifier,
-        "title": title,
-        "summary": f"{title}的详细信息",
-        "url": f"https://example.test/{identifier}",
-        "importance": importance,
-        "urgency": urgency,
-        "relevance": 4,
-        "confidence": 0.8,
-        "region": region,
-        "topic": topic,
-        "source_tier": "primary",
-        "information_type": "announcement",
-        "handling": "digest",
-        "processing_state": "analyzed",
-    }
-
-
-class FakeDigestRepository:
-    def __init__(self, observations: list[dict[str, Any]]) -> None:
-        self.observations = observations
-        self.saved: list[DigestDocument] = []
-
-    def list_digest_observations(
-        self, since: int, until: int, *, source_ids: Sequence[str] | None = None,
-        limit: int = 5000,
-    ) -> list[dict[str, Any]]:
-        return [item for item in self.observations
-                if source_ids is None or item['source_id'] in source_ids][:limit]
-
-    def list_observations(
-        self,
-        since: int,
-        until: int,
-        *,
-        handling: str | None = None,
-        region: str | None = None,
-        limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        return self.observations[:limit]
-
-    def list_source_coverage(
-        self,
-        since: int,
-        until: int,
-        *,
-        source_ids: Sequence[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        return [
-            {"source_id": source_id, "status": "covered", "observation_count": 1}
-            for source_id in (source_ids or ("gov_cn", "news_cn"))
-        ]
-
-    def save_digest(self, digest: DigestDocument) -> DigestDocument:
-        saved = DigestDocument(
-            digest_key=digest.digest_key,
-            version=len(self.saved) + 1,
-            period_start=digest.period_start,
-            period_end=digest.period_end,
-            timezone=digest.timezone,
-            title=digest.title,
-            summary=digest.summary,
-            generation_kind=digest.generation_kind,
-            items=digest.items,
-            coverage=digest.coverage,
-            created_at=digest.created_at,
-        )
-        self.saved.append(saved)
-        return saved
-
-    def publish_digest(self, digest_key: str, version: int, now: int) -> DigestDocument:
-        raise NotImplementedError
-
-    def get_digest(
-        self,
-        digest_key: str,
-        version: int | None = None,
-        *,
-        published_only: bool = False,
-    ) -> DigestDocument | None:
-        return None
-
-    def list_digests(
-        self, *, status: str | None = None, limit: int = 30
-    ) -> list[DigestDocument]:
-        return self.saved[:limit]
-
-
-class DigestDomainTests(unittest.TestCase):
-
-    def test_digest_reads_later_event_pages_after_source_filter(self) -> None:
-        base = PersistedEvent(
-            event_key="base", fingerprint="base", title="事件", summary="摘要",
-            score=4.0, importance=4, urgency=3, relevance=4, confidence=0.9,
-            first_seen_at=START + 1, last_seen_at=START + 1,
-            regions=("EAST_ASIA",), topics=("policy",),
-            created_at=START + 1, updated_at=START + 1,
-        )
-
-        def item(index: int, source_id: str) -> EventListItem:
-            event = replace(base, event_key=f"event-{index}")
-            report = PersistedEventReport(
-                event_key=event.event_key, observation_id=index + 1,
-                source_id=source_id, publisher=source_id, source_tier="primary",
-                relation="primary", match_score=1.0, is_representative=True,
-                published_at=START + 1, title=event.title, summary=event.summary,
-                url=f"https://example.test/{index}", created_at=START + 1,
-            )
-            return EventListItem(event=event, reports=(report,), report_count=1)
-
-        repository = FakeDigestRepository([])
-        calls: list[str | None] = []
-
-        def page_reader(**kwargs: Any) -> EventPage:
-            calls.append(kwargs["cursor"])
-            if kwargs["cursor"] is None:
-                self.assertEqual(1000, kwargs["limit"])
-                return EventPage(tuple(item(index, "other") for index in range(1000)), "next")
-            self.assertEqual("next", kwargs["cursor"])
-            return EventPage((item(1000, "allowed"),), None)
-
-        repository.list_event_page = page_reader  # type: ignore[attr-defined]
-        digest = DigestBuilder(repository, observation_limit=1001).build(
-            digest_key="daily:test", period_start=START, period_end=END,
-            timezone="UTC", created_at=END, source_ids=("allowed",),
-            project_events=False,
-        )
-        self.assertEqual([None, "next"], calls)
-        self.assertEqual(("event-1000",), tuple(cluster.cluster_key for cluster in digest.items))
-
-    def test_event_pool_duplicate_identity_is_recombined_before_selection(self) -> None:
-        event = PersistedEvent(
-            event_key="event-duplicate", fingerprint="fingerprint",
-            title="同一事件", summary="同一事件摘要", score=4.0,
-            importance=4, urgency=3, relevance=4, confidence=0.9,
-            first_seen_at=100, last_seen_at=200,
-            regions=("EAST_ASIA",), topics=("policy",),
-            created_at=100, updated_at=200,
-        )
-
-        def report(observation_id: int, source_id: str, published_at: int) -> PersistedEventReport:
-            return PersistedEventReport(
-                event_key=event.event_key, observation_id=observation_id,
-                source_id=source_id, publisher=source_id, source_tier="primary",
-                relation="primary", match_score=0.95, is_representative=True,
-                published_at=published_at, title="同一事件", summary="摘要",
-                url=f"https://example.test/{observation_id}", created_at=published_at,
-            )
-
-        page_items = (
-            EventListItem(event=event, reports=(report(1, "source-a", 100),), report_count=1),
-            EventListItem(event=event, reports=(report(2, "source-b", 200), report(3, "source-a", 150)), report_count=2),
-        )
-        builder = DigestBuilder(FakeDigestRepository([]))
-        clusters = builder._clusters_from_event_pool(page_items)
-
-        self.assertEqual(1, len(clusters))
-        self.assertEqual(event.event_key, clusters[0].cluster_key)
-        self.assertEqual((1, 2, 3), clusters[0].observation_ids)
-        self.assertEqual(("source-a", "source-b"), clusters[0].source_ids)
-        self.assertEqual(3, len(clusters[0].reports))
-        self.assertEqual(("https://example.test/3", "https://example.test/2"), clusters[0].links)
-        self.assertEqual(clusters, builder._clusters_from_event_pool(tuple(reversed(page_items))))
-
-    def test_event_editorial_exclusion_is_applied_before_digest_selection(self) -> None:
-        event = PersistedEvent(
-            event_key="editorial-excluded", fingerprint="fingerprint",
-            title="被排除事件", summary="摘要", score=5.0,
-            importance=5, urgency=4, relevance=4, confidence=0.9,
-            first_seen_at=100, last_seen_at=200, regions=("EAST_ASIA",),
-            topics=("policy",), created_at=100, updated_at=200,
-        )
-        report = PersistedEventReport(
-            event_key=event.event_key, observation_id=1, source_id="source-a",
-            publisher="source-a", source_tier="primary", relation="primary",
-            match_score=0.95, is_representative=True, published_at=100,
-            title=event.title, summary=event.summary, url="https://example.test/1",
-            created_at=100,
-        )
-        repository = FakeDigestRepository([])
-        repository.get_event_digest_choices = lambda keys: {"editorial-excluded": "exclude"}  # type: ignore[attr-defined]
-        builder = DigestBuilder(repository)
-        self.assertEqual((), builder._clusters_from_event_pool((EventListItem(event=event, reports=(report,), report_count=1),)))
-
-    def _cluster(self, score: float, *, handling: str = "digest", key: str = "x") -> DigestCluster:
-        return DigestCluster(
-            cluster_key=f"{key}-{score}", title="主题", summary="摘要", score=score,
-            importance=3, urgency=2, relevance=3, confidence=0.5,
-            published_at=START, regions=("CN",), topics=("general",),
-            source_ids=("source",), observation_ids=(1,), links=("https://example.test",),
-            handling=handling,
-        )
-
-    def test_adaptive_item_count_scales_with_weighted_signal(self) -> None:
-        quiet = adaptive_digest_item_count([self._cluster(2.0, key=str(i)) for i in range(4)], max_items=50)
-        busy = adaptive_digest_item_count([self._cluster(5.5, key=str(i)) for i in range(20)], max_items=50)
-        self.assertEqual(1, quiet)
-        self.assertEqual(20, busy)
-
-    def test_low_quality_volume_does_not_fill_daily_ceiling(self) -> None:
-        background = [self._cluster(2.0, key=str(index)) for index in range(200)]
-        strong = [self._cluster(4.0, key=str(index)) for index in range(100)]
-        self.assertEqual(1, adaptive_digest_item_count(background, max_items=50))
-        self.assertEqual(30, adaptive_digest_item_count(strong, max_items=50))
-
-    def test_adaptive_item_count_keeps_immediate_events_and_hard_ceiling(self) -> None:
-        clusters = [self._cluster(1.0, handling="immediate", key=str(i)) for i in range(8)]
-        self.assertEqual(8, adaptive_digest_item_count(clusters, max_items=10))
-        self.assertEqual(5, adaptive_digest_item_count(clusters, max_items=5))
-
-    def test_cluster_observations_adaptive_mode_uses_score_based_count(self) -> None:
-        rows = [
-            _row(index, f"独立主题 {index}", source_id=f"source_{index}", topic=f"topic_{index}", importance=2, urgency=1)
-            for index in range(1, 11)
-        ]
-        selected = cluster_observations(rows, max_items=50, adaptive=True)
-        self.assertEqual(9, len(selected))
-
-    def test_clusters_duplicate_reports_and_ranks_regional_interest(self) -> None:
-        rows = [
-            _row(1, "财政部将向八家金融央企增资3600亿元", source_id="mof_cn"),
-            _row(2, "财政部向8家中央金融企业增资3600亿元", source_id="xinhua_cn"),
-            _row(
-                3,
-                "Bank of Japan publishes routine statistics",
-                source_id="boj_jp",
-                region="JP",
-                topic="economy",
-                importance=2,
-                urgency=1,
-            ),
-        ]
-        clusters = cluster_observations(rows)
-        self.assertEqual(2, len(clusters))
-        self.assertEqual((1, 2), clusters[0].observation_ids)
-        self.assertEqual(("mof_cn", "xinhua_cn"), clusters[0].source_ids)
-        self.assertGreater(clusters[0].score, clusters[1].score)
-
-    def test_cluster_keeps_one_representative_link_per_source(self) -> None:
-        rows = [
-            _row(1, "熊本县发布雷电注意报", source_id="jma"),
-            _row(2, "熊本县发布雷电注意报", source_id="jma"),
-            _row(3, "熊本县发布雷电注意报", source_id="local_news"),
-        ]
-
-        cluster = cluster_observations(rows)[0]
-
-        self.assertEqual(("jma", "local_news"), cluster.source_ids)
-        self.assertEqual(3, len(cluster.observation_ids))
-        self.assertEqual(
-            ("https://example.test/2", "https://example.test/3"),
-            cluster.links,
-        )
-
-    def test_builder_uses_repository_ports_and_reports_coverage(self) -> None:
-        repository = FakeDigestRepository(
-            [_row(1, "日本央行维持政策利率不变", source_id="boj_jp", region="JP")]
-        )
-        digest = DigestBuilder(repository).build_and_save(
-            digest_key="daily:2026-09-06",
-            period_start=START,
-            period_end=END,
-            timezone="Asia/Shanghai",
-            created_at=END,
-            source_ids=("boj_jp", "mof_cn"),
-        )
-        self.assertEqual(1, digest.version)
-        self.assertEqual(("boj_jp", "mof_cn"), tuple(item.source_id for item in digest.coverage))
-        self.assertIn("2/2", digest.summary)
-
-    def test_api_polish_creates_new_draft_payload(self) -> None:
-        original = DigestBuilder(FakeDigestRepository([])).build(
-            digest_key="daily:2026-09-06",
-            period_start=START,
-            period_end=END,
-            timezone="Asia/Shanghai",
-            created_at=END,
-        )
-        polished = with_api_summary(original, "  API 生成的摘要  ", created_at=END + 1)
-        self.assertEqual("algorithm", original.generation_kind)
-        self.assertEqual("api", polished.generation_kind)
-        self.assertEqual("API 生成的摘要", polished.summary)
-        self.assertEqual(0, polished.version)
 
 
 class DigestDatabaseTests(unittest.TestCase):
@@ -396,11 +95,16 @@ class DigestDatabaseTests(unittest.TestCase):
         self.assertEqual((42,), current.items[0].observation_ids)
         self.assertEqual("covered", current.coverage[0].status)
 
+    def test_what_the_review_said_is_kept_with_the_entry(self) -> None:
+        note = DigestNote("Original title", "理由", "死亡人数升至42", "旧标题", "claimed", "technology")
+        draft = self._digest()
+        saved = self.database.save_digest(replace(draft, items=(replace(draft.items[0], note=note),)))
+        self.assertEqual(note, saved.items[0].note)
+
     def test_published_event_reports_survive_updates_and_retention(self) -> None:
         report = self.add_report("event-frozen", START + 100, title="Original report")
         draft = DigestBuilder(self.database).build(
-            digest_key="daily:frozen-evidence", period_start=START,
-            period_end=END, timezone="UTC", created_at=END,
+            digest_key="daily:frozen-evidence", window=DigestWindow(START, END), timezone="UTC", created_at=END, title="日报",
         )
         saved = self.database.save_digest(draft)
         published = self.database.publish_digest(saved.digest_key, saved.version, END)
@@ -416,7 +120,7 @@ class DigestDatabaseTests(unittest.TestCase):
         self.assertEqual(published.items[0].reports, self.database.get_digest(
             published.digest_key, published.version,
         ).items[0].reports)
-        ai = self.database.save_digest(with_api_summary(published, "AI summary", created_at=END + 1))
+        ai = self.database.save_digest(with_overview(published, "AI summary", created_at=END + 1))
         ai = self.database.publish_digest(ai.digest_key, ai.version, END + 1)
         self.assertEqual(published.items[0].reports, ai.items[0].reports)
 
@@ -429,88 +133,6 @@ class DigestDatabaseTests(unittest.TestCase):
         self.assertEqual(published.items[0].reports, self.database.get_digest(
             ai.digest_key, ai.version,
         ).items[0].reports)
-
-    def test_digest_facts_freeze_selected_evidence_and_survive_correction_and_cleanup(self) -> None:
-        report = self.add_report("event-facts", START + 100, title="Original report")
-        claim = self.database.save_event_claim(PersistedEventClaim(
-            event_key="event-facts", claim_key="initial", text="Initial official fact",
-            status="active", confidence=0.9, first_seen_at=START + 100,
-            last_seen_at=START + 100, created_at=START + 100, updated_at=START + 100,
-        ))
-        evidence = self.database.save_claim_evidence(PersistedEventClaimEvidence(
-            claim_key="initial", report_id=report.report_id, stance="supports", note="Original proof",
-            created_at=START + 100,
-        ))
-        draft = DigestBuilder(self.database).build(
-            digest_key="daily:frozen-facts", period_start=START,
-            period_end=END, timezone="UTC", created_at=END,
-        )
-        self.assertEqual((claim,), draft.items[0].facts.claims)
-        self.assertEqual((evidence,), draft.items[0].facts.evidence)
-        saved = self.database.save_digest(draft)
-        published = self.database.publish_digest(saved.digest_key, saved.version, END)
-        self.database.save_event_claim(PersistedEventClaim(
-            event_key="event-facts", claim_key="corrected", text="Corrected official fact",
-            status="active", confidence=0.9, first_seen_at=END + 1,
-            last_seen_at=END + 1, created_at=END + 1, updated_at=END + 1,
-            supersedes_claim_key="initial",
-        ))
-        current = self.database.get_digest(published.digest_key, published.version)
-        self.assertEqual(published.items[0].facts, current.items[0].facts)
-        self.assertEqual("active", current.items[0].facts.claims[0].status)
-        ai = self.database.save_digest(with_api_summary(current, "AI summary", created_at=END + 2))
-        self.assertEqual(published.items[0].facts, ai.items[0].facts)
-        self.database.cleanup(END + 3)
-        with self.database.unit_of_work():
-            self.database.connection.execute("DELETE FROM events WHERE event_key='event-facts'")
-        current = self.database.get_digest(published.digest_key, published.version)
-        self.assertEqual(published.items[0].facts, current.items[0].facts)
-        self.assertEqual(published.items[0].reports, current.items[0].reports)
-        retry = self.database.save_digest(with_api_summary(current, "AI retry", created_at=END + 4))
-        self.assertEqual(published.items[0].facts, retry.items[0].facts)
-
-    def test_legacy_digest_does_not_reconstruct_live_facts(self) -> None:
-        report = self.add_report("legacy-event", START + 100, title="Original report")
-        saved = self.database.save_digest(DigestBuilder(self.database).build(
-            digest_key="daily:legacy-facts", period_start=START,
-            period_end=END, timezone="UTC", created_at=END,
-        ))
-        with self.database.unit_of_work():
-            self.database.connection.execute("UPDATE digest_items SET event_facts_json=NULL")
-        self.database.save_event_claim(PersistedEventClaim(
-            event_key="legacy-event", claim_key="late", text="Later fact",
-            status="active", confidence=0.9, first_seen_at=END + 1,
-            last_seen_at=END + 1, created_at=END + 1, updated_at=END + 1,
-        ))
-        self.database.save_claim_evidence(PersistedEventClaimEvidence(
-            claim_key="late", report_id=report.report_id, stance="supports", created_at=END + 1,
-        ))
-        loaded = self.database.get_digest(saved.digest_key, saved.version)
-        self.assertIsNone(loaded.items[0].facts)
-        retry = self.database.save_digest(with_api_summary(loaded, "AI retry", created_at=END + 2))
-        self.assertIsNone(retry.items[0].facts)
-
-    def test_more_than_two_hundred_live_claims_create_bounded_digest_snapshot(self) -> None:
-        report = self.add_report("many-facts", START + 100, title="Official fact report")
-        for index in range(201):
-            key = f"claim-{index}"
-            self.database.save_event_claim(PersistedEventClaim(
-                event_key="many-facts", claim_key=key, text=f"Official fact {index}",
-                status="active", confidence=0.9, first_seen_at=START + 100,
-                last_seen_at=START + 100, created_at=START + 100, updated_at=START + 100,
-            ))
-            self.database.save_claim_evidence(PersistedEventClaimEvidence(
-                claim_key=key, report_id=report.report_id, stance="supports", created_at=START + 100,
-            ))
-        draft = DigestBuilder(self.database).build(
-            digest_key="daily:many-facts", period_start=START,
-            period_end=END, timezone="UTC", created_at=END,
-        )
-        saved = self.database.save_digest(draft)
-        facts = saved.items[0].facts
-        self.assertEqual(200, len(facts.claims))
-        self.assertEqual(200, len(facts.evidence))
-        self.assertTrue(facts.truncated)
 
     def test_source_coverage_distinguishes_quiet_degraded_and_unknown(self) -> None:
         self.database.sync_source_runtime(
@@ -556,28 +178,6 @@ class DigestDatabaseTests(unittest.TestCase):
         self.assertEqual(SCHEMA_VERSION, version)
         self.assertTrue({"digests", "digest_items", "digest_source_coverage"} <= tables)
 
-    def test_daily_scheduler_publishes_and_notifies_idempotently(self) -> None:
-        config = DigestConfig(
-            enabled=True,
-            timezone="Asia/Shanghai",
-            daily_time="20:00",
-            notify=True,
-            public_base_url="https://eos.example.test",
-        )
-        scheduler = DigestScheduler(config, self.database, topic="eos")
-        before = int(datetime(2026, 9, 6, 19, 59, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp())
-        due = int(datetime(2026, 9, 6, 20, 1, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp())
-        catchup = scheduler.process_once(before)
-        self.assertEqual("daily:2026-09-05", catchup.digest_key)
-        first = scheduler.process_once(due)
-        second = scheduler.process_once(due + 60)
-        self.assertIsNotNone(first)
-        self.assertEqual(first, second)
-        self.assertEqual(2, len(self.database.list_digests(status="published")))
-        alerts = self.database.list_alerts()
-        self.assertEqual(2, len(alerts))
-        self.assertIn("daily%3A2026-09-06", alerts[0]["click_url"])
-
     def test_digest_retry_state_and_three_day_failure_threshold_are_idempotent(self) -> None:
         first = self.database.start_digest_retry("daily:2026-09-01", 1, 100, 100 + 18000)
         self.assertEqual(1, first.attempts)
@@ -614,17 +214,6 @@ class DigestDatabaseTests(unittest.TestCase):
         self.database.record_digest_success(now=305)
         self.assertEqual((1, False), self.database.record_digest_failure("daily:2026-09-05", now=306))
 
-    def test_digest_api_budget_is_independent_and_persists_across_reopen(self) -> None:
-        key = "daily:2026-09-06"
-        self.assertTrue(self.database.reserve_digest_api_call(key, limit=5, now=100))
-        self.assertTrue(self.database.reserve_analysis_api_call("2026-09-06", limit=1, now=100))
-        self.assertFalse(self.database.reserve_analysis_api_call("2026-09-06", limit=1, now=101))
-        self.database.close()
-        self.database = Database(self.path)
-        for _ in range(4):
-            self.assertTrue(self.database.reserve_digest_api_call(key, limit=5, now=102))
-        self.assertFalse(self.database.reserve_digest_api_call(key, limit=5, now=102))
-
     def test_schema_fourteen_migrates_to_durable_digest_retry_tables(self) -> None:
         self.database.connection.executescript(
             "DROP TABLE digest_retry_state; DROP TABLE digest_failure_state; "
@@ -641,9 +230,6 @@ class DigestDatabaseTests(unittest.TestCase):
         self.assertTrue(
             {"digest_retry_state", "digest_failure_state", "digest_api_usage"} <= tables
         )
-        self.database.close()
-        self.database = Database(self.path)
-        self.assertTrue(self.database.reserve_digest_api_call("daily:2026-09-06", limit=5, now=100))
 
     def test_expired_digest_retry_can_be_discovered_after_downtime(self) -> None:
         retry = self.database.start_digest_retry("daily:2026-09-06", 1, 100, 18100)
@@ -651,6 +237,225 @@ class DigestDatabaseTests(unittest.TestCase):
         self.database.close()
         self.database = Database(self.path)
         self.assertEqual([retry], self.database.list_expired_digest_retries(18101))
+
+
+ZONE = ZoneInfo("Asia/Shanghai")
+
+
+def moment(day: int, hour: float) -> int:
+    return int(datetime(2026, 12, day, tzinfo=ZONE).timestamp() + hour * 3600)
+
+
+def entry(number: int, *, section: str = "news", title: str = "", reason: str = "影响能源市场", news: str = "") -> DigestCluster:
+    return DigestCluster(
+        cluster_key=f"c{number}", title=title or f"第{number}件大事", summary="", score=4.0, importance=4, urgency=3, relevance=3, confidence=0.8,
+        published_at=100, regions=("US",), topics=("world",), source_ids=("bbc",), observation_ids=(number,), links=(),
+        note=DigestNote(reason=reason, news=news, section=section))
+
+
+def document(items: tuple[DigestCluster, ...], **changes: object) -> DigestDocument:
+    values: dict[str, object] = dict(
+        digest_key="daily:2026-12-28", version=1, period_start=moment(27, 20), period_end=moment(28, 20), timezone="Asia/Shanghai",
+        title="日报 2026-12-28", summary="今天收录 3 条新闻。", generation_kind="algorithm", items=items, coverage=(), created_at=moment(28, 20))
+    return DigestDocument(**{**values, **changes})  # type: ignore[arg-type]
+
+
+class PhoneTextTests(unittest.TestCase):
+    """46 of 99 digests were cut in the middle on the phone, and the title said only "digest"."""
+
+    def test_the_title_is_the_news(self) -> None:
+        self.assertEqual("12月28日日报：第1件大事", phone_title(document((entry(1),))))
+        self.assertEqual("12月28日日报（综述）：第1件大事", phone_title(document((entry(1),)), complete=True))
+        self.assertEqual("12月28日日报：今天没有重要新闻", phone_title(document(())))
+
+    def test_without_a_model_the_leading_entries_are_the_message(self) -> None:
+        items = (*(entry(number) for number in range(1, 11)), *(entry(number, section="technology", title=f"科技{number}") for number in range(11, 14)))
+        text = phone_message(document(items))
+        self.assertTrue(text.startswith("· 第1件大事——影响能源市场\n"))
+        self.assertIn("科技\n· 科技11", text)
+        self.assertTrue(text.endswith("还有 2 条，点开看全文"), text[-60:])
+
+    def test_new_developments_lead(self) -> None:
+        self.assertIn("· 第1件大事——死亡人数升至42", phone_message(document((entry(1, news="死亡人数升至42"),))))
+
+    def test_the_overview_is_shown_without_reference_numbers(self) -> None:
+        topic = DigestTopic(1, "超市用猪肉冒充牛腱子", "", "食品药品", 4, "CN", 50.0, (), "", 1)
+        summary = "今天的主线是央行。\n【日本央行加息】升至31年来最高，日元走强。 [1][2]"
+        text = phone_message(document(tuple(entry(number) for number in range(1, 5)), summary=summary, generation_kind="api", social=(topic,)))
+        self.assertEqual("今天的主线是央行。\n【日本央行加息】升至31年来最高，日元走强。\n\n社会热点\n· 超市用猪肉冒充牛腱子\n\n还有 2 条，点开看全文", text)
+
+    def test_lines_that_do_not_fit_are_left_out_whole(self) -> None:
+        summary = "\n".join(["概括", *(f"【标题{number}】{'内容' * 150} [{number}]" for number in range(1, 9))])
+        text = phone_message(document(tuple(entry(number) for number in range(1, 9)), summary=summary, generation_kind="api"))
+        self.assertLessEqual(len(text.encode()), MESSAGE_BYTES)
+        self.assertTrue(all(line.endswith("内容") for line in text.split("\n") if line.startswith("【")))
+
+
+class OverviewTests(unittest.TestCase):
+    def test_points_become_lines_with_checked_references(self) -> None:
+        answer = '{"lead":"央行主导的一天","points":[{"title":"日本央行加息","text":"升至31年来最高。","refs":[2,1]},{"title":"停火","text":"双方同意停火。","refs":[3]}]}'
+        self.assertEqual("央行主导的一天\n【日本央行加息】升至31年来最高。 [2][1]\n【停火】双方同意停火。 [3]", parse_overview(answer, 3))
+        for broken in ('{"lead":"x","points":[]}', '{"points":[]}', answer.replace("[3]", "[9]"), "no json"):
+            with self.assertRaises(ModelError):
+                parse_overview(broken, 3)
+
+    def test_the_model_is_told_what_matters_and_what_is_known(self) -> None:
+        item = replace(entry(1), note=DigestNote("Original", "理由", "升至42", "旧标题", "claimed"), importance=5)
+        payload = overview_payload(document((item,)))
+        for part in ('"importance":5', '"told":"旧标题"', '"news":"升至42"', '"doubt":"claimed"'):
+            self.assertIn(part, payload)
+
+
+class _Writer:
+    def __init__(self, failures: dict[int, str] | None = None) -> None:
+        self.failures, self.asked = failures or {}, 0
+
+    async def write(self, digest: DigestDocument) -> tuple[str, str]:
+        self.asked += 1
+        if self.asked in self.failures or 0 in self.failures:
+            raise AiUnavailable(self.failures.get(self.asked, self.failures.get(0, "")), "no answer")
+        return "概括\n【标题】内容 [1]", "model-a"
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Database(Path(directory.name) / "state.db")
+        self.addCleanup(self.database.close)
+        self.count = 0
+
+    def arrive(self, title: str, published: int, fetched: int, publisher: str = "FT") -> None:
+        self.count += 1
+        source = publisher.lower()
+        rules = RuleSet(())
+        if not self.database.get_source_state(source).initialized:
+            self.database.record_source_success(source, FeedFetchResult((), None, None), rules, moment(1, 0), "eos")
+        item = Observation(
+            source_id=source, publisher=publisher, dedupe_scope=source, external_id=str(self.count), published_at=datetime.fromtimestamp(published, UTC),
+            title=title, summary="", url=f"https://x.test/{self.count}", attributes={"source_kind": "rss", "source_tier": "secondary"})
+        self.database.record_source_success(source, FeedFetchResult((item,), None, None), rules, fetched, "eos")
+
+    def scheduler(self, writer: _Writer | None = None) -> DigestScheduler:
+        return DigestScheduler(DigestConfig(enabled=True, daily_time="20:00", timezone="Asia/Shanghai"), self.database, topic="eos", writer=writer)
+
+    def run_at(self, scheduler: DigestScheduler, now: int) -> DigestDocument | None:
+        return asyncio.run(scheduler.process_once_async(now))
+
+    def titles(self, day: int) -> list[str]:
+        digest = self.database.get_digest(f"daily:2026-12-{day:02d}", published_only=True)
+        return [item.title for item in digest.items] if digest is not None else []
+
+    def test_one_digest_and_one_message_a_day(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high", moment(28, 11), moment(28, 11.1))
+        scheduler = self.scheduler()
+        self.assertEqual("daily:2026-12-27", self.run_at(scheduler, moment(28, 19)).digest_key)  # type: ignore[union-attr]
+        first = self.run_at(scheduler, moment(28, 20))
+        self.assertEqual(first, self.run_at(scheduler, moment(28, 20.1)))
+        alerts = self.database.list_alerts()
+        self.assertEqual(2, len(alerts))
+        self.assertIn("daily%3A2026-12-28", alerts[0]["click_url"])
+        self.assertIn("Bank of Japan", alerts[0]["title"])
+
+    def test_news_that_arrives_just_after_the_digest_is_in_the_next(self) -> None:
+        """1,254 events in twelve weeks were in no digest at all."""
+        scheduler = self.scheduler()
+        self.arrive("Fed raises rates by 25 basis points", moment(27, 12), moment(27, 12.1))
+        self.run_at(scheduler, moment(27, 20))
+        self.arrive("China investigates Politburo member Chen Jining", moment(27, 19.9), moment(27, 20.2))
+        self.run_at(scheduler, moment(28, 20))
+        self.assertEqual(["Fed raises rates by 25 basis points"], self.titles(27))
+        self.assertEqual(["China investigates Politburo member Chen Jining"], self.titles(28))
+
+    def test_days_without_service_are_not_lost(self) -> None:
+        self.run_at(self.scheduler(), moment(24, 20))
+        self.arrive("Bank of Japan raises rates to 31-year high", moment(25, 15), moment(25, 15.1))
+        self.run_at(self.scheduler(), moment(27, 21))
+        self.assertEqual([], self.titles(26))
+        self.assertEqual(["Bank of Japan raises rates to 31-year high"], self.titles(27))
+
+    def test_after_a_start_the_sources_go_first(self) -> None:
+        scheduler = self.scheduler()
+        scheduler.collected = lambda: False
+        self.assertIsNone(self.run_at(scheduler, moment(28, 21)))
+        self.assertIsNotNone(self.run_at(scheduler, moment(28, 21) + 600), "but not for ever")
+
+    def test_yesterdays_entry_needs_something_new(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high", moment(27, 11), moment(27, 11.1))
+        self.run_at(self.scheduler(), moment(27, 20))
+        key = self.database.get_digest("daily:2026-12-27", published_only=True).items[0].cluster_key  # type: ignore[union-attr]
+        self.arrive("Bank of Japan raises rates to 31-year high, yen gains", moment(28, 9), moment(28, 9.1), "CNA")
+        window = DigestWindow(moment(27, 20), moment(28, 20))
+        builder = self.scheduler().builder
+        builder.projector.project_pending(now=moment(28, 9.2))
+
+        def judged(change: int, news: str) -> list[str]:
+            self.database.attention.save_judgements(
+                {key: EventJudgement(4, False, "日本央行加息后日元走强", "影响全球资金", news, change)}, counts={}, model="m", prompt_version=2, now=moment(28, 10))
+            return [item.title for item in builder.select("daily:2026-12-28", window)]
+
+        self.assertEqual([], judged(0, ""))
+        self.assertEqual(["日本央行加息后日元走强"], judged(2, "日元升至一年最高"))
+        chosen = builder.select("daily:2026-12-28", window)[0]
+        assert chosen.note is not None
+        self.assertEqual(("日元升至一年最高", "Bank of Japan raises rates to 31-year high"), (chosen.note.news, chosen.note.told))
+
+    def test_a_headline_from_an_earlier_day_is_not_printed_over_new_reports(self) -> None:
+        """Three digests in a row said 18 dead while the reports said 18, 33 and 42."""
+        self.arrive("Death toll in India coal mine blast rises to 18", moment(27, 11), moment(27, 11.1))
+        builder = self.scheduler().builder
+        builder.projector.project_pending(now=moment(27, 12))
+        key = self.database.list_event_page(since=moment(27, 0), until=moment(28, 0)).items[0].event.event_key
+        self.database.attention.save_judgements(
+            {key: EventJudgement(5, True, "印度煤矿爆炸18死", "重大伤亡")}, counts={}, model="m", prompt_version=2, now=moment(27, 12))
+        self.arrive("Death toll in India coal mine blast rises to 42", moment(28, 11), moment(28, 11.1), "CNA")
+        builder.projector.project_pending(now=moment(28, 12))
+        self.assertEqual(["Death toll in India coal mine blast rises to 42"],
+                         [item.title for item in builder.select("daily:2026-12-28", DigestWindow(moment(27, 20), moment(28, 20)))])
+
+    def test_the_overview_follows_when_the_gateway_answers_again(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high", moment(28, 11), moment(28, 11.1))
+        writer = _Writer({1: "quota", 2: "network"})
+        scheduler = self.scheduler(writer)
+        for minute in range(0, 40):
+            self.run_at(scheduler, moment(28, 20) + minute * 60)
+        self.assertEqual(3, writer.asked, "twenty minutes, not two hours")
+        titles = [str(row["title"]) for row in self.database.list_alerts()][::-1]
+        self.assertEqual(["12月28日日报：Bank of Japan raises rates to 31-year high"[:60], "12月28日日报（综述）：Bank of Japan raises rates to 31-year high"[:60]], titles)
+        self.assertEqual("succeeded", self.database.get_digest_retry("daily:2026-12-28").status)  # type: ignore[union-attr]
+
+    def test_unusable_answers_cost_attempts_and_end(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high", moment(28, 11), moment(28, 11.1))
+        writer = _Writer({0: "output"})
+        scheduler = self.scheduler(writer)
+        for minute in range(0, 330, 5):
+            self.run_at(scheduler, moment(28, 20) + minute * 60)
+        self.assertEqual(4, writer.asked)
+        self.assertEqual("failed", self.database.get_digest_retry("daily:2026-12-28").status)  # type: ignore[union-attr]
+
+    def test_a_broken_review_does_not_stop_the_digest(self) -> None:
+        self.arrive("Bank of Japan raises rates to 31-year high", moment(28, 11), moment(28, 11.1))
+        scheduler = self.scheduler()
+
+        async def broken(*_: object) -> None:
+            raise TypeError("defect")
+
+        scheduler.event_reviewer = broken
+        self.assertIsNotNone(self.run_at(scheduler, moment(28, 20)))
+
+    def test_a_digest_that_cannot_be_written_is_reported_once(self) -> None:
+        scheduler = self.scheduler()
+        scheduler.builder.build = lambda **_: (_ for _ in ()).throw(RuntimeError("password=SECRET"))  # type: ignore[method-assign]
+        for minute in range(0, 60, 10):
+            with self.assertRaises(RuntimeError):
+                self.run_at(scheduler, moment(28, 20) + minute * 60)
+        self.assertEqual(["今天的日报还没有写出来"], [str(row["title"]) for row in self.database.list_alerts()])
+        run = self.database.get_digest_run("daily:2026-12-28", now=moment(28, 21))
+        assert run is not None
+        self.assertEqual("preparation_failed", run["state"])
+        self.assertNotIn("SECRET", str(run))
+        self.run_at(self.scheduler(), moment(28, 21))
+        self.assertIsNone(self.database.get_digest_run("daily:2026-12-28", now=moment(28, 21))["preparation"])  # type: ignore[index]
 
 
 if __name__ == "__main__":

@@ -64,6 +64,8 @@ class AlertCandidate:
     # {"label", "url"} opens a page, with "method" it is sent in the background.
     event_key: str | None = None
     actions: tuple[Mapping[str, str], ...] = ()
+    # Grave enough to ring during the quiet hours.
+    wakes: bool = False
 
 
 @dataclass(frozen=True, slots=True)

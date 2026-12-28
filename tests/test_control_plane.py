@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import ast
-import inspect
 import queue
 import tempfile
 import threading
@@ -19,8 +17,7 @@ from argus.database import Database, read_active_config
 from argus.digest import DigestCluster, DigestDocument, SourceCoverage
 from argus.event_pool import EventPoolProjector
 from argus.manual_events import ManualEventSpec
-from argus.persistence import ControlPlaneRepository, RevisionConflictError, RuntimeRepository
-from argus.service import ArgusService
+from argus.persistence import RevisionConflictError
 
 
 def source(identifier: str = "test_feed") -> dict:
@@ -55,23 +52,6 @@ class ControlPlaneTests(unittest.TestCase):
     def test_committed_notifications_use_full_wal_durability(self) -> None:
         self.assertEqual("wal", self.database.connection.execute("PRAGMA journal_mode").fetchone()[0])
         self.assertEqual(2, self.database.connection.execute("PRAGMA synchronous").fetchone()[0])
-
-    def test_engine_repository_declares_every_persistence_dependency(self) -> None:
-        tree = ast.parse(inspect.getsource(ArgusService))
-        calls = {
-            node.attr for node in ast.walk(tree)
-            if isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Attribute)
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id == "self" and node.value.attr == "database"
-        }
-        self.assertTrue(calls)
-        self.assertEqual(set(), calls - set(dir(RuntimeRepository)))
-        self.assertIsInstance(self.database, RuntimeRepository)
-        self.assertIsInstance(self.database, ControlPlaneRepository)
-        self.assertFalse(hasattr(ControlPlaneRepository, "claim_due_alert"))
-        self.assertFalse(hasattr(ControlPlaneRepository, "save_digest"))
-        self.assertTrue(hasattr(ControlPlaneRepository, "list_digests"))
 
     def test_readonly_config_lookup_does_not_create_or_migrate_database(self) -> None:
         missing = self.root / "missing" / "state.db"
@@ -324,23 +304,6 @@ class ControlPlaneHTTPTests(unittest.TestCase):
         status, _ = self.request("/api/jobs/" + payload["job"]["id"], headers={"Authorization": "invalid"})
         self.assertEqual(401, status)
         self.assertEqual(400, self.request("/api/outbox?limit=invalid")[0])
-
-    def test_prompt_catalog_is_authenticated_and_versioned(self) -> None:
-        status, payload = self.request("/api/prompts")
-        self.assertEqual(200, status)
-        self.assertEqual(
-            {("digest", 4), ("digest", 3), ("digest", 2), ("digest", 1), ("triage", 1)},
-            {(item["prompt_id"], item["version"]) for item in payload["prompts"]},
-        )
-        status, payload = self.request(
-            "/api/prompts",
-            {"prompt_id": "triage", "version": 2, "system_text": "Return JSON only."},
-            method="POST",
-        )
-        self.assertEqual(200, status)
-        self.assertEqual(2, payload["saved"]["version"])
-        status, _ = self.request("/api/prompts", headers={"Authorization": "invalid"})
-        self.assertEqual(401, status)
 
     def test_analysis_policy_has_dedicated_revisioned_endpoint(self) -> None:
         policy = {

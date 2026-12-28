@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from argus.event_clustering import reports_conflict
 from argus.event_identity import (
     event_occurrences_compatible, identify_event_occurrence, identify_semantic_event,
     identify_weather_event,
@@ -155,10 +156,32 @@ class EventIdentityTests(unittest.TestCase):
         instant = 1_789_581_600
         self.assertTrue(raised.compatible(official, instant, instant + 60))
         self.assertFalse(raised.compatible(cut, instant, instant + 60))
-        self.assertFalse(raised.compatible(raised, instant, instant + 21601))
-        self.assertFalse(raised.compatible(raised, instant, instant + 86400))
+        # The preview of the morning, the decision and the next day's reports are one event.
+        self.assertTrue(raised.compatible(raised, instant, instant + 86400))
+        self.assertFalse(raised.compatible(raised, instant, instant + 40 * 3600))
         self.assertNotEqual(raised.notification_key(instant), official.notification_key(instant))
         self.assertNotEqual(raised.notification_key(instant), cut.notification_key(instant))
+
+    def test_talk_about_a_decision_is_not_the_decision(self) -> None:
+        """41 of 110 headlines recognised in 90 days were demands, polls or opinions."""
+        for title in ("Trump Demands Fed Governors Cut Rates", "BOJ to raise rates to 1.50% in December: Reuters poll", "Bank of Japan to raise rates to 31-year high",
+                      "Fed poised to cut interest rates", "Fed should cut rates, says Bessent"):
+            self.assertIsNone(identify_semantic_event(title), title)
+        self.assertIsNotNone(identify_semantic_event("BOJ Raises Rates, Capping 2026 With Most Hikes Since 1989"))
+
+    def test_two_networks_number_one_earthquake_each_for_itself(self) -> None:
+        """Ten of 51 earthquakes, the largest among them, were stored as two events."""
+        def quake(identifier: str, at: int) -> dict[str, object]:
+            return {"source_id": "usgs_earthquakes_significant_month", "external_id": f"urn:earthquake-usgs-gov:{identifier}", "title": "M 8.0 - Panama", "published_at": at}
+        self.assertFalse(reports_conflict(quake("us:7000abcd", 1000), quake("pt:26282001", 1030)))
+        self.assertTrue(reports_conflict(quake("us:7000abcd", 1000), quake("us:7000abce", 5000)))
+
+    def test_ministries_conflict_only_between_named_countries(self) -> None:
+        def item(title: str, region: str) -> dict[str, object]:
+            return {"title": title, "region": region, "published_at": 100}
+        same = item("Treasury Department sanctions Russian oil firms", "GLOBAL")
+        self.assertFalse(reports_conflict(same, same))
+        self.assertTrue(reports_conflict(item("Japan's Ministry of Finance intervenes", "JP"), item("China's Ministry of Finance issues bonds", "CN")))
 
 
 if __name__ == "__main__":

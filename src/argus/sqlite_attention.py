@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from .analysis import NEWS_SOURCE_KINDS, InformationAnalysis
 from .attention import AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush
 from .models import AlertCandidate
+from .news_assessment import KIND_DATA, KIND_EVENT
+from .triage import KEPT_SALIENCE, REVIEWED_SALIENCE, Grade, Headline
 
 if TYPE_CHECKING:
     from .database import Database
@@ -144,6 +146,42 @@ class SQLiteAttention:
                 "UPDATE observations SET importance=?,urgency=?,topic=?,handling=?,salience=?,"
                 "assessment_json=json_patch(COALESCE(assessment_json,'{}'),COALESCE(?,'{}')) WHERE id=?", updates)
         return len(updates)
+
+    # --- first look at headlines -------------------------------------------------
+    def list_untriaged(self, *, since: int, limit: int) -> list[Headline]:
+        """Newest first: in a backlog the latest news matters most."""
+        return [Headline(int(row["id"]), str(row["publisher"]), str(row["title"])) for row in self.connection.execute(
+            "SELECT id,publisher,title FROM observations INDEXED BY observations_fetched_idx WHERE fetched_at>=? AND triage IS NULL "
+            "AND salience IS NOT NULL AND published_at>=? AND COALESCE(json_extract(assessment_json,'$.baseline'),0)=0 "
+            "AND COALESCE(json_extract(attributes_json,'$.notification_eligible'),1)!=0 ORDER BY id DESC LIMIT ?", (since, since - 86400, limit))]
+
+    def save_grades(self, grades: Mapping[int, Grade], *, now: int) -> list[str]:
+        """Record the grades and let the good ones in; returns the events that
+        already hold such a report and should be decided again."""
+        lifted: list[int] = []
+        with self.database.unit_of_work():
+            for identifier, grade in grades.items():
+                floor = REVIEWED_SALIENCE if grade.value >= 4 else KEPT_SALIENCE if grade.value == 3 else 0.0
+                row = self.connection.execute("SELECT salience,handling,assessment_json FROM observations WHERE id=?", (identifier,)).fetchone()
+                if row is None:
+                    continue
+                details = decode_assessment(row["assessment_json"])
+                higher = grade.value >= 3 and float(row["salience"] or 0.0) < floor
+                # The rules read "after", "sees" and "demand" as talk about the future.
+                happened = grade.value >= 4 and grade.happened and (
+                    details.get("realized") is False or details.get("kind") not in {KIND_EVENT, KIND_DATA})
+                if happened:
+                    details.update(kind=KIND_EVENT, realized=True)
+                if higher or happened:
+                    details["reasons"] = [*details.get("reasons", ()), "AI 初筛认为重要"][-8:] if grade.value >= 4 else details.get("reasons", [])
+                    lifted.append(identifier)
+                self.connection.execute(
+                    "UPDATE observations SET triage=?,salience=MAX(salience,?),handling=CASE WHEN handling='archive' AND ? THEN 'digest' "
+                    "ELSE handling END,assessment_json=? WHERE id=?",
+                    (grade.value, floor, int(grade.value >= 3), json.dumps(details, ensure_ascii=False, separators=(",", ":")), identifier))
+        return [str(row[0]) for row in self.connection.execute(
+            "SELECT DISTINCT e.event_key FROM event_reports r JOIN events e ON e.id=r.event_id "
+            "WHERE r.observation_id IN (SELECT value FROM json_each(?))", (json.dumps(lifted),))]
 
     # --- event pool support ---------------------------------------------------
     def list_recent_event_reports(self, since: int, *, after_id: int = 0, limit: int = 20000) -> list[dict[str, Any]]:
@@ -313,13 +351,27 @@ class SQLiteAttention:
             "UPDATE observations SET assessment_json=json_set(COALESCE(assessment_json,'{}'),'$.rule_hint',?) WHERE id=?",
             (rule_id, observation_id))
 
-    def list_recent_pushes(self, since: int) -> list[RecentPush]:
+    def list_recent_pushes(self, since: int, *, event_key: str | None = None) -> list[RecentPush]:
         return [RecentPush(str(row["event_key"]), int(row["last_push_at"]), float(row["push_score"] or 0.0), 0.0,
                            float(row["push_salience"] or 60.0), max(1, int(row["times"])))
                 for row in self.connection.execute(
                     "SELECT e.event_key,a.last_push_at,a.push_score,a.push_salience,(SELECT COUNT(*) FROM alerts x WHERE x.event_key=e.event_key "
                     "AND x.created_at>=a.last_push_at-86400) AS times FROM event_attention a JOIN events e ON e.id=a.event_id "
-                    "WHERE a.last_push_at>=? ORDER BY a.last_push_at DESC LIMIT 200", (since,))]
+                    "WHERE a.last_push_at>=? AND (? IS NULL OR e.event_key=?) ORDER BY a.last_push_at DESC LIMIT 200",
+                    (since, event_key, event_key))]
+
+    def last_push(self, event_key: str) -> RecentPush | None:
+        """The event's own latest push, however long ago: it is still known."""
+        return next((push for push in self.list_recent_pushes(0, event_key=event_key)), None)
+
+    def told_recently(self, since: int, *, limit: int = 24) -> list[tuple[str, int, str]]:
+        """What was pushed lately, newest first, one line per event."""
+        rows: dict[str, tuple[str, int, str]] = {}
+        for row in self.connection.execute(
+                "SELECT event_key,created_at,title FROM alerts WHERE event_key IS NOT NULL AND created_at>=? "
+                "AND status IN ('pending','sending','delivered') ORDER BY created_at DESC", (since,)):
+            rows.setdefault(str(row[0]), (str(row[0]), int(row[1]), str(row[2]).removeprefix("续报：")))
+        return list(rows.values())[:limit]
 
     def direct_alert(self, event_key: str, since: int) -> RecentPush | None:
         """A subscription rule may already have told the reader about this event."""
@@ -347,7 +399,7 @@ class SQLiteAttention:
                     rule_id=ATTENTION_RULE_ID, dedupe_key=f"attention:{event_key}:{pushes + 1}", title=title, message=message,
                     priority=decision.priority, tags=("rotating_light",) if decision.priority >= 5 else ("newspaper",),
                     click_url=event_url or decision.headline.url, topic=topic, confidence=min(1.0, decision.score / 100.0),
-                    evidence=decision.reasons, incident_key=f"attention:{event_key}", category="news", event_key=event_key,
+                    evidence=decision.reasons, incident_key=f"attention:{event_key}", category="news", event_key=event_key, wakes=decision.wakes,
                 )
                 if not self.database._insert_alert(candidate, decision.headline.observation_id, now):
                     return None
@@ -418,13 +470,14 @@ class SQLiteAttention:
                 reports, publishers, strongest = counts.get(key, (1, 1, 0.0))
                 self.connection.execute(
                     "INSERT INTO event_judgements(event_id,importance,interrupt,headline_zh,reason_zh,model,prompt_version,report_count,"
-                    "publishers,strongest,judged_at,news_zh,change,certainty) SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,? FROM events WHERE event_key=? "
+                    "publishers,strongest,judged_at,news_zh,change,certainty,same_as,wake) SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM events WHERE event_key=? "
                     "ON CONFLICT(event_id) DO UPDATE SET news_zh=excluded.news_zh,change=excluded.change,certainty=excluded.certainty,"
+                    "same_as=excluded.same_as,wake=excluded.wake,"
                     "importance=excluded.importance,interrupt=excluded.interrupt,headline_zh=excluded.headline_zh,reason_zh=excluded.reason_zh,"
                     "model=excluded.model,prompt_version=excluded.prompt_version,report_count=excluded.report_count,"
                     "publishers=excluded.publishers,strongest=excluded.strongest,judged_at=excluded.judged_at",
                     (item.importance, int(item.interrupt), item.headline_zh, item.reason_zh, model, prompt_version, reports,
-                     publishers, strongest, now, item.news_zh, item.change, item.certainty, key))
+                     publishers, strongest, now, item.news_zh, item.change, item.certainty, item.same_as, int(item.wake), key))
 
     def get_judgements(self, event_keys: Sequence[str]) -> dict[str, StoredJudgement]:
         rows = self.connection.execute(
@@ -432,7 +485,7 @@ class SQLiteAttention:
             "WHERE e.event_key IN (SELECT value FROM json_each(?))", (json.dumps(list(event_keys)),))
         return {str(row["event_key"]): StoredJudgement(
             EventJudgement(int(row["importance"]), bool(row["interrupt"]), str(row["headline_zh"]), str(row["reason_zh"]),
-                           str(row["news_zh"]), int(row["change"]), str(row["certainty"])),
+                           str(row["news_zh"]), int(row["change"]), str(row["certainty"]), row["same_as"], bool(row["wake"])),
             int(row["report_count"]), int(row["publishers"]), int(row["judged_at"]), float(row["strongest"])) for row in rows}
 
     # --- reader feedback ---------------------------------------------------------------

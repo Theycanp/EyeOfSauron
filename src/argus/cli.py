@@ -12,21 +12,13 @@ from pathlib import Path
 from .config import ConfigError, load_config
 from .adapters import AdapterError, build_collector
 from .admin import ManagedConfigStore, serve
-from .analysis_orchestrator import AnalysisOrchestrator
 from .database import Database, read_active_config
 from .content import PublicDocumentFetcher
-from .digest import DigestScheduler
-from .digest_analysis import RoutedDigestSummarizer
-from .model_analyzers import (
-    AnalyzerSettings,
-    FailoverAnalyzer,
-    LocalModelAnalyzer,
-    OpenAICompatibleAnalyzer,
-)
+from .digest_overview import OverviewWriter
+from .digest_schedule import DigestScheduler
 from .notifier import DEFAULT_NOTIFIER_REGISTRY, NotifyError
 from .open_meteo import OpenMeteoProvider
 from .qweather import QWeatherProvider
-from .prompts import PromptTemplate
 from .ai_gateway import ModelRouter, OpenAICompatibleGateway
 from .ai_models import DEFAULT_CHAINS, TASK_DIGEST, digest_chain
 from .rules import RuleSet
@@ -81,64 +73,6 @@ def _build_service(
         )
         if config.ntfy.enabled else None
     )
-    analysis_orchestrator = None
-    if config.analysis.enabled:
-        stored_prompt = database.get_prompt(
-            config.analysis.prompt_id, config.analysis.prompt_version
-        )
-        if stored_prompt is None:
-            raise ConfigError(
-                "configured analysis prompt version does not exist: "
-                f"{config.analysis.prompt_id}@{config.analysis.prompt_version}"
-            )
-        prompt = PromptTemplate(
-            str(stored_prompt["prompt_id"]),
-            int(stored_prompt["version"]),
-            str(stored_prompt["system_text"]),
-        )
-        common = {
-            "timeout_seconds": config.analysis.timeout_seconds,
-            "max_input_chars": config.analysis.max_input_chars,
-            "max_response_bytes": config.analysis.max_response_bytes,
-            "max_tokens": config.analysis.max_tokens,
-            "prompt_id": config.analysis.prompt_id,
-            "prompt_version": config.analysis.prompt_version,
-        }
-        def build_models(model: str, fallbacks: tuple[str, ...], *, local: bool,
-                         prompt_template: PromptTemplate, prompt_common: dict[str, object]):
-            models = tuple(dict.fromkeys((model, *fallbacks)))
-            clients = []
-            for candidate in models:
-                settings = AnalyzerSettings(
-                    config.analysis.local_base_url if local else config.analysis.api_base_url,
-                    candidate,
-                    **prompt_common,
-                )
-                clients.append(
-                    LocalModelAnalyzer(settings, prompt=prompt_template)
-                    if local else OpenAICompatibleAnalyzer(
-                        settings, api_key_env=config.analysis.api_key_env, prompt=prompt_template
-                    )
-                )
-            return clients[0] if len(clients) == 1 else FailoverAnalyzer(clients)
-
-        local_analyzer = (
-            build_models(config.analysis.local_model, config.analysis.local_model_fallbacks,
-                         local=True, prompt_template=prompt, prompt_common=common)
-            if config.analysis.local_enabled else None
-        )
-        api_analyzer = (
-            build_models(config.analysis.api_model, config.analysis.api_model_fallbacks,
-                         local=False, prompt_template=prompt, prompt_common=common)
-            if config.analysis.api_enabled else None
-        )
-        analysis_orchestrator = AnalysisOrchestrator(
-            config.analysis,
-            database,
-            coverage=lambda: database.coverage_model,
-            local_analyzer=local_analyzer,
-            api_analyzer=api_analyzer,
-        )
     model_router = None
     if config.analysis.enabled and config.analysis.api_enabled and config.analysis.api_model:
         # Building the client costs nothing; the AI page decides what runs.
@@ -147,23 +81,6 @@ def _build_service(
             database.ai,
             defaults={**DEFAULT_CHAINS, TASK_DIGEST: digest_chain((config.analysis.api_model, *config.analysis.api_model_fallbacks))},
         )
-    summarizer = None
-    if config.digest.enabled and config.digest.api_summary and model_router is not None:
-        stored_digest_prompt = database.get_prompt(config.digest.prompt_id, config.digest.prompt_version)
-        if stored_digest_prompt is None:
-            raise ConfigError("configured digest prompt version does not exist")
-        digest_prompt = PromptTemplate(
-            str(stored_digest_prompt['prompt_id']), int(stored_digest_prompt['version']),
-            str(stored_digest_prompt['system_text']),
-        )
-        summarizer = RoutedDigestSummarizer(
-            model_router,
-            AnalyzerSettings(
-                config.analysis.api_base_url, config.analysis.api_model, timeout_seconds=config.analysis.timeout_seconds,
-                max_input_chars=config.analysis.max_input_chars, max_response_bytes=config.analysis.max_response_bytes,
-                max_tokens=config.analysis.max_tokens, prompt_id=config.digest.prompt_id,
-                prompt_version=config.digest.prompt_version,
-            ), digest_prompt)
     digest_scheduler = (
         DigestScheduler(
             config.digest,
@@ -171,9 +88,7 @@ def _build_service(
             topic=config.ntfy.default_topic,
             source_ids=[source.id for source in config.sources if source.enabled],
             region_weights=config.analysis.region_weights,
-            summarizer=summarizer,
-            daily_api_budget=config.analysis.daily_api_budget,
-            send_full_text=config.analysis.send_full_text,
+            writer=OverviewWriter(model_router) if config.digest.api_summary and model_router is not None else None,
         )
         if config.digest.enabled else None
     )
@@ -184,7 +99,6 @@ def _build_service(
         rules,
         notifier,
         config_revision=config_revision,
-        analysis_orchestrator=analysis_orchestrator,
         digest_scheduler=digest_scheduler,
         content_fetcher=PublicDocumentFetcher(),
         weather_provider=OpenMeteoProvider(),

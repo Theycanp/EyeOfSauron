@@ -20,18 +20,17 @@ from .ai_gateway import ModelRouter
 from .ai_models import AiUnavailable, ModelError
 from .ai_trial import run_trial
 from .analysis import NEWS_SOURCE_KINDS, analyze_observation
-from .analysis_orchestrator import AnalysisOrchestrator
 from .attention_engine import AttentionEngine
 from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from .content import ContentFetchError, PublicDocumentFetcher
 from .delivery import CHANNEL_FAULTS, CHANNEL_RETRY_SECONDS, late_note
-from .digest import DigestScheduler
+from .digest_schedule import DigestScheduler
 from .event_judge import EventJudge, RoutedEventJudge
 from .event_linker import EventLinker, RoutedLinkJudge
 from .event_pool import EventPoolProjector
 from .hot_boards import BOARD_FORMATS
 from .social_topics import BATCH as SOCIAL_BATCH, SocialDesk
-from .event_fact_projection import EventFactProjector
+from .triage import BATCH as TRIAGE_BATCH, HeadlineTriage
 from .config import AppConfig, parse_source_config
 from .persistence import RuntimeRepository
 from .models import FeedFetchResult, Observation, SourceState
@@ -128,7 +127,6 @@ class ArgusService:
         rules: RuleSet,
         notifier: Notifier | None,
         config_revision: int | None = None,
-        analysis_orchestrator: AnalysisOrchestrator | None = None,
         digest_scheduler: DigestScheduler | None = None,
         content_fetcher: PublicDocumentFetcher | None = None,
         weather_provider: ForecastSource | None = None,
@@ -143,7 +141,6 @@ class ArgusService:
         self.notifier = notifier
         self.stop_event = asyncio.Event()
         self.config_revision = config_revision
-        self.analysis_orchestrator = analysis_orchestrator
         self.digest_scheduler = digest_scheduler
         self.event_pool = EventPoolProjector(database)
         self.attention = AttentionEngine(
@@ -152,6 +149,7 @@ class ArgusService:
                 model_router, reader_says=database.attention.recent_opinions,
                 clock=lambda: datetime.now(database.zone).strftime("%m-%d %H:%M")) if model_router is not None else None))
         self.model_router = model_router
+        self.triage = HeadlineTriage(database.attention, model_router)
         self.social_desk = SocialDesk(
             database.social, model_router, link_judge=RoutedLinkJudge(model_router) if model_router is not None else None)
         self.event_linker = EventLinker(
@@ -162,7 +160,7 @@ class ArgusService:
             digest_scheduler.builder.projector = self.event_pool
             digest_scheduler.event_reviewer = self.attention.review_digest_window
             digest_scheduler.item_reviewer = self.attention.review_digest_events
-        self.event_facts = EventFactProjector(database)
+            digest_scheduler.collected = self._sources_asked
         self.content_fetcher = content_fetcher
         base_url = config.admin.public_base_url or config.digest.public_base_url
         self.weather = WeatherEngine(
@@ -170,6 +168,7 @@ class ArgusService:
             click_url=f"{base_url}/#/weather" if base_url else "", stop=self.stop_event,
         ) if weather_provider is not None else None
         self.instance_id = uuid.uuid4().hex
+        self._started_at = now_epoch()
         self._source_slots = asyncio.Semaphore(config.service.max_source_concurrency)
         self._local_source_slots = asyncio.Semaphore(1)
         self._jitter = random.SystemRandom()
@@ -484,18 +483,6 @@ class ArgusService:
             except TimeoutError:
                 pass
 
-    async def _analysis_loop(self) -> None:
-        assert self.analysis_orchestrator is not None
-        while not self.stop_event.is_set():
-            processed = await self.analysis_orchestrator.process_once()
-            if processed:
-                LOGGER.info("analysis_batch_processed count=%d", processed)
-                continue
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=2.0)
-            except TimeoutError:
-                pass
-
     async def _digest_loop(self) -> None:
         assert self.digest_scheduler is not None
         while not self.stop_event.is_set():
@@ -551,24 +538,6 @@ class ArgusService:
             delay = 0.0 if projected else 10.0
             try:
                 await asyncio.wait_for(self.stop_event.wait(), timeout=delay)
-            except TimeoutError:
-                pass
-
-    async def _event_fact_loop(self) -> None:
-        while not self.stop_event.is_set():
-            processed = 0
-            try:
-                for _ in range(10):
-                    if self.stop_event.is_set() or not self.event_facts.process_once(now_epoch()):
-                        break
-                    processed += 1
-                    await asyncio.sleep(0)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("event_fact_worker_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=1.0 if processed else 10.0)
             except TimeoutError:
                 pass
 
@@ -675,6 +644,34 @@ class ArgusService:
                 raise
             except Exception as exc:
                 LOGGER.error("rolling_review_failed error=%s", sanitize_error(exc))
+
+    def _sources_asked(self) -> bool:
+        """Whether most sources were polled since this start; the digest of a
+        day that ended while EOS was off waits for them."""
+        states = [self.database.get_source_state(source_id).last_attempt_at or 0 for source_id in self._news_source_ids()]
+        return sum(at >= self._started_at for at in states) >= 0.8 * len(states)
+
+    async def triage_once(self, now: int) -> int:
+        """Let a model grade new headlines, so that no wording is unknown."""
+        if not self.database.ai.load_settings()[0].triage_headlines:
+            return 0
+        graded, grown = await self.triage.process_once(now)
+        self.event_linker.remember(grown, now)
+        return graded
+
+    async def _triage_loop(self) -> None:
+        while not self.stop_event.is_set():
+            graded = 0
+            try:
+                graded = await self.triage_once(now_epoch())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.error("triage_worker_failed error=%s", sanitize_error(exc))
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=1.0 if graded >= TRIAGE_BATCH else 30.0)
+            except TimeoutError:
+                pass
 
     async def _social_loop(self) -> None:
         """Sort new hot-list topics into matters of public concern and the rest."""
@@ -919,16 +916,14 @@ class ArgusService:
                 group.create_task(self._reminder_loop(), name="reminders")
                 if self.content_fetcher is not None:
                     group.create_task(self._content_fetch_loop(), name="content-fetch")
-                if self.analysis_orchestrator is not None:
-                    group.create_task(self._analysis_loop(), name="analysis")
                 if self.digest_scheduler is not None:
                     group.create_task(self._digest_loop(), name="digest")
                 group.create_task(self._maintenance_loop(), name="maintenance")
                 group.create_task(self._event_pool_loop(), name="event-pool")
-                group.create_task(self._event_fact_loop(), name="event-facts")
                 group.create_task(self._attention_loop(), name="attention")
                 group.create_task(self._news_quality_loop(), name="news-quality")
                 group.create_task(self._social_loop(), name="social-topics")
+                group.create_task(self._triage_loop(), name="triage")
                 group.create_task(self._rolling_review_loop(), name="rolling-review")
                 if self.model_router is not None:
                     group.create_task(self._model_loop(), name="ai-models")
@@ -961,8 +956,6 @@ class ArgusService:
         grown = self.event_linker.grown()
         await self.attention.process_once(also=grown)
         self.event_linker.settle_grown(grown)
-        if self.analysis_orchestrator is not None:
-            await self.analysis_orchestrator.process_once()
         while await self.process_content_fetch_once():
             pass
         if self.digest_scheduler is not None:

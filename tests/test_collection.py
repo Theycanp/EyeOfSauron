@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -145,15 +144,6 @@ class FirstPollTests(unittest.TestCase):
         rows = dict(self.database.connection.execute("SELECT external_id,handling FROM observations").fetchall())
         self.assertEqual("archive", rows["1"])
         self.assertNotEqual("archive", rows["2"])
-
-    def test_later_analysis_keeps_collection_facts(self) -> None:
-        self.ingest("Bank of Japan raises rates to 31-year high", "1")
-        with self.database.unit_of_work():
-            self.database.attention.add_rule_hint(1, "global_breaking")
-        work, = self.database.claim_analysis_observations(int(NOW.timestamp()) + 90, limit=5, lease_seconds=60)
-        self.database.save_analysis_result(1, work.lease_token, analyze_observation(work.observation), (), processing_state="analyzed", now=int(NOW.timestamp()) + 91)
-        stored = json.loads(self.database.connection.execute("SELECT assessment_json FROM observations").fetchone()[0])
-        self.assertEqual(("global_breaking", True, "event"), (stored["rule_hint"], stored["baseline"], stored["kind"]))
 
     def test_outage_messages_are_proportionate(self) -> None:
         start = int(NOW.timestamp())

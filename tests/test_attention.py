@@ -17,7 +17,7 @@ from argus.attention import (
 from argus.attention_engine import AttentionEngine, judgement_is_current
 from argus.database import SCHEMA_VERSION, Database
 from argus.digest import DigestCluster
-from argus.digest_selection import present_judged_cluster, select_digest_clusters
+from argus.digest_selection import select_digest_clusters
 from argus.ai_models import AiSettings, AiUnavailable, ModelError
 from argus.event_judge import JudgeCandidate, build_judge_payload, parse_judgements
 from argus.event_pool import EventPoolProjector
@@ -113,7 +113,10 @@ class AttentionPolicyTests(unittest.TestCase):
         self.assertEqual("push", self.decide(report(salience=50), judgement=yes).outcome)
         self.assertEqual("hold", self.decide(report(salience=72), judgement=EventJudgement(3, False, "", "")).outcome)
         self.assertEqual("push", self.decide(report(salience=38), judgement=yes).outcome)
-        self.assertEqual("hold", self.decide(report(salience=20), judgement=yes).outcome)
+        # What no rule knows may still be the event of the day, but not on one unproven voice.
+        self.assertEqual("push", self.decide(report(salience=20), judgement=yes).outcome)
+        self.assertEqual("hold", self.decide(report(salience=20), judgement=replace(yes, certainty="claimed")).outcome)
+        self.assertEqual("push", self.decide(report(1, 20), report(2, 20, "FT"), judgement=replace(yes, certainty="claimed")).outcome)
         self.assertEqual("hold", self.decide(report(salience=60, realized=False), judgement=yes).outcome)
 
     def test_important_but_can_wait_raises_the_bar_without_closing_it(self) -> None:
@@ -201,7 +204,7 @@ class _Judge:
     def ready(self) -> bool:
         return not self.resting
 
-    async def judge(self, candidates, *, purpose):  # type: ignore[no-untyped-def]
+    async def judge(self, candidates, *, purpose, told=()):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.answer is None:
             raise AiUnavailable("quota", "no quota left")
@@ -538,7 +541,7 @@ def cluster(key: str, title: str, score: float, *, publisher: str = "ft", handli
 
 class DigestSelectionTests(unittest.TestCase):
     def select(self, *clusters: DigestCluster, **kwargs: object) -> list[str]:
-        options: dict[str, object] = dict(region_weights={}, quality_weights={}, judgements={}, included=set(), max_items=50)
+        options: dict[str, object] = dict(region_weights={}, judgements={}, max_items=50)
         options.update(kwargs)
         return [item.cluster_key for item in select_digest_clusters(clusters, **options)]  # type: ignore[arg-type]
 
@@ -556,10 +559,14 @@ class DigestSelectionTests(unittest.TestCase):
         self.assertEqual(["a"], self.select(cluster("a", "Parliament ousts minister", 3.0), *(
             cluster(str(index), title, 0.8) for index, title in enumerate(titles))))
 
-    def test_editorial_and_notified_events_keep_their_place(self) -> None:
+    def test_notified_events_keep_their_place(self) -> None:
         chosen = self.select(cluster("minor", "Orchard harvest begins", 0.5), cluster("told", "Codex automatic reset", 0.6, handling="immediate"),
-                             cluster("big", "Parliament ousts minister", 4.0), included={"minor"})
-        self.assertEqual(["minor", "big", "told"], chosen)
+                             cluster("big", "Parliament ousts minister", 4.0))
+        self.assertEqual(["big", "told"], chosen)
+
+    def test_an_entry_of_yesterday_gives_way(self) -> None:
+        clusters = [cluster("known", "Parliament ousts minister", 4.0, handling="immediate"), cluster("new", "Volcano erupts near harbour", 3.5)]
+        self.assertEqual(["new", "known"], self.select(*clusters, penalties={"known": 15.0}))
 
     def test_limit_judgement_and_region_interest(self) -> None:
         self.assertEqual(1, len(self.select(cluster("a", "Alpha event", 4.0), cluster("b", "Beta happening", 4.0), max_items=1)))
@@ -568,11 +575,6 @@ class DigestSelectionTests(unittest.TestCase):
         self.assertEqual("b", promoted[0])
         self.assertEqual("b", self.select(cluster("a", "Parliament ousts minister", 3.0), cluster(
             "b", "Volcano erupts near harbour", 3.0, regions=("EAST_ASIA",)), region_weights={"EAST_ASIA": 5})[0])
-
-    def test_reviewed_headline_keeps_the_original_title(self) -> None:
-        shown = present_judged_cluster(cluster("a", "Parliament ousts minister", 3.0), EventJudgement(4, False, "议会罢免部长", "政局变化"))
-        self.assertEqual("议会罢免部长", shown.title)
-        self.assertIn("原题：Parliament ousts minister", shown.summary)
 
 
 if __name__ == "__main__":

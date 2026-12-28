@@ -17,6 +17,7 @@ from .regions import region_weight
 
 if TYPE_CHECKING:
     from .digest import DigestCluster
+    from .sqlite_attention import StoredJudgement
 
 
 # Everything above this value is worth a reader's evening; below it an entry is
@@ -34,6 +35,7 @@ CANDIDATE_POOL = 200
 TECHNOLOGY_BONUS = 7.0
 TECHNOLOGY_PLACES = 7
 TECHNOLOGY_VALUE = 34.0
+UNREAD_REPEAT_PENALTY = 25.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,32 +68,42 @@ def _dismissed(judgement: EventJudgement | None) -> bool:
     return judgement is not None and judgement.importance <= 2
 
 
-def cluster_value(cluster: DigestCluster, region_weights: Mapping[str, int], quality: float,
-                  judgement: EventJudgement | None) -> float:
+def repetition_penalty(printed_at: int | None, stored: StoredJudgement | None) -> float | None:
+    """How much less an event is worth because an earlier digest printed it.
+
+    None leaves it out: the review compared it with what the reader knows and
+    found nothing new. Without a review only a clearly bigger day brings it back.
+    """
+    if printed_at is None:
+        return 0.0
+    if stored is None or stored.judged_at <= printed_at:
+        return UNREAD_REPEAT_PENALTY
+    return {0: None, 1: 15.0}.get(stored.judgement.change, 0.0)
+
+
+def cluster_value(cluster: DigestCluster, region_weights: Mapping[str, int], judgement: EventJudgement | None) -> float:
     """Reader value on the 0-100 salience scale."""
     interest = max((region_weight(region_weights, region) for region in cluster.regions), default=3)
-    return (blended_score(cluster.score * 20.0, judgement) + 1.5 * (interest - 3) + 20.0 * (quality - 1.0)
+    return (blended_score(cluster.score * 20.0, judgement) + 1.5 * (interest - 3)
             + (TECHNOLOGY_BONUS if is_technology(cluster) and not _dismissed(judgement) else 0.0))
 
 
 def select_digest_clusters(
-    clusters: Sequence[DigestCluster], *, region_weights: Mapping[str, int], quality_weights: Mapping[str, float],
-    judgements: Mapping[str, EventJudgement], included: frozenset[str] | set[str], max_items: int,
+    clusters: Sequence[DigestCluster], *, region_weights: Mapping[str, int], judgements: Mapping[str, EventJudgement],
+    max_items: int, penalties: Mapping[str, float] | None = None,
 ) -> tuple[DigestCluster, ...]:
     """Greedy, deterministic selection with one entry per storyline."""
     if not 1 <= max_items <= 500:
         raise ValueError("digest item limit is out of range")
 
-    def quality(cluster: DigestCluster) -> float:
-        return max((max(0.70, min(1.15, float(quality_weights.get(source, 1.0)))) for source in cluster.source_ids), default=1.0)
-
+    repeated = penalties or {}
     values = {
-        cluster.cluster_key: cluster_value(cluster, region_weights, quality(cluster), judgements.get(cluster.cluster_key))
+        cluster.cluster_key: cluster_value(cluster, region_weights, judgements.get(cluster.cluster_key)) - repeated.get(cluster.cluster_key, 0.0)
         for cluster in clusters
     }
 
     def forced(cluster: DigestCluster) -> bool:
-        return cluster.cluster_key in included or cluster.handling == "immediate"
+        return cluster.handling == "immediate" and not repeated.get(cluster.cluster_key)
 
     ranked = sorted(clusters, key=lambda item: (
         not forced(item), -values[item.cluster_key], -item.published_at, item.cluster_key))
@@ -105,8 +117,7 @@ def select_digest_clusters(
     selected: list[DigestCluster] = []
     while pool and len(selected) < max_items:
         chosen = min(pool, key=lambda item: (
-            item.cluster_key not in included, item.handling != "immediate",
-            -(values[item.cluster_key] - penalty[item.cluster_key]), -item.published_at, item.cluster_key))
+            not forced(item), -(values[item.cluster_key] - penalty[item.cluster_key]), -item.published_at, item.cluster_key))
         value = values[chosen.cluster_key] - penalty[chosen.cluster_key]
         if not forced(chosen) and value < (QUIET_VALUE if len(selected) < QUIET_DAY_ITEMS else WORTHY_VALUE):
             break
@@ -116,7 +127,7 @@ def select_digest_clusters(
             overlap = _similarity(shapes[chosen.cluster_key], shapes[other.cluster_key])
             cost = 100.0 if overlap >= STORY_DUPLICATE else STORY_PENALTY * max(0.0, overlap - STORY_FLOOR)
             penalty[other.cluster_key] = max(penalty[other.cluster_key], cost)
-    # The storyline penalties already apply, so these are different subjects.
+    # Places for technology: here too, one storyline gets one entry.
     technology = sum(is_technology(item) for item in selected)
     for item in sorted((item for item in pool if is_technology(item) and not _dismissed(judgements.get(item.cluster_key))),
                        key=lambda item: (-(values[item.cluster_key] - penalty[item.cluster_key]), item.cluster_key)):
@@ -134,16 +145,11 @@ def select_digest_clusters(
             selected.remove(weakest)
         selected.append(item)
         technology += 1
+        for other in pool:
+            overlap = _similarity(shapes[item.cluster_key], shapes[other.cluster_key])
+            penalty[other.cluster_key] = max(penalty[other.cluster_key], STORY_PENALTY * max(0.0, overlap - STORY_FLOOR))
     if not selected and ranked:
         selected.append(ranked[0])
     # Forced entries are guaranteed a place, not the top of the page.
-    selected.sort(key=lambda item: (item.cluster_key not in included, -values[item.cluster_key], -item.published_at, item.cluster_key))
+    selected.sort(key=lambda item: (-values[item.cluster_key], -item.published_at, item.cluster_key))
     return tuple(replace(item, score=round(max(0.0, values[item.cluster_key]) / 20.0, 4)) for item in selected)
-
-
-def present_judged_cluster(cluster: DigestCluster, judgement: EventJudgement | None) -> DigestCluster:
-    """Lead with the reviewed Chinese headline and keep the original wording."""
-    if judgement is None or not judgement.headline_zh or judgement.headline_zh == cluster.title:
-        return cluster
-    summary = "\n".join(part for part in (judgement.reason_zh, f"原题：{cluster.title}", cluster.summary) if part)
-    return replace(cluster, title=judgement.headline_zh[:500], summary=summary[:4000])

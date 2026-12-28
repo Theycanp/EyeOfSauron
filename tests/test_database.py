@@ -5,7 +5,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from argus.database import SCHEMA_VERSION, Database
+from argus.database import Database
 from argus.models import AlertCandidate, FeedFetchResult
 from argus.rules import RuleSet
 
@@ -83,45 +83,6 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(1, first.queued_alerts)
         self.assertEqual(0, second.inserted_observations)
         self.assertEqual(1, self.database.status()["outbox"]["pending"])
-
-    def test_observation_analysis_is_persisted_behind_repository(self) -> None:
-        item = observation("primary-policy", "官方紧急公告", timestamp=NOW)
-        item = item.__class__(
-            **{
-                **{field: getattr(item, field) for field in item.__dataclass_fields__},
-                "attributes": {
-                    "source_tier": "primary",
-                    "region": "JP",
-                    "importance": 4,
-                    "urgency": 4,
-                    "topic": "policy",
-                },
-            }
-        )
-        self._success("bloomberg_markets", item)
-        rows = self.database.list_observations(NOW - 1, NOW + 1, handling="immediate", region="jp")
-        self.assertEqual(1, len(rows))
-        self.assertEqual("JP", rows[0]["region"])
-        self.assertEqual("primary", rows[0]["source_tier"])
-        self.assertEqual("policy", rows[0]["topic"])
-
-    def test_prompt_versions_are_stored_and_only_one_is_active(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, self.database.status()["database_schema"])
-        self.assertEqual(1, len(self.database.list_prompts("triage")))
-        self.database.save_prompt("triage", 2, "Return JSON only.", "test", NOW)
-        self.assertEqual("Return JSON only.", self.database.get_prompt("triage")["system_text"])
-        rows = self.database.list_prompts("triage")
-        self.assertEqual([2, 1], [row["version"] for row in rows])
-        self.assertEqual([2], [row["version"] for row in rows if row["active"]])
-        # A failed template is rejected before it can change the active version.
-        with self.assertRaises(ValueError):
-            self.database.save_prompt("triage", 3, "", "test", NOW)
-        self.assertEqual(2, self.database.get_prompt("triage")["version"])
-
-    def test_digest_prompt_upgrade_retains_old_version_and_activates_latest(self) -> None:
-        rows = self.database.list_prompts("digest")
-        self.assertEqual([4, 3, 2, 1], [row["version"] for row in rows])
-        self.assertEqual([4], [row["version"] for row in rows if row["active"]])
 
     def test_outbox_lease_retry_and_delivery(self) -> None:
         self.assertTrue(self.database.enqueue_test_alert("eos", NOW))
@@ -250,11 +211,12 @@ class DatabaseTests(unittest.TestCase):
             )
 
         with self.database.connection:
-            self.assertTrue(self.database._insert_alert(candidate("official", "a", 4), None, NOW))
-            self.assertFalse(self.database._insert_alert(candidate("media", "b", 4), None, NOW + 60))
-            self.assertTrue(self.database._insert_alert(candidate("media", "c", 5), None, NOW + 120))
-            self.assertFalse(self.database._insert_alert(candidate("wire", "d", 5), None, NOW + 1900))
-            self.assertTrue(self.database._insert_alert(candidate("wire", "e", 5), None, NOW + 21721))
+            morning = NOW - NOW % 86400 + 3600  # 09:00 in Beijing
+            self.assertTrue(self.database._insert_alert(candidate("official", "a", 4), None, morning))
+            self.assertFalse(self.database._insert_alert(candidate("media", "b", 4), None, morning + 60))
+            self.assertTrue(self.database._insert_alert(candidate("media", "c", 5), None, morning + 120))
+            self.assertFalse(self.database._insert_alert(candidate("wire", "d", 5), None, morning + 1900))
+            self.assertTrue(self.database._insert_alert(candidate("wire", "e", 5), None, morning + 21721))
         self.assertEqual(3, self.database.status()["outbox"]["pending"])
 
     def test_semantic_news_suppression_survives_restart_but_not_failed_delivery(self) -> None:
@@ -267,38 +229,10 @@ class DatabaseTests(unittest.TestCase):
         path = self.database.path
         self.database.close()
         self.database = Database(path)
-        from dataclasses import replace
         with self.database.connection:
             self.assertFalse(self.database._insert_alert(replace(candidate, rule_id="other", dedupe_key="news-b"), None, NOW + 60))
             self.database.connection.execute("UPDATE alerts SET status='dead' WHERE dedupe_key='news-a'")
             self.assertTrue(self.database._insert_alert(replace(candidate, dedupe_key="news-c"), None, NOW + 120))
-
-    def test_weather_event_suppression_is_persistent(self) -> None:
-        candidate = AlertCandidate(
-            rule_id="jma", dedupe_key="weather-a", title="warning", message="warning",
-            priority=5, tags=(), click_url="", topic="eos",
-            incident_key="weather-event:stable-warning",
-        )
-        with self.database.connection:
-            self.assertTrue(self.database._insert_alert(candidate, None, NOW))
-            self.assertFalse(self.database._insert_alert(
-                replace(candidate, rule_id="jma-other", dedupe_key="weather-b"), None, NOW + 86400
-            ))
-            self.assertTrue(self.database._insert_alert(
-                replace(candidate, dedupe_key="weather-c", incident_key="weather-event:escalated-warning"),
-                None, NOW + 86401,
-            ))
-
-
-    def test_config_revision_history_and_activation(self) -> None:
-        payload = {"sources": [], "rules": []}
-        self.database.record_config_revision(1, payload, "tester", "initial")
-        self.database.record_config_revision(2, payload, "tester", "change")
-        revisions = self.database.list_config_revisions()
-        self.assertEqual([2, 1], [item["revision"] for item in revisions])
-        self.assertEqual(1, revisions[0]["active"])
-        self.assertTrue(self.database.activate_config_revision(1, "tester"))
-        self.assertEqual(1, self.database.status()["config_revision"]["revision"])
 
     def test_prometheus_metrics_include_source_and_incident_counts(self) -> None:
         self._success("bloomberg_markets", observation("baseline", "Ordinary market article"))

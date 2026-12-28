@@ -166,7 +166,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         item = observation("metadata", "Official policy update", timestamp=int(time.time()))
         service = self._service(_Collector(FeedFetchResult((item,), None, None)), _Notifier())
         self.assertTrue(await service.poll_source_once(self.source.id))
-        rows = self.database.list_observations(0, int(time.time()) + 1)
+        rows = self.database.connection.execute("SELECT * FROM observations").fetchall()
         self.assertEqual(1, len(rows))
         self.assertEqual("JP", rows[0]["region"])
         self.assertEqual("primary", rows[0]["source_tier"])

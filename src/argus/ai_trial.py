@@ -12,6 +12,8 @@ from typing import Any
 
 from .ai_gateway import ChatTransport
 from .ai_models import ANSWER_TOKENS, ModelError
+from .digest import DigestCluster, DigestDocument, DigestNote
+from .digest_overview import OVERVIEW_PROMPT, overview_payload, parse_overview
 from .event_judge import JUDGE_PROMPT, JudgeCandidate, build_judge_payload, parse_judgements
 from .event_linker import LINK_PROMPT, LinkCandidate, LinkQuestion, build_link_payload, parse_links
 
@@ -52,9 +54,22 @@ _LINK: tuple[tuple[str, tuple[tuple[str, bool], ...]], ...] = (
 )
 
 
+QUESTIONS = 3
+
+
+def _sample_day() -> DigestDocument:
+    items = tuple(DigestCluster(
+        cluster_key=f"r{index}", title=titles[-1], summary=summary, score=low, importance=low, urgency=3, relevance=3, confidence=0.8, published_at=1,
+        regions=("GLOBAL",), topics=("world",), source_ids=publishers, observation_ids=(), links=(), note=DigestNote(original=titles[0]))
+        for index, (titles, summary, publishers, low, _, _) in enumerate(_REVIEW) if low >= 4)
+    return DigestDocument("trial", 0, 0, 86400, "Asia/Shanghai", "trial", "", "algorithm", items, (), 86400)
+
+
 def run_trial(transport: ChatTransport, model: str, *, timeout: float = 90) -> dict[str, Any]:
-    """Blocking: two questions to one model, scored against the fixed key."""
-    candidates = [JudgeCandidate(f"r{index}", titles, summary, publishers, 25, len(publishers))
+    """Blocking: three questions to one model. Judgement and linking are scored
+    against the fixed key; the digest is a sample of its writing to look at."""
+    candidates = [JudgeCandidate(f"r{index}", tuple(("12-01 09:00", publishers[number % len(publishers)], title) for number, title in enumerate(titles)),
+                                 summary, publishers, len(publishers))
                   for index, (titles, summary, publishers, _, _, _) in enumerate(_REVIEW)]
     questions = [LinkQuestion(f"q{index}", (event,), 1, tuple(
         LinkCandidate(f"q{index}c{number}", (title,), 1, 0.2) for number, (title, _) in enumerate(options)))
@@ -63,7 +78,7 @@ def run_trial(transport: ChatTransport, model: str, *, timeout: float = 90) -> d
     before = transport.model_costs(timeout=15).get(model, (0, 0.0))
     started = time.monotonic()
     try:
-        answer = transport.chat(model, JUDGE_PROMPT.system_text, build_judge_payload(candidates), max_tokens=ANSWER_TOKENS + 220 * len(candidates), timeout=timeout)
+        answer = transport.chat(model, JUDGE_PROMPT.system_text, build_judge_payload(candidates), max_tokens=ANSWER_TOKENS + 260 * len(candidates), timeout=timeout)
         opinions = parse_judgements(answer.text, candidates)
         result["input_tokens"] += answer.input_tokens or 0
         result["output_tokens"] += answer.output_tokens or 0
@@ -79,6 +94,11 @@ def run_trial(transport: ChatTransport, model: str, *, timeout: float = 90) -> d
         result.update(link_total=sum(len(options) for _, options in _LINK), link_right=sum(
             (f"q{index}c{number}" in links[f"q{index}"]) is same
             for index, (_, options) in enumerate(_LINK) if f"q{index}" in links for number, (_, same) in enumerate(options)))
+        day = _sample_day()
+        answer = transport.chat(model, OVERVIEW_PROMPT.system_text, overview_payload(day), max_tokens=6000, timeout=timeout)
+        result["input_tokens"] += answer.input_tokens or 0
+        result["output_tokens"] += answer.output_tokens or 0
+        result["digest_sample"] = parse_overview(answer.text, len(day.items))
     except ModelError as exc:
         result.update(error_kind=exc.kind, error=str(exc)[:300])
     result["duration_ms"] = int((time.monotonic() - started) * 1000)
@@ -90,13 +110,13 @@ def run_trial(transport: ChatTransport, model: str, *, timeout: float = 90) -> d
 
 
 def _measured_cost(transport: ChatTransport, model: str, before: tuple[int, float]) -> float | None:
-    """What the gateway billed for the two questions. The key is shared, so the
+    """What the gateway billed for the questions. The key is shared, so the
     figure only counts when nobody else used this model in between."""
     for _ in range(4):
         after = transport.model_costs(timeout=15).get(model)
-        if after is None or after[0] - before[0] > 2:
+        if after is None or after[0] - before[0] > QUESTIONS:
             return None
-        if after[0] - before[0] == 2:
+        if after[0] - before[0] == QUESTIONS:
             return round(after[1] - before[1], 6)
         time.sleep(2)
     return None

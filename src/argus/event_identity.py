@@ -17,6 +17,11 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 
+SAME_QUAKE_SECONDS = 120
+# A preview of the morning, the decision and the evening's reports are one event.
+SAME_DECISION_SECONDS = 36 * 3600
+
+
 @dataclass(frozen=True, slots=True)
 class SemanticEventIdentity:
     family: str
@@ -40,8 +45,8 @@ class SemanticEventIdentity:
 
     def compatible(self, other: SemanticEventIdentity, left_at: int, right_at: int) -> bool:
         return (
-            self.dated_key(left_at) == other.dated_key(right_at)
-            and abs(left_at - right_at) <= 6 * 3600
+            self.match_key == other.match_key
+            and abs(left_at - right_at) <= SAME_DECISION_SECONDS
             and (self.action == other.action or "announcement" in {self.action, other.action})
         )
 
@@ -176,10 +181,16 @@ def identify_event_occurrence(observation: Mapping[str, Any]) -> EventOccurrence
 
 
 def event_occurrences_compatible(
-    left: EventOccurrenceIdentity | None, right: EventOccurrenceIdentity | None,
+    left: EventOccurrenceIdentity | None, right: EventOccurrenceIdentity | None, *, apart: int = SAME_QUAKE_SECONDS + 1,
 ) -> bool | None:
-    """Return unknown when either report lacks a validated occurrence identity."""
+    """Return unknown when either report lacks a validated occurrence identity.
+
+    ``apart`` is the time between the two in seconds. Seismic networks number
+    the same earthquake each for itself, so two numbers prove nothing when the
+    ground moved at the same moment."""
     if left is None or right is None:
+        return None
+    if left.key != right.key and left.kind == right.kind == "earthquake" and apart <= SAME_QUAKE_SECONDS:
         return None
     return left.key == right.key
 
@@ -226,7 +237,10 @@ _POLICY_RELEASE = re.compile(
 _SPECULATION_ONLY = re.compile(
     r"\b(?:may|might|could|should|will|would|expected to|likely to|forecast to|set to)\s+"
     r"(?:raise|hike|increase|cut|lower|hold|keep)\b|"
-    r"\b(?:preview|predicts?|forecasts?|last (?:week|month|year)|yesterday)\b",
+    r"\b(?:preview|predicts?|forecasts?|last (?:week|month|year)|yesterday)\b|"
+    # A wish, a poll or an opinion about a decision is not the decision.
+    r"\bto (?:raise|hike|increase|cut|lower|hold|keep)\b|\b(?:poised|demands?|wants?|urges?|calls? (?:for|on)|ought|poll|survey|bets?|odds|priced?|"
+    r"chance|case for|on track|on course|ahead of|(?:ex|former)[- ](?:fed|ecb|boj)|can't|cannot)\b",
     re.IGNORECASE,
 )
 _MARKET_REACTION = re.compile(

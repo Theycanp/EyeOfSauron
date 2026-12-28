@@ -15,13 +15,15 @@ from .attention import (
     UNREVIEWED, AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush, attention_message,
     decide_attention, reported_tolls, with_similarity,
 )
-from .event_judge import JUDGE_PROMPT, EventJudge, JudgeCandidate
+from .event_judge import JUDGE_PROMPT, EventJudge, JudgeCandidate, ToldItem
 from .sqlite_attention import SQLiteAttention, StoredJudgement
 from .util import now_epoch
 
 
 LOGGER = logging.getLogger("argus.attention")
 REPORT_WINDOW_SECONDS = 24 * 3600
+EVENT_LIFE_SECONDS = 96 * 3600
+TOLD_SECONDS = 72 * 3600
 PUSH_BATCH = 8
 # A pushed event is read again when something new is reported, but not each time.
 FOLLOW_SECONDS = 2700
@@ -30,6 +32,8 @@ JUDGED_REPORTS = 8
 REVIEW_RETRY_SECONDS = 300
 # Added to the push line while a wanted model review cannot be had.
 UNREVIEWED_MARGIN = 6.0
+# From this closeness on, a push may have told the reader this story too.
+RELATED = 0.15
 DIGEST_REVIEW_EVENTS = 40
 DIGEST_REVIEW_BATCH = 20
 
@@ -78,6 +82,8 @@ def judgement_is_current(stored: StoredJudgement | None, reports: Sequence[Atten
     fresh = [item for item in reports if item.fetched_at > stored.judged_at]
     if not fresh:
         return True
+    if any(item.interruptible for item in fresh) and not any(item.interruptible for item in reports if item.fetched_at <= stored.judged_at):
+        return False  # what was a plan or a rumour has happened
     before, after = reported_tolls(reports, stored.judged_at)
     if after >= max(3, 1.5 * before) or stored.judged_at < since:
         return False
@@ -102,8 +108,7 @@ class AttentionEngine:
             return None
         horizon = now - max(24, settings.story_cooldown_hours) * 3600
         pushes = self.repository.list_recent_pushes(horizon)
-        previous = next((push for push in pushes if push.event_key == event_key), None)
-        previous = previous or self.repository.direct_alert(event_key, now - REPORT_WINDOW_SECONDS)
+        previous = self.repository.last_push(event_key) or self.repository.direct_alert(event_key, now - EVENT_LIFE_SECONDS)
         others = [push for push in pushes if push.event_key != event_key]
         similar = self.similarity.event_similarity(event_key, [push.event_key for push in others])
         return _Pending(event_key, reports, with_similarity(others, similar), previous)
@@ -115,8 +120,12 @@ class AttentionEngine:
             settings = replace(
                 settings, push_score=min(settings.urgent_score, settings.push_score + UNREVIEWED_MARGIN),
                 corroborated_score=min(settings.urgent_score, settings.corroborated_score + UNREVIEWED_MARGIN))
+        previous = pending.previous
+        if previous is None and judgement is not None and judgement.same_as is not None:
+            # Another event, but the same story: the reader has been told.
+            previous = self.repository.last_push(judgement.same_as)
         return decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
-                                previous_push=pending.previous, judgement=judgement)
+                                previous_push=previous, judgement=judgement)
 
     async def review(self, events: Mapping[str, Sequence[AttentionReport]], *, purpose: str, now: int) -> Mapping[str, EventJudgement]:
         """One bounded question; any failure leaves the rules in charge."""
@@ -126,10 +135,12 @@ class AttentionEngine:
         zone = self.repository.database.zone
         told = self.repository.database.briefs.told(list(events))
         candidates = [judge_candidate(key, reports, now, zone=zone, known=told.get(key)) for key, reports in events.items()]
+        messages = [ToldItem(key, datetime.fromtimestamp(at, zone).strftime("%m-%d %H:%M"), headline)
+                    for key, at, headline in self.repository.told_recently(now - TOLD_SECONDS)] if purpose == "push" else []
         newest = {key: max(report.published_at for report in reports) for key, reports in events.items()}
 
         async def ask(part: Sequence[JudgeCandidate]) -> Collection[str]:
-            judgements, model = await judge.judge(part, purpose=purpose)
+            judgements, model = await judge.judge(part, purpose=purpose, told=messages)
             self.repository.save_judgements(
                 # Dated when the question was put: what arrived since was not in it.
                 judgements, model=model, prompt_version=JUDGE_PROMPT.version, now=now, newest=newest,
@@ -200,6 +211,9 @@ class AttentionEngine:
             told_at = pending.previous.pushed_at if pending.previous is not None else None
             judgement = stored.judgement if stored is not None and judgement_is_current(
                 stored, pending.reports, told_at=told_at, now=now) else None
+            if judgement is not None and stored is not None and pending.previous is None and any(
+                    push.pushed_at > stored.judged_at and push.similarity >= RELATED for push in pending.recent):
+                judgement = None  # the reader has since been told something close to it
             if judgement is not None and stored is not None and told_at is not None and stored.judged_at <= told_at:
                 judgement = replace(judgement, change=0)  # what it calls new is what the reader was told
             decision = self._decide(pending, now, settings, judgement)
