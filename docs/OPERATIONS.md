@@ -196,17 +196,9 @@ timeouts, invalid JSON, and invalid digest citations advance to the next model.
 only content already retained under its source rights policy; it never triggers
 an extra crawl or bypasses a paywall.
 
-The runtime-audit rollout is previewed with `activate_news_sources.py` plus
-`--runtime-audit`; add `--apply` only after every new source probe succeeds. It
-also installs the local host check, repairs legacy `general` topics from source
-metadata, and keeps the local-model, heartbeat and hardware adapters disabled.
-
-The reviewed JMA retention policy is previewed with
-`activate_news_sources.py --disaster-signal-policy --expect-revision N`. The
-preview fetches and parses the live feed without writing configuration; `--apply`
-creates the next managed revision. Verify the applied revision, one successful
-twelve-hour JMA poll, zero direct JMA alerts, and continued five-minute USGS coverage after restart.
-An empty retained JMA batch is healthy when the unfiltered Feed is current.
+Reviewed source changes are previewed with `activate_news_sources.py --coverage` or
+`--audit`, both with `--expect-revision N`; add `--apply` only after every new source
+probe succeeds. Verify the applied revision and the first baseline of each new source.
 
 For the optional Tibo reset-announcement subscription, run
 `scripts/operations/activate_tibo_reset_monitor.py --config /etc/argus/config.toml
@@ -291,12 +283,7 @@ owned environment file and reference only its variable names. X sources must
 use the platform numeric `user_id`; YouTube sources use `channel_id`; IMAP
 sources use `username_env` and `password_env`.
 
-Host checks can be enabled with `kind = "host"` and a `settings` table containing
-`paths`, `units`, `disk_used_percent`, `inode_used_percent`,
-`memory_used_percent`, `load1`, `allowed_listen_ports`, and
-`required_listen_ports`. This probe is
-transition-based and intentionally low frequency; use node_exporter,
-smartctl_exporter and blackbox_exporter for continuous metrics.
+Host checks can be enabled with `kind = "host"`; `CONFIGURATION.md` lists the settings.
 
 Provider variables referenced by managed sources belong in
 `/etc/argus/providers.env` with mode `0640`, owner `root`, and group
@@ -304,15 +291,11 @@ Provider variables referenced by managed sources belong in
 main service after changing this file. Never paste the values into the web form,
 managed export, logs, or this document.
 
-## Optional heartbeat and devices
+## Optional heartbeat
 
 `argus.heartbeat.HeartbeatSender` is outbound-only and intentionally not
 enabled by the production config. A systemd timer can call it with a URL and
-token from a root-owned environment file; it sends no host metadata. The MQTT
-module normalizes ESPHome/Zigbee2MQTT state messages and validates device
-commands against an explicit device/action allowlist, expiry, and idempotency
-key. Add Mosquitto/Home Assistant only after selecting the broker and device
-fail-safe behavior; do not expose a generic MQTT or control port publicly.
+token from a root-owned environment file; it sends no host metadata.
 
 ## Safe restart
 

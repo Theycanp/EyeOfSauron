@@ -42,9 +42,8 @@ requires another core `if kind == ...` branch.
 | `x` | social posts | `bearer_token_env` | read-only API call | active |
 | `imap` | email messages | `username_env`, `password_env` | read-only mailbox probe | active |
 | `market` | Alpaca US-equity quotes and stateful incidents | `api_key_env`, `api_secret_env` | read-only Alpaca API call | active |
+| `quotes` | daily moves of indices, currencies and commodities | none | two bounded HTTPS fetches | active |
 | `host` | host health and stateful incidents | none | non-mutating local probe | active |
-| `mqtt` | sensor events | none yet | configuration only | disabled/fail-closed |
-| `heartbeat` | outbound liveness | none in source config | configuration only | disabled/fail-closed |
 
 A credential field stores only the environment variable name. Secret values stay
 in the service environment and must never enter managed source JSON, the catalog,
@@ -102,9 +101,7 @@ fetch article pages or circumvent publisher access controls.
 | U.S. SEC | press releases | public official RSS; use conservative polling |
 | European Central Bank | press releases | public official RSS |
 | Bank of Japan | official updates | public official RSS; primary source, Japan priority 4 |
-| Japan Meteorological Agency | high-frequency disaster and weather notices | public official JMAXML Atom |
 | National Development and Reform Commission (China) | press releases | public official RSS; primary source |
-| World Health Organization | news releases and statements | public official RSS |
 | NASA | news releases | public official RSS |
 | U.S. Geological Survey | significant earthquakes | public official Atom |
 | NVIDIA Newsroom | technology and AI announcements | public official RSS; first-party NVIDIA statements only |
@@ -124,9 +121,10 @@ must not be judged on a daily-news publication schedule.
 
 RSS `settings.max_content_age_seconds` optionally rejects a feed whose newest
 entry is older than its publishing policy (`0` disables this check). When
-enabled, conditional caching is bypassed so repeated 304 responses cannot hide
-stale content. Catalog news templates carry conservative publisher-specific
-limits; infrequent central-bank and regulator announcements leave it disabled.
+enabled, an unchanged 304 answer is trusted only while the newest entry seen is within
+the limit. Dates in the future prove nothing. Catalog templates carry a limit of 3 to
+14 days for newsrooms and 90 days for institutions; the history of a source tells much
+earlier that it stands still (see `SOURCES.md`).
 The connection test checks content freshness as well as transport/parsing.
 
 Official HTML announcement indexes use `kind = "official_list"`. They reuse the
@@ -143,26 +141,20 @@ RSS 1.0/RDF is also accepted for ministries that publish that format.
 RSS transport accepts identity or gzip encoding and applies the configured size
 limit to both compressed and decoded content. This is required by the UN Chinese
 feed's CDN and prevents a compressed response from becoming an unbounded input.
-JMA's feed title is a bulletin category, so that source explicitly promotes the
-entry content to the headline before rule evaluation; the category label alone
-must never trigger a severe-weather alert.
+Every HTTP collector and the page reader use `http_fetch.fetch_url`: one deadline for
+the whole call including the name lookup, a size limit before and after decompression,
+connections only to the public addresses that were checked, redirects inside the allowed
+hosts, one honest identity. A name that cannot be resolved is not asked for again by the
+retries of the same poll, and while nothing at all is reachable only one probe every ten
+seconds goes out.
 
-JMA is intentionally a bounded evidence source, not an interrupt source. It
-polls every twelve hours with default importance 1. A reviewed retention profile
-drops local advisories before persistence and keeps only signals with plausible
-international impact: major-tsunami warnings, maximum intensity 6-upper/7
-earthquakes, magnitude-8+ earthquakes, and Nankai Trough megaquake warnings.
-Every retained item is explicitly ineligible for direct notification even if an
-operator later adds the source to a text rule.
-Feed freshness is checked before filtering, so a healthy hour with no retained
-item is not reported as a source outage. Internationally significant disasters
-are alerted through the five-minute USGS significant-earthquake feed and reviewed
-global breaking-news sources.
+An unknown key in `settings` is refused when a source is saved, with the closest known
+name. A service that starts only logs it (`source_setting_ignored`).
 
-Catalog entries are templates, not live configuration. The requested September
-2026 regional rollout is selected in `argus.news_rollout`; use
+Catalog entries are templates, not live configuration. Reviewed changes are plans in
+`argus.news_rollout`; use
 `scripts/operations/activate_news_sources.py --config /etc/argus/config.toml
---expect-revision N` to preview and fetch every addition. Adding `--apply` commits
+--audit --expect-revision N` to preview and fetch every addition. Adding `--apply` commits
 the complete configuration through the managed repository in one revision after
 all probes pass. Existing sources, their enabled flags, analysis and daily digest
 policies remain intact. Check daemon acknowledgement and every new source's first
@@ -171,8 +163,7 @@ are sent at baseline. Rollback uses the previous managed revision via the admin 
 
 China's NDRC RSS was empty on 2026-09-12; use the HTML index. WHO's old feed stopped
 at 2026-02-25, while its current page returned HTTP 403, so it is excluded from this
-rollout. JMA publishes XML bulletin links; the generic HTML/PDF content worker does
-not parse JMAXML, so its template keeps feed metadata only. Japan's MOFA/METI and
+rollout. Japan's MOFA/METI and
 China's NHC returned access errors during review and are not claimed as coverage.
 
 RSS and official indexes expose these content policies:
@@ -190,11 +181,9 @@ RSS adapter upgrades a stored article link to HTTPS only when its hostname is
 already in the exact source allowlist; it never fetches the article as part of
 that conversion.
 
-The catalog distinguishes three integration modes:
+The catalog distinguishes these integration modes:
 
 - `verified_rss`: a reviewed feed template is available.
-- `user_confirmed_official_url`: the user must provide and confirm an official
-  HTTPS feed URL.
 - `licensed_provider`: use an authorized API/feed under the publisher's terms;
   no public URL is invented by EyeOfSauron and it cannot be forced through the
   generic RSS collector.

@@ -22,7 +22,7 @@ state. Deterministic triage remains authoritative; optional local and remote
 model adapters provide bounded, audited advice through one analyzer contract.
 
 The first production adapter monitors Bloomberg's official RSS feeds. The project is intentionally not tied to
-Bloomberg: stock, email, X, YouTube, host-health, and MQTT adapters use the same
+Bloomberg: stock, quote, email, X, YouTube and host-health adapters use the same
 event, rule, state, and delivery contracts.
 
 Saved event details use a policy-aware content layer. Commercial publishers such
