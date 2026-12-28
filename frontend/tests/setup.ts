@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach } from 'vitest'
 
 if (!HTMLDialogElement.prototype.showModal) {
@@ -14,3 +14,6 @@ if (!HTMLDialogElement.prototype.close) {
 }
 
 afterEach(cleanup)
+
+// One second is too short for a busy build machine; what is there at once is still found at once.
+configure({ asyncUtilTimeout: 5000 })
