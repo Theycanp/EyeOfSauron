@@ -387,19 +387,21 @@ class HostHealthCollector:
         )[shares.index(worst)]
         return Reading("bad", "服务器卡住了，提醒可能会晚到", f"{why}。{advice}", confirm=STALL_SECONDS, priority=4 if worst == shares[0] else 3)
 
-    def _runaway(self, samples: dict[str, Any], now: int) -> dict[str, Reading]:
+    def _runaway(self, samples: dict[str, Any], told: Sequence[str], now: int) -> dict[str, Reading]:
         """A background service that keeps a whole processor for hours is stuck
         more often than busy. What the owner starts in a terminal is not looked at."""
         busy: dict[str, int] = samples.setdefault("busy", {})
+        compared = False
         elapsed = now - samples["at"] if type(samples.get("at")) is int else -1
         if not 0 <= elapsed < RUNAWAY_STEP:
             used = _service_seconds()
             if used is None:
-                return {}
+                return dict.fromkeys(told, UNKNOWN)
             # After a pause of EOS nobody knows whether the service was busy all along.
             before = samples.get("spent", {}) if 0 < elapsed < 3 * RUNAWAY_STEP else {}
             working = [unit for unit in used if unit in before and used[unit] - before[unit] >= RUNAWAY_SHARE * elapsed]
             busy = {unit: busy.get(unit, now - elapsed) for unit in sorted(working)}
+            compared = bool(before)
             samples.update(at=now, spent={unit: round(seconds) for unit, seconds in used.items()}, busy=busy)
         readings: dict[str, Reading] = {}
         for unit, since in busy.items():
@@ -408,6 +410,9 @@ class HostHealthCollector:
                 readings[f"busy:{unit}"] = Reading(
                     "bad", f"后台程序一直占满处理器：{name}", f"{unit} 已经连续 {duration(now - since)}占满一个处理器核心，可能卡住了。"
                     f"如果它本来就该忙这么久，不用管；不然可以在服务器上运行 sudo systemctl restart {unit}。", confirm=0, priority=2)
+        # Over is only what was compared and found calm; after a pause the count begins anew.
+        for key in told:
+            readings.setdefault(key, NEAR if key.removeprefix("busy:") in busy else OK if compared else UNKNOWN)
         return readings
 
     def _memory(self) -> Reading:
@@ -471,8 +476,7 @@ class HostHealthCollector:
         readings["memory"] = self._memory()
         readings["slowed"] = self._slowed()
         busy = dict(previous["busy"])
-        readings.update(self._runaway(busy, now))
-        readings.update({key: OK for key in memories if key.startswith("busy:") and key not in readings})
+        readings.update(self._runaway(busy, [key for key in memories if key.startswith("busy:")], now))
         readings.update({f"unit:{unit}": reading for unit, reading in unit_readings(self.units).items()})
         if self.port_allowlist or self.required_ports:
             ports = self._ports()
@@ -527,8 +531,10 @@ class HostHealthCollector:
                   or not 0 <= now - last <= max(3 * self.config.poll_interval_seconds, self.config.request_timeout_seconds))
         checks = {key: value for key, value in checks.items() if isinstance(value, dict) and type(value.get("since")) is int
                   and (value.get("told") or not broken)}
-        # Told by a version that took a high load for a problem.
-        checks.pop("load", None)
+        # Told by a version that took a high load for a problem: ends like any other.
+        load = checks.pop("load", None)
+        if load is not None and load.get("told") and "slowed" not in checks:
+            checks["slowed"] = {**load, "incident": load.get("incident") or f"host:load:{load['since']}"}
         return {"checks": checks, "busy": data["busy"] if isinstance(data.get("busy"), dict) and all(isinstance(data["busy"].get(key), dict) for key in ("busy", "spent")) else {},
                 "disks": data["disks"] if isinstance(data.get("disks"), dict) else {},
                 "certificate": data["certificate"] if isinstance(data.get("certificate"), list) else []}

@@ -36,6 +36,8 @@ CALENDAR_SECONDS = 3600
 AHEAD_SECONDS = 8 * 86400
 MAX_ENTRIES = 200
 _KEEP_PAST = 86400
+_DAY_ENTRY_SECONDS = 6 * 3600  # it stands at noon
+JUST_BEGUN_SECONDS = 15 * 60  # the digest of eight o'clock must not miss a decision at eight
 # The calendar speaks of days in Beijing.
 _BEIJING = ZoneInfo("Asia/Shanghai")
 # Prices of a day that is over say nothing about this evening.
@@ -84,6 +86,11 @@ def _moment(at: int) -> tuple[int, str]:
     return (int(local.replace(hour=12, minute=0).timestamp()), "day") if f"{local:%H:%M}" in _PLACEHOLDERS else (at, "")
 
 
+def _day_start(now: int) -> int:
+    """The answer replaces the whole part, so it must hold all of today: holidays stand at midnight."""
+    return int(datetime.fromtimestamp(now, _BEIJING).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
 def read_calendar(body: bytes) -> tuple[AgendaEntry, ...]:
     """Figures and events that count for the markets, by the grade the editors gave them."""
     rows = json.loads(body)["data"]["items"]
@@ -107,7 +114,7 @@ def read_calendar(body: bytes) -> tuple[AgendaEntry, ...]:
 
 
 # Before the market opens, after it closes, at the stated time, or on that day.
-_SESSIONS = {"BMO": ("before", 20), "AMC": ("after", 5)}
+_SESSIONS = {"BMO": ("before", 21), "AMC": ("after", 5)}
 
 
 def read_earnings(body: bytes) -> tuple[AgendaEntry, ...]:
@@ -149,7 +156,7 @@ class AgendaCollector:
             asked += 1
             try:
                 agenda[CALENDAR] = read_calendar(self._get(
-                    CALENDAR_HOST, f"apiv1/finance/macrodatas?start={now - 3600}&end={now + AHEAD_SECONDS}"))
+                    CALENDAR_HOST, f"apiv1/finance/macrodatas?start={_day_start(now)}&end={now + AHEAD_SECONDS}"))
                 cursor["calendar_at"] = now
             except (FetchError, ValueError, KeyError, TypeError) as exc:
                 failures.append(("经济日历", exc))
@@ -157,7 +164,7 @@ class AgendaCollector:
             asked += 1
             try:
                 agenda[EARNINGS] = tuple(entry for country in ("US", "HK") for entry in read_earnings(self._get(
-                    EARNINGS_HOST, f"finance/report/list?country={country}&start={now - 86400}&end={now + AHEAD_SECONDS}&limit=300")))
+                    EARNINGS_HOST, f"finance/report/list?country={country}&start={_day_start(now)}&end={now + AHEAD_SECONDS}&limit=300")))
                 cursor["earnings_on"] = today
             except (FetchError, ValueError, KeyError, TypeError) as exc:
                 failures.append(("财报日期", exc))
@@ -206,7 +213,12 @@ def _load(database: Database) -> list[AgendaEntry]:
 
 def upcoming(database: Database, now: int, hours: int) -> list[AgendaEntry]:
     """Single entries of the next hours in their order."""
-    return [entry for entry in _load(database) if now <= entry.at < now + hours * 3600]
+    return [entry for entry in _load(database) if _ahead(entry, now) and entry.at < now + hours * 3600]
+
+
+def _ahead(entry: AgendaEntry, since: int) -> bool:
+    """Something of a whole day is told until its evening; what begins this very minute still counts."""
+    return entry.at + (_DAY_ENTRY_SECONDS if entry.session == "day" else JUST_BEGUN_SECONDS) > since
 
 
 def _figures(entry: AgendaEntry, *, first: bool) -> str:
@@ -256,7 +268,7 @@ def _leading(found: Sequence[Release], limit: int) -> list[Release]:
 
 def agenda_items(database: Database, since: int, until: int, zone: ZoneInfo, limit: int) -> list[tuple[str, str]]:
     """Time and text of what comes; with more than fits the weightiest, still in their order."""
-    found = releases(entry for entry in _load(database) if since <= entry.at < until)
+    found = releases(entry for entry in _load(database) if _ahead(entry, since) and entry.at < until)
     return [(when(release, since, zone), release.text) for release in _leading(found, limit)]
 
 

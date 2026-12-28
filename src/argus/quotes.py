@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 
 from .http_fetch import FetchError, fetch_url
 from .market_moves import attributes, gather, load_memory, priority, summary, title
-from .market_watch import DEFAULT_WATCH, Instrument, Reading, is_coin, is_yield, market_of, parse_watch, quote_group, quote_text
+from .market_watch import DEFAULT_WATCH, Instrument, Reading, is_coin, is_plausible, is_yield, market_of, parse_watch, quote_group, quote_text
 from .models import FeedFetchResult, Observation, Quote, SourceState
 
 if TYPE_CHECKING:
@@ -143,8 +143,8 @@ class QuoteCollector:
         moment = datetime.now(UTC)
         now = int(moment.timestamp())
         found = self._read(now)
-        readings = [Reading(item, *found[item.code]) for item in self.watch if item.code in found]
-        missing = [item for item in self.watch if item.code not in found]
+        readings = [reading for item in self.watch if item.code in found and is_plausible(reading := Reading(item, *found[item.code]))]
+        missing = [item for item in self.watch if item.code not in {reading.item.code for reading in readings}]
         moves, memory = gather(readings, load_memory(state.cursor), now, watching=state.initialized)
         return FeedFetchResult(
             (self._observation(moves, readings, moment),) if moves else (), None, None, cursor=memory.dump(),

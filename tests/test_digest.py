@@ -282,6 +282,20 @@ class PhoneTextTests(unittest.TestCase):
         self.assertIn("\n\n财经\n恒指 22,462", phone_message(document(items[:2]), market="恒指 22,462"), "prices are told on a day without market news")
         self.assertNotIn("财经", phone_message(document(items[:2])))
 
+    def test_sections_shrink_before_a_point_is_lost_and_what_is_lost_is_counted(self) -> None:
+        items = (*(entry(number) for number in range(1, 8)), *(entry(number, section="technology", title=f"科技{number}" + "长" * 60) for number in range(8, 14)))
+        def overview(length: int) -> str:
+            return "\n".join(["概括", *(f"【标题{number}】{'内' * length} [{number}]" for number in range(1, 8))])
+        ahead = tuple(f"21:3{number} 美国某项数据" for number in range(6))
+        text = phone_message(document(items, summary=overview(120), generation_kind="api"), ahead=ahead)
+        self.assertLessEqual(len(text.encode()), MESSAGE_BYTES)
+        self.assertIn("【标题7】", text)
+        self.assertIn("还有 4 条", text)
+        text = phone_message(document(items, summary=overview(190), generation_kind="api"), ahead=ahead)
+        shown = sum(f"【标题{number}】" in text for number in range(1, 8))
+        self.assertLess(shown, 7)
+        self.assertIn(f"还有 {13 - shown - 1} 条", text)
+
     def test_new_developments_lead(self) -> None:
         self.assertIn("· 第1件大事——死亡人数升至42", phone_message(document((entry(1, news="死亡人数升至42"),))))
 

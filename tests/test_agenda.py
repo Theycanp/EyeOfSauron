@@ -131,7 +131,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual({CALENDAR, EARNINGS}, set(result.agenda))
         self.assertTrue(all(result.agenda.values()))
         calendar, america, hongkong = self.service.asked()
-        self.assertIn(f"start={AT - 3600}&end={AT + 8 * 86400}", calendar)
+        self.assertIn(f"start={at('2026-12-28 00:00')}&end={AT + 8 * 86400}", calendar, "holidays stand at midnight")
         self.assertIn("country=US", america)
         self.assertIn("country=HK", hongkong)
 
@@ -237,6 +237,14 @@ class LineTests(DatabaseCase):
         self.assertEqual(["21:30 美国：CPI同比", "凌晨 03:00 美国：CPI同比", "凌晨美股收盘后 苹果公布财报", "明天 09:30 美国：CPI同比", "明天 腾讯公布财报", "周五 跨年休市",
                           "周五 21:30 美国：CPI同比"], self.lines("2027-01-27 20:00", "2027-01-30 20:00"))
         self.assertIn("今天 跨年休市", self.lines("2027-01-29 08:00", "2027-01-29 20:00"), "the morning still says it")
+        self.assertIn("今天 跨年休市", self.lines("2027-01-29 15:00", "2027-01-29 20:00"), "and the afternoon")
+        self.assertEqual(["周五 21:30 美国：CPI同比".replace("周五 ", "")], self.lines("2027-01-29 20:00", "2027-01-29 23:00"))
+
+    def test_what_happens_at_eight_is_in_the_digest_of_eight(self) -> None:
+        save_agenda(self.database, {CALENDAR: rows(line("央行政策利率", "2027-02-04 20:00", country="英国", forecast="4.25")),
+                                    EARNINGS: (company("摩根大通", "2027-02-04 21:00", session="before"),)}, AT)
+        self.assertEqual(["20:00 英国：央行政策利率 预期 4.25%", "今天美股开盘前 摩根大通公布财报"],
+                         agenda_lines(self.database, at("2027-02-04 20:00") + 7, at("2027-02-05 20:00"), BEIJING))
 
     def test_with_more_than_fits_the_weightiest_stay_in_their_order(self) -> None:
         save_agenda(self.database, {CALENDAR: rows(

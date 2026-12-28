@@ -288,9 +288,13 @@ _COMMON_SETTINGS = frozenset({
     "catalog_entry", "catalog_feed", "content_policy", "max_content_age_seconds", "topic", "user_confirmed_official_url"})
 
 
+# Written by earlier releases; they mean nothing now and must not block a save.
+_RETIRED_SETTINGS = {"host": frozenset({"load1", "load_sustain_seconds"})}
+
+
 def _check_settings(source_id: str, kind: str, settings: Mapping[str, Any], registry: ProviderRegistry) -> None:
     """A mistyped setting must not leave the owner believing that it works."""
-    known = {field.name for field in registry.require(kind).settings} | _COMMON_SETTINGS
+    known = {field.name for field in registry.require(kind).settings} | _COMMON_SETTINGS | _RETIRED_SETTINGS.get(kind, frozenset())
     for name in sorted(set(settings) - known):
         close = difflib.get_close_matches(name, sorted(known), n=1)
         raise ConfigError(f"来源 {source_id} 的设置里有不认识的项目 {name}" + (f"，是不是想写 {close[0]}？" if close else ""))

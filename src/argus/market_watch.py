@@ -123,7 +123,7 @@ DEFAULT_WATCH = (
     Instrument("DE10Y", "德国10年期国债收益率", 16, YIELDS, "德债", short="10年期德债", words=r"德国国债|欧洲央行|\bBunds?\b|\bECB\b"),
     Instrument("UK10Y", "英国10年期国债收益率", 18, YIELDS, "英债", short="10年期英债", words=r"英国国债|英国央行|英镑|\bBank of England\b|\bgilts?\b"),
     Instrument("CN10Y", "中国10年期国债收益率", 5, YIELDS, "中债", short="10年期中债", words=r"人民银行|中国央行|中国国债|\bPBOC\b"),
-    Instrument("whUSDCNY", "美元兑人民币", 0.9, RATES, words=r"人民币|\byuan\b|\brenminbi\b"),
+    Instrument("whUSDCNY", "美元兑人民币", 0.9, RATES, words=r"人民币(?=汇率|中间价|兑|升|贬|走|盘中|跌|涨|对)|(?:离岸|在岸)人民币|(?<!billion )(?<!million )(?<!trillion )\byuan\b|\brenminbi\b"),
     Instrument("whUSDJPY", "美元兑日元", 2.2, RATES, words=_JAPAN),
     Instrument(DOLLAR, "美元指数", 1.3, RATES),
     Instrument("hf_OIL", "布伦特原油", 8.5, RATES, unit="美元", words=r"油价|原油|石油|欧佩克|\bcrude\b|\boil\b|\bOPEC\b"),
@@ -213,6 +213,14 @@ class Reading:
             return max((number for number, mark in enumerate(marks, 1) if self.reference < mark <= self.price), default=0)
         # 3.5 % must be 3.5 %, whatever binary fractions make of it.
         return int(abs(self.change) / self.item.threshold + 1e-9)
+
+
+# No market moved like this in a day; a price beyond it lacks a digit or belongs to something else.
+_IMPOSSIBLE = {INDICES: 25.0, YIELDS: 150.0, RATES: 45.0, GIANTS: 60.0}
+
+
+def is_plausible(reading: Reading) -> bool:
+    return abs(reading.change) <= _IMPOSSIBLE.get(reading.item.group, 95.0) or reading.item.code == VIX
 
 
 def is_unusual(code: str, price: float, change: float, threshold: float) -> bool:

@@ -181,8 +181,8 @@ def _huanqiu_rows(text: str) -> list[_Row]:
 _FLASH_ROUNDUP_RE = re.compile(r"^提醒[：:]|关注点|早餐|要闻汇总|盘前你需要了解|重点关注|收评|速评|点击查看|直播中")
 _FLASH_FIGURE_RE = re.compile(r"(?:预期|前值|初值)[^。]{0,24}?\d")
 _FLASH_LEADING_RE = re.compile(r"CPI|PCE|非农|失业率|GDP|利率|PPI|PMI|零售销售")
-# Figures of one release arrive one by one within a minute or so.
-_FLASH_SETTLED_SECONDS = 90
+# Figures of one release arrive one by one within their minute.
+_FLASH_SETTLED_SECONDS = 30
 
 
 def _flash_rows(text: str) -> list[_Row]:
@@ -196,6 +196,7 @@ def _flash_rows(text: str) -> list[_Row]:
     if not isinstance(rows, list) or not rows:
         raise ValueError("index is not a list")
     now = int(datetime.now(UTC).timestamp())
+    oldest = min(int(row["display_time"]) for row in rows) // 60
     result: list[_Row] = []
     figures: dict[tuple[int, str], list[tuple[bool, str, str, int]]] = {}
     for row in rows:
@@ -210,7 +211,8 @@ def _flash_rows(text: str) -> list[_Row]:
             continue
         result.append((str(row["uri"]), title[:160], "", datetime.fromtimestamp(moment, UTC).isoformat(), "", body[:1000]))
     for (minute, _), lines in figures.items():
-        if now - minute * 60 < 60 + _FLASH_SETTLED_SECONDS:
+        # At the end of the list a release loses its lines one by one; it was read long ago.
+        if now - minute * 60 < 60 + _FLASH_SETTLED_SECONDS or minute <= oldest < max(int(row["display_time"]) for row in rows) // 60:
             continue
         lines.sort(key=lambda line: line[0])
         result.append((min(line[2] for line in lines), "；".join(line[1] for line in lines[:3])[:240], "",

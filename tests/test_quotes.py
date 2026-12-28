@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from dataclasses import replace
@@ -18,7 +19,7 @@ from argus.config import ConfigError, _parse_rule, parse_source_config
 from argus.database import Database
 from argus.events import PersistedEvent
 from argus.market_moves import Memory, gather, load_memory, market_context, priority, summary, title
-from argus.market_watch import DEFAULT_WATCH, GROUP_NAMES, Reading, lookup, signed_change
+from argus.market_watch import DEFAULT_WATCH, GROUP_NAMES, Reading, is_plausible, lookup, signed_change
 from argus.models import Observation, Quote, SourceState
 from argus.news_rollout import plan_audit
 from argus.quotes import QuoteCollector, QuoteError, market_of, parse_watch, quote_group, quote_text, read_bond, read_quote
@@ -138,6 +139,19 @@ class QuoteTests(unittest.TestCase):
             self.read()
         self.assertTrue(caught.exception.retryable)
 
+    def test_a_price_no_market_can_have_is_no_reading(self) -> None:
+        for name, price, reference, plausible in (("sh000001", 35.5, 3550.0, False), ("usNVDA", 100.0, 141.0, True), ("usNVDA", 1.4, 141.0, False),
+                                                  ("US10Y", 50.2, 5.02, False), ("US10Y", 5.6, 5.02, True), (".VIX", 82.0, 14.0, True)):
+            with self.subTest(name=name, price=price):
+                self.assertEqual(plausible, is_plausible(Reading(lookup(name), price, reference, AT)))
+
+    def test_the_yuan_as_money_is_not_the_yuan_as_a_currency(self) -> None:
+        words = re.compile(lookup("whUSDCNY").words, re.IGNORECASE | re.ASCII)
+        for text, found in (("人民币汇率创逾一个月最大涨幅", True), ("离岸人民币跌破6.7", True), ("Yuan falls to weakest since March", True),
+                            ("农业银行：拟向中国互联网投资基金出资50亿元人民币", False), ("BYD to invest 5 billion yuan in Hungary", False)):
+            with self.subTest(text=text):
+                self.assertEqual(found, words.search(text) is not None)
+
     def test_what_was_told_survives_a_reading_that_misses_it(self) -> None:
         self.service.yields = {"US10Y": "5.2%"}
         self.assertEqual(1, len(self.read().observations))
@@ -226,6 +240,17 @@ class QuoteTests(unittest.TestCase):
         stored = database.connection.execute("SELECT priority,message FROM alerts").fetchone()
         self.assertEqual(5, stored["priority"])
         self.assertEqual("上证指数 3,238（跌 7.5%）。\n其他：10年期美债 5.02%（-1 基点），美元指数 106.3（+0.2%）。", stored["message"])
+
+    def test_a_service_that_fails_once_does_not_take_its_prices_with_it(self) -> None:
+        database = self.database()
+        rules = RuleSet.from_config((), "eos")
+        database.record_source_success(self.source.id, self.read(first=True), rules, AT, "eos")
+        self.service.down = {"gtimg"}
+        database.record_source_success(self.source.id, self.read(), rules, AT + 300, "eos")
+        found = {item["symbol"]: item["fetched_at"] for item in database.markets.latest()}
+        self.assertEqual((AT, AT + 300), (found["sh000001"], found["US10Y"]))
+        database.record_source_success(self.source.id, self.read(), rules, AT + 90000, "eos")
+        self.assertNotIn("sh000001", [item["symbol"] for item in database.markets.latest()], "nobody has read it for a day")
 
     # --- for other pages -------------------------------------------------------------
     def test_a_stored_price_can_be_written_grouped_and_placed(self) -> None:

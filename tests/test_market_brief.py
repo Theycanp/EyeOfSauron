@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from argus.attention import EventJudgement
+from argus.models import Quote
 from argus.market_brief import compose_brief, queue_market_brief
 
 import test_attention as fixtures
@@ -66,6 +68,51 @@ class QueueTests(fixtures.EngineFixture):
         [(title, text, priority)] = self.briefs()
         self.assertEqual(("市场早报：美债收益率升至19年新高", 2), (title, priority))
         self.assertNotIn("日经", text)
+
+    def quotes(self, at: int, percent: float, *, quoted: int | None = None) -> None:
+        stamp = quoted or at - 60
+        with self.database.unit_of_work():
+            self.database.markets.record("market_quotes", [
+                Quote("usINX", "标普500", 6900.0, percent, stamp, 3.5), Quote("usIXIC", "纳斯达克", 23456.0, percent, stamp, 4.5),
+                Quote("US10Y", "10年期美债", 5.02, 12.0 if percent else 0.0, stamp, 16.0)], at)
+
+    def watched(self) -> None:
+        self.database.sync_source_runtime([("market_quotes", "quotes", True, 300)], {"market_quotes"}, config_revision=1, now=0)
+
+    def test_the_session_is_told_as_it_closed(self) -> None:
+        self.watched()
+        close = int(datetime(2026, 12, 22, 16, 15, tzinfo=ZoneInfo("America/New_York")).timestamp())
+        self.quotes(close - 3600, -0.2)
+        self.assertFalse(queue_market_brief(self.database, "eos-news", close - 3600))
+        self.quotes(close, -1.3)
+        queue_market_brief(self.database, "eos-news", close)
+        self.quotes(MORNING - 60, 0.0)  # bonds have begun a new day by now
+        self.assertTrue(queue_market_brief(self.database, "eos-news", MORNING))
+        [(title, text, _)] = self.briefs()
+        self.assertEqual("隔夜美股：标普500 -1.3%，纳斯达克 -1.3%", title)
+        self.assertIn("+12 基点", text)
+
+    def test_after_a_night_off_it_waits_for_a_reading_instead_of_telling_the_evening(self) -> None:
+        self.watched()
+        self.judged("Treasury yields jump to 19-year high after weak bond auction", "美债收益率升至19年新高", 4)
+        self.quotes(MORNING - 9 * 3600, 0.1)  # half an hour into trading, then EOS was off
+        self.assertFalse(queue_market_brief(self.database, "eos-news", MORNING))
+        self.quotes(MORNING + 120, -1.3, quoted=MORNING - 3 * 3600)
+        self.assertTrue(queue_market_brief(self.database, "eos-news", MORNING + 180))
+        self.assertEqual("隔夜美股：标普500 -1.3%，纳斯达克 -1.3%", self.briefs()[0][0])
+
+    def test_without_any_reading_the_news_goes_out_an_hour_later(self) -> None:
+        self.watched()
+        self.judged("Treasury yields jump to 19-year high after weak bond auction", "美债收益率升至19年新高", 4)
+        self.quotes(MORNING - 9 * 3600, 0.1)
+        self.assertFalse(queue_market_brief(self.database, "eos-news", MORNING))
+        self.assertTrue(queue_market_brief(self.database, "eos-news", MORNING + 3600))
+        self.assertEqual("市场早报：美债收益率升至19年新高", self.briefs()[0][0])
+
+    def test_what_a_digest_printed_is_not_repeated(self) -> None:
+        key = self.judged("Treasury yields jump to 19-year high after weak bond auction", "美债收益率升至19年新高", 4)
+        with patch.object(type(self.database.briefs), "printed", lambda *_, **__: {key: MORNING - 4 * 3600}):
+            self.assertFalse(queue_market_brief(self.database, "eos-news", MORNING))
 
     def test_the_owner_can_do_without_it_and_sunday_has_none(self) -> None:
         self.judged("Treasury yields jump to 19-year high after weak bond auction", "美债收益率升至19年新高", 4)

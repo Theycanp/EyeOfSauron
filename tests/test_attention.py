@@ -278,6 +278,16 @@ class AttentionEngineTests(EngineFixture):
         self.engine.judge = _Judge(EventJudgement(5, True, "美股重挫", "科技股领跌", "抛售扩大", 1, same_as=str(key)))
         self.arrive("US stocks tumble as chip shares sink in worst day since 2025", "FT", at=NOW + 600)
         self.assertEqual(0, self.run_once(NOW + 660))
+        # The price report is itself the strongest of the event; its own weight is no new development.
+        self.database.connection.execute("UPDATE observations SET salience=90 WHERE id=?", (int(observation),))
+        self.database.connection.commit()
+        told = self.database.attention.direct_alert(str(key), NOW - 3600)
+        assert told is not None
+        self.assertEqual(90, told.salience)
+        reports = self.database.attention.list_attention_reports(str(key), since=NOW - 86400)
+        later = decide_attention(reports, now=NOW + 5000, settings=AttentionSettings(), previous_push=told,
+                                 judgement=EventJudgement(5, True, "美股重挫", "科技股领跌", "", 0))
+        self.assertEqual("suppress", later.outcome)
         self.engine.judge = _Judge(EventJudgement(5, True, "日本央行意外加息", "日元急升"))
         self.arrive("Bank of Japan unexpectedly raises interest rates to 31-year high", "CNA", at=NOW + 1200)
         self.assertEqual(1, self.run_once(NOW + 1260))

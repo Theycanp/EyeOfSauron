@@ -422,10 +422,13 @@ class SQLiteAttention:
     def direct_alert(self, event_key: str, since: int) -> RecentPush | None:
         """A subscription rule may already have told the reader about this event."""
         row = self.connection.execute(
-            "SELECT a.created_at,a.priority FROM alerts a JOIN event_reports er ON er.observation_id=a.observation_id "
-            "JOIN events e ON e.id=er.event_id WHERE e.event_key=? AND a.created_at>=? "
+            "SELECT a.created_at,a.priority,o.salience FROM alerts a JOIN event_reports er ON er.observation_id=a.observation_id "
+            "JOIN observations o ON o.id=a.observation_id JOIN events e ON e.id=er.event_id WHERE e.event_key=? AND a.created_at>=? "
             "AND a.status IN ('pending','sending','delivered') ORDER BY a.created_at DESC LIMIT 1", (event_key, since)).fetchone()
-        return RecentPush(event_key, int(row[0]), 88.0 if int(row[1]) >= 5 else 70.0, 1.0) if row is not None else None
+        if row is None:
+            return None
+        # As strong as the report that was told: its own weight is no new development.
+        return RecentPush(event_key, int(row[0]), 88.0 if int(row[1]) >= 5 else 70.0, 1.0, salience=max(60.0, float(row[2] or 0.0)))
 
     def record_decision(self, event_key: str, decision: AttentionDecision, *, now: int, topic: str,
                         title: str = "", message: str = "", event_url: str = "", needs_review: bool = False) -> int | None:

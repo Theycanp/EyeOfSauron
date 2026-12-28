@@ -62,7 +62,7 @@ class NewsroomListTests(unittest.TestCase):
         def flash(number: int, text: str, *, score: int = 2, title: str = "", at: int = moment) -> dict[str, object]:
             return {"uri": f"https://wallstreetcn.com/livenews/{number}", "display_time": at, "score": score, "title": title, "content_text": text}
         rows = [
-            flash(1, "美国11月耐用品订单环比初值 -1.6%，预期 -0.7%，前值 0.2%。"), flash(2, "美国11月PCE物价指数同比 3.8%，预期 3.7%，前值 3.8%。", score=3, at=moment + 20),
+            flash(0, "沪指早盘走弱。", score=1, at=moment - 3600), flash(1, "美国11月耐用品订单环比初值 -1.6%，预期 -0.7%，前值 0.2%。"), flash(2, "美国11月PCE物价指数同比 3.8%，预期 3.7%，前值 3.8%。", score=3, at=moment + 20),
             flash(3, "美国11月核心PCE物价指数同比 3.41%，预期 3.3%，前值 3.3%。", at=moment + 40), flash(4, "加拿大10月GDP环比 0.2%，前值 -0.3%。"),
             flash(5, "造纸板块短线走低，山鹰国际跌停。", score=1), flash(6, "今日要点……", title="华尔街见闻早餐 | 2026年12月24日", score=3),
             flash(7, "据英国金融时报，OpenAI营收增长放缓。 落后于自设的四季度目标。"), flash(8, "韩国首尔综指涨幅扩大至3%。", title="韩国股市午后大涨"),
@@ -75,7 +75,9 @@ class NewsroomListTests(unittest.TestCase):
         self.assertEqual("https://wallstreetcn.com/livenews/1", release.url)
         self.assertEqual({"加拿大10月GDP环比 0.2%，前值 -0.3%", "据英国金融时报，OpenAI营收增长放缓", "韩国股市午后大涨", release.title}, set(items),
                          "chatter and round-ups are left out, a release still coming in is not told by halves")
-        self.assertEqual((), read("wallstreetcn", "flash", json.dumps({"data": {"items": rows[4:5]}})), "a calm night is no failure")
+        cut = json.dumps({"data": {"items": [rows[2], rows[3], *rows[7:]]}})
+        self.assertFalse([item for item in read("wallstreetcn", "flash", cut) if "PCE" in item.title], "at the end of the list the same release would come back in parts")
+        self.assertEqual((), read("wallstreetcn", "flash", json.dumps({"data": {"items": rows[5:6]}})), "a calm night is no failure")
         with self.assertRaises(FeedError):
             read("wallstreetcn", "flash", '{"data":{"items":[]}}')
 

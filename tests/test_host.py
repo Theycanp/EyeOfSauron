@@ -94,10 +94,16 @@ class SlowedTests(HostCase):
         self.assertEqual([], self.titles(5000, stalled={"io": 90.0}), "nobody looked in between")
         self.assertIn("unknown:slowed", self.poll(5060, stalled={"memory": None, "io": None, "own": None}).warnings)
 
-    def test_an_alarm_of_the_old_load_check_ends_silently(self) -> None:
+    def test_an_alarm_of_the_old_load_check_is_closed(self) -> None:
         self.state = replace(self.state, cursor=json.dumps({"at": START, "checks": {"load": {"since": START - 9, "told": 1, "count": 2, "title": "服务器一直很忙"}}}))
-        for seconds in range(60, 1500, 60):
-            self.assertEqual([], self.titles(seconds))
+        told = [item for seconds in range(60, 1500, 60) for item in self.poll(seconds).observations]
+        self.assertEqual([("问题已解除：服务器一直很忙", f"host:load:{START - 9}")], [(item.title, item.attributes["incident_key"]) for item in told])
+
+    def test_limits_of_older_configurations_do_not_block_a_save(self) -> None:
+        raw = {"id": "server", "kind": "host", "publisher": "x", "settings": {"paths": ["/"], "load1": 6.0, "load_sustain_seconds": 1800}}
+        self.assertEqual(["/"], parse_source_config(raw).settings["paths"])
+        with self.assertRaises(ConfigError):
+            parse_source_config({**raw, "settings": {"load5": 3}})
 
     def test_the_kernel_figures_are_read(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -115,6 +121,13 @@ class SlowedTests(HostCase):
                 told.append((hours, item.title))
                 self.assertEqual(2, item.attributes["notification_priority"])
         self.assertEqual([(6.0, "后台程序一直占满处理器：stuck")], told)
+
+    def test_a_service_still_busy_after_a_pause_of_eos_is_not_called_healed(self) -> None:
+        def poll(hours: float) -> list[str]:
+            return [item.title for item in self.poll(int(hours * 3600), _service_seconds={"stuck.service": hours * 3600}, _show_units={}).observations]
+        told = [title for quarter in range(28) for title in poll(quarter / 4)]
+        self.assertEqual(1, len(told))
+        self.assertEqual([], [title for quarter in range(40, 80) for title in poll(quarter / 4)])
 
     def test_a_restart_or_an_idle_hour_starts_the_count_again(self) -> None:
         for quarter in range(0, 40):

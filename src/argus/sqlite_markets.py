@@ -42,9 +42,10 @@ class SQLiteMarkets:
         self.connection = database.connection
 
     def record(self, source_id: str, quotes: Sequence[Quote], now: int) -> None:
-        """Part of the caller's transaction. Instruments no longer watched leave
-        with the first poll that does not list them."""
-        self.connection.execute("DELETE FROM market_quotes WHERE source_id=?", (source_id,))
+        """Part of the caller's transaction. A price that could not be read this time
+        keeps its last reading and its time; an instrument nobody watches any
+        more leaves a day later."""
+        self.connection.execute("DELETE FROM market_quotes WHERE source_id=? AND fetched_at<?", (source_id, now - 86400))
         self.connection.executemany(
             "INSERT OR REPLACE INTO market_quotes(source_id,symbol,position,name,price,change_percent,threshold,quoted_at,fetched_at) "
             "VALUES(?,?,?,?,?,?,?,?,?)",
