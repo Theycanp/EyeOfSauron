@@ -208,13 +208,23 @@ Removed from the catalogue because they never worked for this collector: WHO hea
   technology coverage. It cannot replace independent reporting about customer
   restrictions or confidential enterprise policy.
 
-The referenced Sina story, “英伟达，开始限制 Claude 使用了”, is a secondary
-technology report about enterprises limiting model use around sensitive data.
-Sina's discoverable public technology/finance RSS endpoints were tested but their
-newest items were from 2018, so they were not enabled as if current. The system
-instead adds the verified NVIDIA primary feed and retains its pluggable catalog
-for future current Chinese technology sources. A source must be genuinely live;
-headline relevance alone is not enough to waive freshness and licensing checks.
+Sina's own feeds have carried nothing new since 2018. Its technology channel is read from
+the public rolling list instead, see below.
+
+## Chinese newsrooms without a feed (2026-12-28)
+
+The owner had named Lianhe Zaobao, Global Times, Sina Technology and Google News.
+
+| Source | How it is read | Note |
+|---|---|---|
+| 联合早报 中国、国际 | the public page of the latest news, 50 headlines | the page shows days, not times; the first sight counts |
+| 环球网 国际、国内、社会 | world: the public rolling list, 20 headlines with a first paragraph; the others: the channel page, some ten headlines | world news is mostly Xinhua and CCTV copy, minutes old |
+| 新浪科技 | the public rolling list, 30 headlines with a first paragraph | much company news, left to the headline grading |
+| 谷歌新闻 | not read | robots.txt closes `/rss` to every reader; its entry left the catalogue |
+
+Only headlines, the first paragraph where the list has one, and the link are kept. Zaobao
+closes its site to the crawlers of AI companies by name and leaves these pages open to other
+readers; EOS reads one page every five minutes for one person and republishes nothing.
 
 ## Activation and change control
 

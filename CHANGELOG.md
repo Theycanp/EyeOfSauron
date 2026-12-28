@@ -25,6 +25,7 @@ collected in `docs/REQUIREMENTS.md` and compared with what the system really did
 - After an outage of the push server or of EOS itself the owner is told how long it lasted
   and what was missed.
 - Public dangers at the top of hot lists are weighed for a push.
+- Lianhe Zaobao, Global Times online and Sina Technology, read from their public lists.
 - Unusual moves of ten indices, currencies and commodities, without any key.
 - Reminders in one line of Chinese, with weekly, monthly, yearly, working-day and lunar
   rules; “received” and “later” buttons in the notification.

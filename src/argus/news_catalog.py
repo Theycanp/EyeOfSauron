@@ -110,7 +110,7 @@ def _feed(
     # Newsrooms publish daily, institutions pause for weeks. Within these bounds
     # the history of a source tells sooner that it stands still.
     days = {
-        "feeds.bloomberg.com": 3, "www.ft.com": 3, "www.channelnewsasia.com": 3, "rss.nytimes.com": 3, "news.google.com": 3,
+        "feeds.bloomberg.com": 3, "www.ft.com": 3, "www.channelnewsasia.com": 3, "rss.nytimes.com": 3,
         "feeds.content.dowjones.io": 4, "www.economist.com": 14,
     }.get(urlsplit(url).hostname or "", 90)
     return NewsFeedTemplate(feed_id, label, section, url, tuple(allowed_hosts), days * 86400)
@@ -504,20 +504,6 @@ NEWS_SOURCE_CATALOG = NewsSourceCatalog((
         "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
         "Official NYT World RSS, verified current on 2026-09-16. Secondary reporting and headline metadata only; full articles may require subscription.",
         region="NORTH_AMERICA", source_tier="secondary", default_importance=3, topic="world",
-    ),
-    NewsSourceEntry(
-        "google_news",
-        "Google News",
-        "https://news.google.com/",
-        AccessModel.PUBLIC,
-        IntegrationMode.VERIFIED_RSS,
-        (_feed("zh_cn", "中文聚合", "News aggregation and social signals",
-               "https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
-               "news.google.com"),),
-        "https://news.google.com/",
-        "Google News public aggregation feed, verified current on 2026-09-16. It is a discovery and corroboration signal, never treated as a primary source.",
-        content_policy=ContentPolicy.FEED_METADATA_ONLY.value,
-        region="GLOBAL", source_tier="secondary", default_importance=2, topic="social",
     ),
     NewsSourceEntry(
         "un_news_middle_east",

@@ -76,6 +76,11 @@ def plan_coverage(current: Mapping[str, Any], base_sources: tuple[Any, ...] = ()
 #   newsrooms report great earthquakes and tsunami within minutes.
 AUDIT_RETIRED = ("japan_meteorological_agency_high_frequency",)
 QUOTES_SOURCE = "market_quotes"
+# Newsrooms the owner had named; none has a feed, all three have a public index page.
+AUDIT_ADDITIONS: tuple[tuple[str, str, int], ...] = (
+    ("zaobao", "china", 300), ("zaobao", "world", 600), ("huanqiu", "world", 300), ("huanqiu", "china", 900), ("huanqiu", "society", 900),
+    ("sina_technology", "roll", 300),
+)
 
 
 def plan_audit(
@@ -112,6 +117,14 @@ def plan_audit(
             if missing:
                 settings.update(missing)
                 changes["host"].append(source["id"])
+    present = {source["id"] for source in sources} | taken
+    for entry_id, feed_id, interval in AUDIT_ADDITIONS:
+        source_id = f"{entry_id}_{feed_id}"
+        if source_id not in present:
+            source = NEWS_SOURCE_CATALOG.source_template(
+                entry_id, feed_id, source_id, enabled=True, user_confirmed=True, poll_interval_seconds=interval)
+            sources.append(source)
+            changes["added"].append(source)
     if QUOTES_SOURCE not in {source["id"] for source in sources} | taken:
         source = {
             "id": QUOTES_SOURCE, "kind": "quotes", "publisher": "市场行情", "section": "指数、汇率与商品", "dedupe_scope": QUOTES_SOURCE,

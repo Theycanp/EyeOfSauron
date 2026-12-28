@@ -1,11 +1,12 @@
-"""Dated official announcement indexes using the same bounded transport as RSS."""
+"""Dated index pages of institutions and newsrooms without a feed, read with the same bounded transport as RSS."""
 from __future__ import annotations
 
 import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
+from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -86,6 +87,7 @@ _ENGLISH_DATE_RE = re.compile(
     r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(20\d{2})\b")
 _MONTHS = {name: index for index, name in enumerate((
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"), 1)}
+_URL_DAY_RE = re.compile(r"/story(20\d{2})([01]\d)([0-3]\d)-")
 _URL_STAMP_RE = re.compile(r"/(20\d{2})([01]\d)([0-3]\d)([0-2]\d)([0-5]\d)([0-5]\d)\d*(?:[/_.]|$)")
 
 
@@ -113,6 +115,9 @@ def _precise_date(url: str, before: str, after: str, timezone: str) -> tuple[dat
         stamp = _URL_STAMP_RE.search(urlsplit(url).path)
         if stamp:
             return datetime(*(int(part) for part in stamp.groups()), tzinfo=zone), True  # type: ignore[arg-type,misc]
+        day = _URL_DAY_RE.search(urlsplit(url).path)
+        if day:
+            return datetime(*(int(part) for part in day.groups()), tzinfo=zone), False  # type: ignore[arg-type,misc]
         if "T" in before:
             exact = datetime.fromisoformat(before.replace("Z", "+00:00"))
             return exact if exact.tzinfo else exact.replace(tzinfo=zone), True
@@ -126,6 +131,59 @@ def _precise_date(url: str, before: str, after: str, timezone: str) -> tuple[dat
     except ValueError:
         return None
     return None
+
+
+# href, title, date inside the link, <time> before it, text after it, summary
+_Row = tuple[str, str, str, str, str, str]
+
+
+def _govcn_rows(text: str) -> list[_Row]:
+    rows = json.loads(text)
+    if not isinstance(rows, list):
+        raise ValueError("index is not a list")
+    return [(row["URL"], row["TITLE"], row["DOCRELPUBTIME"], "", "", "") for row in rows]
+
+
+def _sina_rows(text: str) -> list[_Row]:
+    """The rolling list of a Sina channel: seconds since 1970, and a first paragraph."""
+    rows = json.loads(text)["result"]["data"]
+    if not isinstance(rows, list):
+        raise ValueError("index is not a list")
+    return [(row["url"], row["title"], "", datetime.fromtimestamp(int(row["ctime"]), UTC).isoformat(), "",
+             " ".join(str(row.get("intro") or "").split())[:1000]) for row in rows]
+
+
+_HUANQIU_ITEM_RE = re.compile(r'<textarea class="item-aid">([0-9A-Za-z]{6,20})</textarea>(.*?)</div>', re.DOTALL)
+_HUANQIU_FIELD_RE = re.compile(r'<textarea class="item-(title|time|cnf-host)">([^<]*)</textarea>')
+
+
+def _huanqiu_rows(text: str) -> list[_Row]:
+    """The rolling list of a huanqiu.com channel, or its page, whose items stand in hidden text areas."""
+    result: list[_Row] = []
+    if text.lstrip().startswith("{"):
+        for row in json.loads(text)["list"]:
+            if row.get("aid") and str(row.get("ctime", "")).isdigit():  # the list ends with an empty item
+                result.append((f"https://{row['host']}/article/{row['aid']}", row["title"], "",
+                               datetime.fromtimestamp(int(row["ctime"]) / 1000, UTC).isoformat(), "",
+                               " ".join(str(row.get("summary") or "").split())[:1000]))
+        return result
+    for identifier, body in _HUANQIU_ITEM_RE.findall(text):
+        fields = dict(_HUANQIU_FIELD_RE.findall(body))
+        host, stamp = fields.get("cnf-host", ""), fields.get("time", "")
+        if fields.get("title") and stamp.isdigit() and re.fullmatch(r"[a-z]+\.huanqiu\.com", host):
+            result.append((f"https://{host}/article/{identifier}", " ".join(unescape(fields["title"]).split()), "",
+                           datetime.fromtimestamp(int(stamp) / 1000, UTC).isoformat(), "", ""))
+    return result
+
+
+def _html_rows(text: str) -> list[_Row]:
+    parser = _AnnouncementLinks()
+    parser.feed(text)
+    parser.close()
+    return [(*row, "") for row in parser.links]
+
+
+_READERS = {"html": _html_rows, "html_dated": _html_rows, "govcn_json": _govcn_rows, "sina_roll": _sina_rows, "huanqiu": _huanqiu_rows}
 
 
 class OfficialListCollector(RssCollector):
@@ -143,29 +201,21 @@ class OfficialListCollector(RssCollector):
             text = payload.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise FeedError("official index must use UTF-8") from exc
-        if self.config.settings.get("index_format") == "govcn_json":
-            try:
-                rows = json.loads(text)
-                if not isinstance(rows, list):
-                    raise ValueError("index is not a list")
-                links = [(row['URL'], row['TITLE'], row['DOCRELPUBTIME'], "", "") for row in rows]
-                if any(not all(isinstance(value, str) for value in row) for row in links):
-                    raise ValueError("index fields are not text")
-            except (ValueError, KeyError, TypeError) as exc:
-                raise FeedError("official JSON index has an invalid shape") from exc
-        else:
-            parser = _AnnouncementLinks()
-            parser.feed(text)
-            parser.close()
-            links = parser.links
+        index_format = str(self.config.settings.get("index_format") or "html")
+        try:
+            links = _READERS[index_format](text)
+            if any(not isinstance(value, str) for row in links for value in row):
+                raise ValueError("index fields are not text")
+        except (ValueError, KeyError, TypeError, OverflowError, OSError) as exc:
+            raise FeedError("official index has an invalid shape") from exc
         root = ET.Element("rss")
         channel = ET.SubElement(root, "channel")
         seen: set[str] = set()
         prefixes = self.config.settings.get("article_url_prefixes", [])
         timezone = str(self.config.settings.get("timezone", "UTC"))
-        neighbours = self.config.settings.get("index_format") == "html_dated"
+        neighbours = index_format not in {"html", "govcn_json"}
         dated: dict[str, bool] = {}
-        for href, title, date, before, after in links:
+        for href, title, date, before, after, summary in links:
             link = _safe_link(urljoin(str(self.config.url), href), self.config.allowed_hosts)
             if not link or link in seen or len(title.strip()) < 6:
                 continue
@@ -184,7 +234,7 @@ class OfficialListCollector(RssCollector):
             item = ET.SubElement(channel, "item")
             for tag, value in (
                 ("title", title[:1000]), ("link", link), ("guid", link),
-                ("pubDate", published.isoformat()),
+                ("pubDate", published.isoformat()), ("description", summary),
             ):
                 ET.SubElement(item, tag).text = value
         if not seen:

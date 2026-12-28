@@ -49,7 +49,7 @@ class Service:
 class QuoteTests(unittest.TestCase):
     def setUp(self) -> None:
         plan, _ = plan_audit({})
-        self.raw, self.rule = plan["sources"][0], plan["rules"][0]
+        self.raw, self.rule = plan["sources"][-1], plan["rules"][0]
         self.source = parse_source_config(self.raw)
         self.service = Service()
         self.cursor: str | None = "{}"

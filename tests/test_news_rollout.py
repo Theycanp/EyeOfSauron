@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from argus.config import _parse_rule, parse_source_config
 from argus.news_catalog import NEWS_SOURCE_CATALOG
-from argus.news_rollout import COVERAGE_SELECTION, plan_audit, plan_coverage
+from argus.news_rollout import AUDIT_ADDITIONS, COVERAGE_SELECTION, plan_audit, plan_coverage
 
 
 class AuditPlanTests(unittest.TestCase):
@@ -28,7 +28,8 @@ class AuditPlanTests(unittest.TestCase):
         original = deepcopy(self.current)
         planned, changes = plan_audit(self.current, state_directory="/var/lib/example", console_host="console.example:8443")
         self.assertEqual(original, self.current)
-        self.assertEqual((["japan_meteorological_agency_high_frequency"], ["channel_news_asia_news"], ["host_health"], ["market_quotes"]),
+        self.assertEqual((["japan_meteorological_agency_high_frequency"], ["channel_news_asia_news"], ["host_health"],
+                          [*(f"{entry}_{feed}" for entry, feed, _ in AUDIT_ADDITIONS), "market_quotes"]),
                          (changes["retired"], changes["limits"], changes["host"], [item["id"] for item in changes["added"]]))
         by_id = {item["id"]: item for item in planned["sources"]}
         self.assertEqual(86400, by_id["new_york_times_world"]["settings"]["max_content_age_seconds"])
@@ -47,6 +48,8 @@ class AuditPlanTests(unittest.TestCase):
     def test_every_catalogue_source_passes_the_strict_settings_check(self) -> None:
         planned, _ = plan_coverage({})
         self.assertEqual(len(COVERAGE_SELECTION), len(planned["sources"]))
+        for source in plan_audit({})[0]["sources"]:
+            parse_source_config(source)
         for entry in NEWS_SOURCE_CATALOG.describe():
             for feed in entry["feeds"]:
                 raw = NEWS_SOURCE_CATALOG.source_template(entry["id"], feed["id"], "probe_source", enabled=True, user_confirmed=True)

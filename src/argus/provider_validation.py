@@ -19,6 +19,7 @@ from .content import parse_content_policy
 
 # Keys of argus.hot_boards.BOARD_FORMATS; repeated because the parsers import
 # the configuration that is validated here.
+INDEX_FORMATS = frozenset({"html", "html_dated", "govcn_json", "sina_roll", "huanqiu"})
 HOT_BOARD_FORMATS = frozenset({
     "baidu", "toutiao", "zhihu", "douyin", "tieba", "thepaper", "tencent", "bluesky", "google_trends", "rss_rank"})
 
@@ -328,7 +329,7 @@ def validate_provider_configuration(
     if enabled:
         _validate_declared_settings(spec, settings, location)
         if kind == "official_list":
-            if settings.get("index_format", "html") not in {"html", "html_dated", "govcn_json"}:
+            if settings.get("index_format", "html") not in INDEX_FORMATS:
                 raise ProviderConfigError("unsupported official index format")
             prefixes = settings.get("article_url_prefixes", [])
             if not 1 <= len(prefixes) <= 32:
