@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { AlertTriangle, BellRing, ChevronRight, CloudSun, FileText, Flame, LineChart, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, BellRing, CalendarClock, ChevronRight, CloudSun, FileText, Flame, LineChart, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
 import type { TodayEvent, TodayResponse } from '../../shared/types'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
@@ -53,8 +53,15 @@ function TodayContent({ today }: { today: TodayResponse }) {
     </Section>}
     {today.markets.length > 0 && <section className="today-section" aria-label="行情">
       <header><h2><LineChart size={17} />行情</h2></header>
-      <ul className="market-strip">{today.markets.map((item) => <li key={item.name} className={item.unusual ? 'unusual' : undefined}>
-        <span>{item.name}</span><strong>{price(item.price)}</strong><small>{item.change > 0 ? '+' : ''}{item.change.toFixed(2)}%</small></li>)}</ul>
+      <div className="market-groups">{today.markets.map((group) => <div key={group.id}>
+        <h3 id={`market-${group.id}`}>{group.name}</h3>
+        <ul aria-labelledby={`market-${group.id}`}>{group.items.map((item) => <li key={item.name} className={item.unusual ? 'unusual' : undefined}>
+          <span>{item.name}</span><strong>{item.price}</strong> <small>{item.change}</small></li>)}</ul>
+      </div>)}</div>
+    </section>}
+    {today.agenda.length > 0 && <section className="today-section" aria-label="接下来">
+      <header><h2><CalendarClock size={17} />接下来</h2></header>
+      <ul className="agenda-list">{today.agenda.map((item) => <li key={`${item.when} ${item.text}`}><time>{item.when}</time> <span>{item.text}</span></li>)}</ul>
     </section>}
     <Section area="reminders" title="提醒" icon={BellRing} href={hrefTo('reminders')} all="管理">
       {today.reminders.length > 0 && <ul className="read-list">{today.reminders.map((reminder) => <li key={reminder.id}><Link className="read-row one-line" href={hrefTo('reminders')}><strong>{reminder.title}</strong><time>{shortTime(reminder.next_at)}</time></Link></li>)}</ul>}
@@ -62,11 +69,6 @@ function TodayContent({ today }: { today: TodayResponse }) {
     </Section>
     </div>
   </div></>
-}
-
-/** Five figures are enough to recognise a price. */
-function price(value: number): string {
-  return value.toLocaleString('zh-CN', { maximumFractionDigits: value >= 1000 ? 0 : value >= 100 ? 1 : value >= 10 ? 2 : 4 })
 }
 
 function EventRow({ event }: { event: TodayEvent }) {

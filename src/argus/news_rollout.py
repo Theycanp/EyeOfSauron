@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
+from .agenda import agenda_source
 from .news_catalog import NEWS_SOURCE_CATALOG
 
 
@@ -108,6 +109,10 @@ def plan_finance(current: Mapping[str, Any], *, taken: frozenset[str] = frozense
                 entry_id, feed_id, source_id, enabled=True, user_confirmed=True, poll_interval_seconds=interval)
             sources.append(source)
             changes["added"].append(source)
+    agenda = agenda_source()
+    if agenda["id"] not in {source["id"] for source in sources} | taken:
+        sources.append(agenda)
+        changes["added"].append(agenda)
     return result, changes
 
 

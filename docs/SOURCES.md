@@ -190,10 +190,35 @@ becomes the summary of announcements that arrive as bare titles. Not fetched: US
 pages, Commission fact sheets, and any site that refused five pages in a row (tried again
 after a week). The same short text behind several addresses is a notice, not a text.
 
-**Market quotes** (`quotes.py`) need no key. Tencent's quote service and the public
-statistics of the Coinbase exchange answer automated readers. Sina refuses them (403) and
-Stooq excludes them in robots.txt, so neither is used. Thresholds for each instrument come
-from five years of daily closes; the table is in the module.
+**Market prices** (`quotes.py`) need no key. Three services are asked every five minutes and
+each may fail alone: Tencent's quote service (indices, the largest companies, exchange rates,
+oil, gold), the quote service behind CNBC's own pages (government bonds, VIX, dollar index)
+and the public statistics of the Coinbase exchange. Sina refuses automated readers (403) and
+Stooq excludes them in robots.txt, so neither is used. The robots.txt of CNBC's quote host
+itself answers 403, so it neither allows nor forbids anything.
+
+- `market_watch.py` holds the list in its groups and the threshold of each instrument, with
+  the table of five years of daily prices behind it: about four messages a year for an index
+  or a yield, about three for a company. Yields move in basis points; VIX is told at 30, 40
+  and 50.
+- `market_moves.py` gathers. The first unusual move goes out at once, the next ones together
+  an hour later. Twice the threshold and the index of a market not named yet break through. A company falling with its index, or
+  a second bond of one country, makes no message of its own.
+- Replayed over January 2022 to December 2026: 50 messages a year with one look at every
+  close (42 days a year with any), about 77 with an invented path between the day's open,
+  high, low and close (51 days a year); 2022 alone has twice as many as the years after it.
+- Below the prices stand at most two headlines of the last twelve hours that name what moved,
+  or the weightiest economic ones. They are called news of the same hours, never the cause.
+
+**Agenda** (`agenda.py`, kind `agenda`) is what comes next, not news: it brings no reports and
+no events, and its failures are shown on the console only. The weekly economic calendar of
+faireconomy.media is asked every two hours with conditional requests, once each time: it
+answers 429 to a second request within minutes. Kept are releases of high impact for the
+dollar, euro, pound, yen and yuan, every decision on interest rates, and the American figures
+that move everything. Nasdaq's earnings calendar is read once a day for the coming week and
+kept for companies above 300 billion dollars; it often does not know the hour of a report,
+and then the text does not claim one. Names are Chinese through the table in
+`agenda_names.py`. The result is the preference `agenda`, replaced with every good reading.
 
 Removed from the catalogue because they never worked for this collector: WHO headquarters
 (stopped in February 2026), the Australian Prime Minister (403) and UN OCHA (406).

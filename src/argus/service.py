@@ -30,6 +30,8 @@ from .event_linker import EventLinker, RoutedLinkJudge
 from .event_pool import EventPoolProjector
 from .hot_boards import BOARD_FORMATS
 from .loops import LoopRunner
+from .market_brief import queue_market_brief
+from .market_moves import market_context
 from .social_topics import BATCH as SOCIAL_BATCH, SocialDesk
 from .triage import BATCH as TRIAGE_BATCH, HeadlineTriage
 from .config import AppConfig, parse_source_config
@@ -266,6 +268,8 @@ class ArgusService:
             )
             for item in result.observations
         )
+        if source_config.kind == "quotes":
+            annotated = tuple(self._with_news(item, now) for item in annotated)
         result = replace(result, observations=annotated)
         report = self.database.record_source_success(
             source_id,
@@ -309,6 +313,14 @@ class ArgusService:
         else:
             LOGGER.debug("source_unchanged source=%s", source_id)
         return True
+
+    def _with_news(self, observation: Observation, now: int) -> Observation:
+        """What the news said beside a market move; the move is told without it too."""
+        try:
+            return market_context(self.database, observation, now)
+        except Exception as exc:
+            LOGGER.error("market_context_failed error=%s", sanitize_error(exc))
+            return observation
 
     async def deliver_one(self) -> bool:
         if self.notifier is None:
@@ -721,6 +733,7 @@ class ArgusService:
         await self.attention.process_once(also=grown)
         self.event_linker.settle_grown(grown)
         self.database.queue_morning_news(self.config.ntfy.default_topic, now_epoch())
+        queue_market_brief(self.database, self.config.ntfy.default_topic, now_epoch())
         return None
 
     async def _heartbeat_loop(self) -> None:
@@ -800,7 +813,8 @@ class ArgusService:
                 job_id,
                 now_epoch(),
                 result={
-                    "observations": len(result.observations) or len(result.hot_entries),
+                    "observations": (len(result.observations) or len(result.hot_entries) or len(result.quotes)
+                                     or sum(map(len, result.agenda.values()))),
                     "elapsed_ms": int((time.monotonic() - started) * 1000),
                     "not_modified": result.not_modified,
                     "warnings": list(result.warnings),

@@ -1,0 +1,116 @@
+{
+ "FormattedQuoteResult": {
+  "FormattedQuote": [
+   {
+    "symbol": "US10Y",
+    "name": "U.S. 10 Year Treasury",
+    "last": "5.02%",
+    "previous_day_closing": "5.032%",
+    "last_time": "2026-12-28T00:08:48.000-0500",
+    "change": "-0.012",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "US2Y",
+    "name": "U.S. 2 Year Treasury",
+    "last": "4.845%",
+    "previous_day_closing": "4.858%",
+    "last_time": "2026-12-28T00:03:09.000-0500",
+    "change": "-0.013",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "US30Y",
+    "name": "U.S. 30 Year Treasury",
+    "last": "5.428%",
+    "previous_day_closing": "5.436%",
+    "last_time": "2026-12-28T00:08:47.000-0500",
+    "change": "-0.008",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "JP10Y",
+    "name": "Japan 10 Year Bond",
+    "last": "2.721%",
+    "previous_day_closing": "2.721%",
+    "last_time": "2026-12-28T14:08:43.000+0900",
+    "change": "UNCH",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "JP30Y",
+    "name": "Japan 30 Year Treasury",
+    "last": "4.018%",
+    "previous_day_closing": "4.001%",
+    "last_time": "2026-12-28T14:07:55.000+0900",
+    "change": "+0.017",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "DE10Y",
+    "name": "German 10 Year Bond",
+    "last": "3.2623%",
+    "previous_day_closing": "3.2567%",
+    "last_time": "2026-12-25T08:06:30.000+0100",
+    "change": "+0.0056",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "UK10Y",
+    "name": "British 10 Year Gilt",
+    "last": "5.0325%",
+    "previous_day_closing": "5.036%",
+    "last_time": "2026-12-28T05:01:23.000+0000",
+    "change": "-0.0035",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "UK30Y",
+    "name": "British 30 Year Gilt",
+    "last": "5.568%",
+    "previous_day_closing": "5.5671%",
+    "last_time": "2026-12-28T05:05:08.000+0000",
+    "change": "+0.0009",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": "CN10Y",
+    "name": "China 10 Year Bond",
+    "last": "1.553%",
+    "previous_day_closing": "1.543%",
+    "last_time": "2026-12-28T00:08:00.000-0500",
+    "change": "+0.01",
+    "curmktstatus": "REG_MKT",
+    "type": "BOND"
+   },
+   {
+    "symbol": ".VIX",
+    "name": "CBOE Volatility Index",
+    "last": "14.82",
+    "previous_day_closing": "14.82",
+    "last_time": "2026-12-24",
+    "change": "UNCH",
+    "curmktstatus": "REG_MKT",
+    "type": "INDEX"
+   },
+   {
+    "symbol": ".DXY",
+    "name": "ICE U.S. Dollar Index",
+    "last": "106.299",
+    "previous_day_closing": "106.064",
+    "last_time": "2026-12-28T00:08:54.000-0500",
+    "change": "+0.235",
+    "curmktstatus": "REG_MKT",
+    "type": "INDEX"
+   }
+  ]
+ }
+}

@@ -33,6 +33,7 @@ class SourceCapability(StrEnum):
     HOT_TOPICS = "hot_topics"
     EMAIL_MESSAGES = "email_messages"
     MARKET_QUOTES = "market_quotes"
+    AGENDA = "agenda"
     HOST_HEALTH = "host_health"
     STATEFUL_INCIDENTS = "stateful_incidents"
 
@@ -360,7 +361,16 @@ DEFAULT_PROVIDER_REGISTRY = ProviderRegistry((
         frozenset({SourceCapability.MARKET_QUOTES}),
         UrlMode.NONE,
         (_field("watch", "string_array", default=(),
-                description="在默认的指数、汇率、商品之外关注的品种，每行一个：代码|名称|幅度，例如 usNVDA|英伟达|8；写默认品种的代码可以改它的幅度。"),),
+                description="在默认的指数、巨头、国债、汇率和商品之外关注的品种，每行一个：代码|名称|幅度，例如 usNFLX|奈飞|10；写默认品种的代码可以改它的幅度。国债的幅度是基点，例如 US10Y|美国10年期国债|12。"),),
+        (),
+        _READ_ONLY_FETCH,
+    ),
+    ProviderSpec(
+        "agenda",
+        "财经日历（免密钥）",
+        frozenset({SourceCapability.AGENDA}),
+        UrlMode.NONE,
+        (),
         (),
         _READ_ONLY_FETCH,
     ),

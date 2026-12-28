@@ -42,7 +42,8 @@ requires another core `if kind == ...` branch.
 | `x` | social posts | `bearer_token_env` | read-only API call | active |
 | `imap` | email messages | `username_env`, `password_env` | read-only mailbox probe | active |
 | `market` | Alpaca US-equity quotes and stateful incidents | `api_key_env`, `api_secret_env` | read-only Alpaca API call | active |
-| `quotes` | daily moves of indices, currencies and commodities | none | two bounded HTTPS fetches | active |
+| `quotes` | daily moves of indices, the largest companies, bond yields, currencies and commodities | none | three bounded HTTPS fetches | active |
+| `agenda` | coming releases, central-bank decisions and earnings; no reports, no events | none | bounded HTTPS fetches of both calendars | active |
 | `host` | host health and stateful incidents | none | non-mutating local probe | active |
 
 A credential field stores only the environment variable name. Secret values stay

@@ -25,7 +25,7 @@ writers and must be stopped for an offline restore or schema downgrade.
 | `weather_*` | place, settings, readings, forecasts on record, messages, channel health |
 | `reminders`, `reminder_occurrences`, `reminder_tokens` | reminders, each time one was due, and the buttons under it |
 | `ai_*` | model choice, catalogue, health, calls, same-event answers |
-| `market_quotes`, `loop_health`, `preferences` | latest prices, the service's own health, quiet hours |
+| `market_quotes`, `loop_health`, `preferences` | latest prices, the service's own health, quiet hours and the agenda of coming releases |
 | `config_revisions`, `config_audit` | immutable configuration and who changed it |
 | `admin_*` | accounts, sessions, throttling, audit |
 
@@ -40,7 +40,7 @@ quiet hours, reminder rules, source records, market prices and the service's own
 empties tables nothing uses any more without dropping them. Going back to schema 33 needs
 `scripts/operations/downgrade_audit_schema.py` with both services stopped; v0.32
 then runs as before, with the emptied tables empty. Roll the configuration back to a
-revision without the `quotes` source first: v0.32 does not know that kind and would not start. Older steps, newest first:
+revision without the `quotes` source first: v0.32 does not know that kind and would not start; the same holds for the `agenda` source and v0.33. Older steps, newest first:
 
 | Schema | Added | Way back |
 |---|---|---|

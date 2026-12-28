@@ -301,7 +301,7 @@ def _check_settings(source_id: str, kind: str, settings: Mapping[str, Any], regi
                 if port_spec(value) is None:
                     raise ConfigError(f"来源 {source_id} 的 {name} 里“{value}”不是有效端口，应写成 443、tcp:443 或 tcp:ipv4:443")
     elif kind == "quotes":
-        from .quotes import parse_watch
+        from .market_watch import parse_watch
         try:
             parse_watch(settings.get("watch", []))
         except ValueError as exc:

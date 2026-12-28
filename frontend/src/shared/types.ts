@@ -1007,7 +1007,9 @@ export interface TodayResponse {
   pushes: Message[]
   events: TodayEvent[]
   social: Array<{ key: string | number; title: string; reason: string; heat: number }>
-  markets: Array<{ name: string; price: number; change: number; unusual: boolean }>
+  /** Prices as they are read; the server knows which of them are yields. */
+  markets: Array<{ id: string; name: string; items: Array<{ name: string; price: string; change: string; unusual: boolean }> }>
+  agenda: Array<{ when: string; text: string }>
   digest: { digest_key: string; date: string; title: string; headlines: string[] } | null
   reminders: Array<{ id: string; title: string; next_at: number }>
   problems: ConsoleProblem[]

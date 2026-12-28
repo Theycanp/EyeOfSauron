@@ -32,7 +32,7 @@ class ProviderRegistryTests(unittest.TestCase):
     def test_registry_describes_capabilities_credentials_and_test_strategy(self) -> None:
         kinds = set(DEFAULT_PROVIDER_REGISTRY.kinds)
         self.assertEqual(
-            {"rss", "official_list", "hot_board", "youtube", "x", "imap", "market", "quotes", "host"},
+            {"rss", "official_list", "hot_board", "youtube", "x", "imap", "market", "quotes", "agenda", "host"},
             kinds,
         )
         market = DEFAULT_PROVIDER_REGISTRY.require("market")

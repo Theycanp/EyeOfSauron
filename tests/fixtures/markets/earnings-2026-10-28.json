@@ -1,0 +1,79 @@
+{
+ "data": {
+  "asOf": "Wed, Oct 28, 2026",
+  "headers": {
+   "time": "Time",
+   "symbol": "Symbol",
+   "name": "Company Name",
+   "eps": "EPS",
+   "surprise": "% Surprise",
+   "marketCap": "Market Cap",
+   "fiscalQuarterEnding": "Fiscal Quarter Ending",
+   "epsForecast": "Consensus EPS* Forecast",
+   "noOfEsts": "# of Ests"
+  },
+  "rows": [
+   {
+    "eps": "$2.12",
+    "surprise": "-27.89",
+    "time": "time-not-supplied",
+    "symbol": "GOOG",
+    "name": "Alphabet Inc.",
+    "marketCap": "$3,558,129,530,000",
+    "fiscalQuarterEnding": "Sep/2026",
+    "epsForecast": "$2.94",
+    "noOfEsts": "14"
+   },
+   {
+    "eps": "$2.12",
+    "surprise": "-27.89",
+    "time": "time-not-supplied",
+    "symbol": "GOOGL",
+    "name": "Alphabet Inc.",
+    "marketCap": "$3,558,129,530,000",
+    "fiscalQuarterEnding": "Sep/2026",
+    "epsForecast": "$2.94",
+    "noOfEsts": "14"
+   },
+   {
+    "eps": "$4.89",
+    "surprise": "3.82",
+    "time": "time-not-supplied",
+    "symbol": "MSFT",
+    "name": "Microsoft Corporation",
+    "marketCap": "$3,417,609,080,000",
+    "fiscalQuarterEnding": "Sep/2026",
+    "epsForecast": "$4.71",
+    "noOfEsts": "14"
+   },
+   {
+    "eps": "$3.84",
+    "surprise": "-35.57",
+    "time": "time-not-supplied",
+    "symbol": "SKHY",
+    "name": "SK hynix Inc.",
+    "marketCap": "$929,230,620,000",
+    "fiscalQuarterEnding": "Sep/2026",
+    "epsForecast": "$5.96",
+    "noOfEsts": "6"
+   },
+   {
+    "eps": "$4.81",
+    "surprise": "19.35",
+    "time": "time-not-supplied",
+    "symbol": "GEV",
+    "name": "GE Vernova Inc.",
+    "marketCap": "$215,650,927,000",
+    "fiscalQuarterEnding": "Sep/2026",
+    "epsForecast": "$4.03",
+    "noOfEsts": "7"
+   }
+  ]
+ },
+ "message": null,
+ "status": {
+  "rCode": 200,
+  "bCodeMessage": null,
+  "developerMessage": null
+ }
+}
