@@ -1,0 +1,49 @@
+{
+  "source": {
+    "id": "tibo_codex_resets",
+    "kind": "rss",
+    "enabled": true,
+    "publisher": "Tibo @thsottiaux（经 tokenusage.dev 收录）",
+    "section": "Codex 额度重置公告；以原帖为准",
+    "dedupe_scope": "tibo_codex_resets",
+    "url": "https://tokenusage.dev/api/resets.atom",
+    "allowed_hosts": [
+      "tokenusage.dev",
+      "x.com"
+    ],
+    "poll_interval_seconds": 60,
+    "request_timeout_seconds": 15,
+    "request_attempts": 2,
+    "retry_base_seconds": 2,
+    "max_response_bytes": 262144,
+    "region": "GLOBAL",
+    "source_tier": "secondary",
+    "default_importance": 4,
+    "settings": {
+      "topic": "technology"
+    }
+  },
+  "rule": {
+    "id": "tibo_codex_reset_notice",
+    "kind": "weighted_text",
+    "source_ids": [
+      "tibo_codex_resets"
+    ],
+    "threshold": 1,
+    "max_item_age_seconds": 172800,
+    "notification_title": "Tibo：Codex 重置公告（生效时间以原帖为准）",
+    "priority": 4,
+    "tags": [
+      "bell",
+      "computer"
+    ],
+    "patterns": [
+      {
+        "label": "专门订阅 Tibo 重置公告；第三方收录，不代表个人额度已到账",
+        "regex": "(?i)^Codex\\b.*\\breset\\b.*\\bannouncement\\b",
+        "title_weight": 1,
+        "summary_weight": 0
+      }
+    ]
+  }
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,22 @@ def within_quiet_hours(at: int, zone: ZoneInfo, start: str, end: str) -> bool:
     """Equal times switch the quiet hours off; a span may run over midnight."""
     clock = datetime.fromtimestamp(at, zone).strftime("%H:%M")
     return start != end and (start <= clock < end if start < end else clock >= start or clock < end)
+
+
+def last_quiet_span(now: int, zone: ZoneInfo, start: str, end: str) -> tuple[int, int] | None:
+    """The quiet hours that ended most recently, today or yesterday; None while they last."""
+    if start == end or within_quiet_hours(now, zone, start, end):
+        return None
+    local = datetime.fromtimestamp(now, zone)
+    hour, minute = map(int, end.split(":"))
+    ended = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if ended > local:
+        ended -= timedelta(days=1)
+    hour, minute = map(int, start.split(":"))
+    began = ended.replace(hour=hour, minute=minute)
+    if began >= ended:
+        began -= timedelta(days=1)
+    return int(began.timestamp()), int(ended.timestamp())
 
 
 class SQLitePreferences:

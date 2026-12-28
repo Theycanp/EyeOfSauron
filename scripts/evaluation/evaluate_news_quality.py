@@ -23,7 +23,8 @@ from argus.news_assessment import ReportSignal, event_salience  # noqa: E402
 from argus.news_evaluation import DayLabels, DayMetrics, DayOutput, average, evaluate_day  # noqa: E402
 
 COLUMNS = ("auc_major", "auc_worthy", "rank_ndcg30", "cluster_precision", "cluster_recall", "cluster_f1", "digest_items",
-           "digest_ndcg", "digest_worthy", "digest_major", "digest_major_recall", "pushes", "push_precision", "push_top_recall")
+           "digest_ndcg", "digest_worthy", "digest_major", "digest_major_recall", "pushes", "push_precision", "push_top_recall",
+           "gate_recall", "night_pushes", "repeats")
 
 
 def window(day: str) -> tuple[int, int]:
@@ -74,7 +75,21 @@ def day_output(connection: sqlite3.Connection, day: str, *, legacy: bool) -> Day
         "WHERE a.created_at>=? AND a.created_at<? AND a.notification_category='news' AND a.rule_id NOT LIKE 'tibo%' "
         "AND a.rule_id NOT LIKE 'host%'", (since - 36 * 3600, until))}
     told = frozenset(identifier for identifier, event in clusters.items() if event in told_events)
-    return DayOutput(scores, clusters, digest, pushes, told)
+    if legacy:
+        return DayOutput(scores, clusters, digest, pushes, told)
+    # What a review could see: judged events, and those strong enough to be asked about.
+    seen = {str(row[0]) for row in connection.execute(
+        "SELECT event_id FROM event_judgements UNION SELECT r.event_id FROM event_reports r JOIN observations o ON o.id=r.observation_id WHERE o.salience>=35")}
+    rows = connection.execute(
+        "SELECT created_at,incident_key,title FROM alerts WHERE created_at>=? AND created_at<? AND rule_id='attention.event'", (since, until)).fetchall()
+    earlier = {str(row[0]) for row in connection.execute(
+        "SELECT incident_key FROM alerts WHERE rule_id='attention.event' AND created_at<? AND created_at>=?", (since, since - 72 * 3600))}
+    repeats, known = 0, set(earlier)
+    for _, key, title in rows:
+        repeats += key in known and not str(title).startswith("续报")
+        known.add(key)
+    night = sum(((int(row[0]) + 8 * 3600) % 86400) // 3600 in {23, 0, 1, 2, 3, 4, 5, 6} for row in rows)
+    return DayOutput(scores, clusters, digest, pushes, told, frozenset(i for i, event in clusters.items() if event in seen), night, repeats)
 
 
 def evaluate(database: Path, labels: Path, days: list[str], *, universe: Path) -> list[DayMetrics]:

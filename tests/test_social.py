@@ -12,7 +12,8 @@ from pathlib import Path
 from argus.ai_gateway import ChatAnswer, ModelRouter
 from argus.ai_models import ModelError
 from argus.database import Database
-from argus.digest import DigestBuilder
+from argus.event_pool import EventPoolProjector
+from argus.digest import DigestBuilder, DigestWindow
 from argus.hot_boards import BOARD_FORMATS, HotBoardCollector, parse_board
 from argus.models import HotEntry, SourceState
 from argus.news_catalog import NEWS_SOURCE_CATALOG
@@ -200,7 +201,7 @@ class SocialDeskTests(unittest.TestCase):
         for topic, value in zip(self.store.list_unjudged(since=0, limit=9), (4, 5), strict=True):
             self.store.save_verdict(topic.topic_id, SocialVerdict(True, "食品药品", value, topic.title, "原因"), model="m", now=NOW)
         builder = DigestBuilder(self.database)
-        first = builder.build(digest_key="daily:1", period_start=NOW - 80000, period_end=NOW + 100, timezone="Asia/Shanghai", created_at=NOW + 100)
+        first = builder.build(digest_key="daily:1", window=DigestWindow(NOW - 80000, NOW + 100), title="日报", timezone="Asia/Shanghai", created_at=NOW + 100)
         self.assertEqual([("美国餐馆华人厨师遇害 嫌疑人被捕", "INTL"), ("超市用猪肉冒充牛腱子出售", "CN")],
                          sorted(((item.title, item.region) for item in first.social), key=lambda item: item[1], reverse=True))
         self.assertIn("2 个社会热点", first.summary)
@@ -209,7 +210,7 @@ class SocialDeskTests(unittest.TestCase):
         self.assertEqual(first.social, self.database.get_digest("daily:1", saved.version).social)  # type: ignore[union-attr]
         self.database.enqueue_digest_notification(saved, topic="eos-news", click_url="", now=NOW + 101)
         self.assertIn("· 超市用猪肉冒充牛腱子出售", self.database.connection.execute("SELECT message FROM alerts").fetchone()[0])
-        second = builder.build(digest_key="daily:2", period_start=NOW - 100, period_end=NOW + 80000, timezone="Asia/Shanghai", created_at=NOW + 80000)
+        second = builder.build(digest_key="daily:2", window=DigestWindow(NOW - 100, NOW + 80000), title="日报", timezone="Asia/Shanghai", created_at=NOW + 80000)
         self.assertEqual((), second.social)
 
     def test_selection_balances_home_and_abroad(self) -> None:
@@ -218,6 +219,42 @@ class SocialDeskTests(unittest.TestCase):
         topics = [replace(item, value=4) for item in self.store.list_unjudged(since=0, limit=40)]
         chosen = select_for_digest([*topics, replace(topics[0], topic_id=999, value=2)])
         self.assertEqual((6, 4), (sum(present_topic(item).region == "CN" for item in chosen), sum(present_topic(item).region == "INTL" for item in chosen)))
+
+    def test_a_refused_topic_that_grows_is_judged_again(self) -> None:
+        self.read("百度", "某地通报一起事件")
+        refuse = lambda payload: {"topics": [{"id": item["id"], "social": False} for item in payload["topics"]]}  # noqa: E731
+        asyncio.run(self.desk(refuse).process_once(NOW))
+        self.assertEqual([], self.store.list_unjudged(since=0, limit=9))
+        self.read("百度", "某地通报一起事件", at=NOW + 3 * 3600, detail="警方通报：一超市用病死猪肉加工食品出售，已流入多所学校食堂，涉案人员被控制，当地启动问责。")
+        self.assertEqual(1, len(self.store.list_unjudged(since=0, limit=9)))
+        asyncio.run(self.desk(refuse).process_once(NOW + 3 * 3600))
+        self.read("百度", "某地通报一起事件", at=NOW + 9 * 3600)
+        self.assertEqual([], self.store.list_unjudged(since=0, limit=9), "nothing more is known")
+
+    def test_a_verdict_of_the_rule_is_replaced_once_a_model_answers(self) -> None:
+        self.read("百度", "老师建议取消作业登顶热搜 校方回应", "北京地铁列车追尾 警方通报")
+        asyncio.run(self.desk(ModelError("quota", "empty")).process_once(NOW + 4 * 3600))
+        self.assertEqual({"accepted": 2}, self.store.totals(since=0))
+        answer = lambda payload: {"topics": [{"id": item["id"], "social": "追尾" in item["t"], "category": "交通出行", "value": 5,  # noqa: E731
+                                              "title_zh": item["t"], "why_zh": "", "same": None} for item in payload["topics"]]}
+        for scope in ("m", "gateway"):
+            self.database.ai.record_success(scope, NOW)
+        asyncio.run(self.desk(answer).process_once(NOW + 5 * 3600))
+        self.assertEqual({"accepted": 1, "rejected": 1}, self.store.totals(since=0))
+
+    def test_public_danger_on_the_lists_reaches_the_news_side_once(self) -> None:
+        def answer(category: str):  # type: ignore[no-untyped-def]
+            return lambda payload: {"topics": [{"id": item["id"], "social": True, "category": category, "value": 5, "title_zh": item["t"], "why_zh": "",
+                                                "same": None} for item in payload["topics"]]}
+        self.read("百度", "北京地铁昌平线两列车追尾 102人受伤")
+        asyncio.run(self.desk(answer("交通出行")).process_once(NOW))
+        self.read("知乎", "某公司裁员补偿引争议", at=NOW + 60)
+        asyncio.run(self.desk(answer("劳动就业")).process_once(NOW + 60))
+        rows = self.database.connection.execute("SELECT * FROM observations").fetchall()
+        self.assertEqual(["北京地铁昌平线两列车追尾 102人受伤"], [row["title"] for row in rows])
+        self.assertEqual("热榜（百度）", rows[0]["publisher"])
+        EventPoolProjector(self.database).project_pending(now=NOW + 120)
+        self.assertEqual(1, len(self.database.list_events()))
 
     def test_retention_drops_chatter_first(self) -> None:
         self.read("百度", "超市用猪肉冒充牛腱子出售", "某歌手演唱会")

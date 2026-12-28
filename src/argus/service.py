@@ -20,17 +20,18 @@ from .ai_gateway import ModelRouter
 from .ai_models import AiUnavailable, ModelError
 from .ai_trial import run_trial
 from .analysis import NEWS_SOURCE_KINDS, analyze_observation
-from .analysis_orchestrator import AnalysisOrchestrator
 from .attention_engine import AttentionEngine
 from .coverage_model import MODEL_KIND, CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
 from .content import ContentFetchError, PublicDocumentFetcher
-from .digest import DigestScheduler
+from .delivery import CHANNEL_FAULTS, CHANNEL_RETRY_SECONDS, late_note
+from .digest_schedule import DigestScheduler
 from .event_judge import EventJudge, RoutedEventJudge
 from .event_linker import EventLinker, RoutedLinkJudge
 from .event_pool import EventPoolProjector
 from .hot_boards import BOARD_FORMATS
+from .loops import LoopRunner
 from .social_topics import BATCH as SOCIAL_BATCH, SocialDesk
-from .event_fact_projection import EventFactProjector
+from .triage import BATCH as TRIAGE_BATCH, HeadlineTriage
 from .config import AppConfig, parse_source_config
 from .persistence import RuntimeRepository
 from .models import FeedFetchResult, Observation, SourceState
@@ -49,6 +50,10 @@ MODEL_LIST_SECONDS = 6 * 3600
 NEWS_OUTAGE_SECONDS = 3600
 # How often the day's leading events are reviewed ahead of the digest.
 ROLLING_REVIEW_SECONDS = 1800
+# Several switches flipped in a row are one change: each restart costs half a
+# minute of collecting and asks every source again.
+SETTINGS_SETTLE_SECONDS = 20
+SETTINGS_LONGEST_WAIT = 180
 # The bundled prior saw three months of news; only a comparable local sample
 # may replace it.
 MINIMUM_LOCAL_EXAMPLES = 8000
@@ -127,7 +132,6 @@ class ArgusService:
         rules: RuleSet,
         notifier: Notifier | None,
         config_revision: int | None = None,
-        analysis_orchestrator: AnalysisOrchestrator | None = None,
         digest_scheduler: DigestScheduler | None = None,
         content_fetcher: PublicDocumentFetcher | None = None,
         weather_provider: ForecastSource | None = None,
@@ -142,13 +146,15 @@ class ArgusService:
         self.notifier = notifier
         self.stop_event = asyncio.Event()
         self.config_revision = config_revision
-        self.analysis_orchestrator = analysis_orchestrator
         self.digest_scheduler = digest_scheduler
         self.event_pool = EventPoolProjector(database)
         self.attention = AttentionEngine(
             database.attention, self.event_pool, topic=config.ntfy.default_topic,
-            judge=event_judge or (RoutedEventJudge(model_router) if model_router is not None else None))
+            judge=event_judge or (RoutedEventJudge(
+                model_router, reader_says=database.attention.recent_opinions,
+                clock=lambda: datetime.now(database.zone).strftime("%m-%d %H:%M")) if model_router is not None else None))
         self.model_router = model_router
+        self.triage = HeadlineTriage(database.attention, model_router)
         self.social_desk = SocialDesk(
             database.social, model_router, link_judge=RoutedLinkJudge(model_router) if model_router is not None else None)
         self.event_linker = EventLinker(
@@ -159,7 +165,7 @@ class ArgusService:
             digest_scheduler.builder.projector = self.event_pool
             digest_scheduler.event_reviewer = self.attention.review_digest_window
             digest_scheduler.item_reviewer = self.attention.review_digest_events
-        self.event_facts = EventFactProjector(database)
+            digest_scheduler.collected = self._sources_asked
         self.content_fetcher = content_fetcher
         base_url = config.admin.public_base_url or config.digest.public_base_url
         self.weather = WeatherEngine(
@@ -167,20 +173,24 @@ class ArgusService:
             click_url=f"{base_url}/#/weather" if base_url else "", stop=self.stop_event,
         ) if weather_provider is not None else None
         self.instance_id = uuid.uuid4().hex
+        self._started_at = now_epoch()
         self._source_slots = asyncio.Semaphore(config.service.max_source_concurrency)
         self._local_source_slots = asyncio.Semaphore(1)
         self._jitter = random.SystemRandom()
         self.reload_requested = False
         self._event_pool_settled = False
+        self.loops = LoopRunner(self.stop_event)
+        self._polls_started: dict[str, int] = {}
+        self._revision_seen_at: int | None = None
 
     async def poll_source_once(self, source_id: str) -> bool:
         collector = self.collectors[source_id]
         source_config = next(source for source in self.config.sources if source.id == source_id)
         state = self.database.get_source_state(source_id)
         started = time.monotonic()
-        now = now_epoch()
+        self._polls_started[source_id] = now_epoch()
         self.database.mark_source_runtime(
-            source_id, "degraded" if state.consecutive_failures else "active", now
+            source_id, "degraded" if state.consecutive_failures else "active", now_epoch()
         )
         result: FeedFetchResult | None = None
         last_error: Exception | None = None
@@ -197,6 +207,9 @@ class ArgusService:
                 raise
             except Exception as exc:
                 last_error = exc
+                if source_config.kind != "host":
+                    # An answer, even a refused one, proves that polling works.
+                    self.loops.succeeded("sources")
                 if attempt < source_config.request_attempts:
                     delay = source_config.retry_base_seconds * (2 ** (attempt - 1))
                     LOGGER.debug(
@@ -208,6 +221,9 @@ class ArgusService:
                     )
                     await asyncio.sleep(delay)
 
+        # Waiting for a slot and three attempts can take minutes. What is saved
+        # now carries the time it was received, not the time it was asked for.
+        now = now_epoch()
         if result is None:
             assert last_error is not None
             alert_queued = self.database.record_source_failure(
@@ -304,13 +320,16 @@ class ArgusService:
         if alert is None:
             return False
         try:
-            await run_network_call(self.notifier.publish, alert)
+            note = late_note(alert.created_at, now, self.database.zone)
+            await run_network_call(self.notifier.publish, replace(alert, message=note + alert.message) if note else alert)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            delay = retry_delay(alert.attempts, self.config.service.max_delivery_retry_seconds)
-            failed_at = now_epoch()
             retryable, failure_kind = delivery_error_details(exc)
+            # A silent server is asked often: the first answer frees everything that waits.
+            ceiling = CHANNEL_RETRY_SECONDS if failure_kind in CHANNEL_FAULTS else self.config.service.max_delivery_retry_seconds
+            delay = retry_delay(alert.attempts, ceiling)
+            failed_at = now_epoch()
             state = self.database.mark_delivery_failure(
                 alert.id,
                 failed_at,
@@ -318,8 +337,6 @@ class ArgusService:
                 exc,
                 retryable=retryable,
                 failure_kind=failure_kind,
-                max_attempts=self.config.service.max_delivery_attempts,
-                max_age_seconds=self.config.service.max_delivery_age_seconds,
             )
             log = LOGGER.error if state == "dead" else LOGGER.warning
             log(
@@ -328,6 +345,7 @@ class ArgusService:
             )
             return False
         self.database.mark_delivered(alert.id, now_epoch())
+        self.database.report_channel_recovery(self.config.ntfy.default_topic, now_epoch())
         LOGGER.info("notification_delivered alert_id=%d topic=%s attempts=%d", alert.id, alert.topic, alert.attempts)
         return True
 
@@ -418,21 +436,17 @@ class ArgusService:
     async def _source_loop(
         self, source_id: str, interval: int, initial_delay: float = 0.0
     ) -> None:
-        if initial_delay > 0:
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=initial_delay)
-            except TimeoutError:
-                pass
-        while not self.stop_event.is_set():
+        kind = next((source.kind for source in self.config.sources if source.id == source_id), "")
+
+        async def poll() -> None:
             try:
                 await self.poll_source_once(source_id)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 self.database.record_source_failure(
                     source_id, exc, self.config.service.source_failure_alert_after,
                     self.config.ntfy.default_topic, now_epoch(),
                     error_kind=type(exc).__name__,
+                    min_outage_seconds=NEWS_OUTAGE_SECONDS if kind in {*NEWS_SOURCE_KINDS, "hot_board"} else 0,
                 )
                 self.database.mark_source_runtime(source_id, "degraded", now_epoch(), exc)
                 LOGGER.error(
@@ -440,77 +454,44 @@ class ArgusService:
                     source_id,
                     sanitize_error(exc),
                 )
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=interval)
-            except TimeoutError:
-                pass
+
+        # The check of this machine works without a network, so it must not
+        # vouch for the sources that need one.
+        await self.loops.run("host-check" if kind == "host" else "sources", poll, pause=interval, first=initial_delay)
 
     async def _delivery_loop(self) -> None:
-        while not self.stop_event.is_set():
-            delivered = await self.deliver_one()
-            if delivered:
-                continue
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=1.0)
-            except TimeoutError:
-                pass
+        async def deliver() -> float:
+            return 0.0 if await self.deliver_one() else 1.0
+
+        await self.loops.run("delivery", deliver, pause=1.0)
 
     async def _reminder_loop(self) -> None:
-        while not self.stop_event.is_set():
+        async def remind() -> None:
             self.process_reminders_once()
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=1.0)
-            except TimeoutError:
-                pass
+
+        await self.loops.run("reminders", remind, pause=1.0)
 
     async def _content_fetch_loop(self) -> None:
-        while not self.stop_event.is_set():
-            try:
-                processed = await self.process_content_fetch_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("content_fetch_worker_failed error=%s", sanitize_error(exc))
-                processed = False
-            if processed:
-                continue
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=2.0)
-            except TimeoutError:
-                pass
+        async def fetch() -> float:
+            return 0.0 if await self.process_content_fetch_once() else 2.0
 
-    async def _analysis_loop(self) -> None:
-        assert self.analysis_orchestrator is not None
-        while not self.stop_event.is_set():
-            processed = await self.analysis_orchestrator.process_once()
-            if processed:
-                LOGGER.info("analysis_batch_processed count=%d", processed)
-                continue
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=2.0)
-            except TimeoutError:
-                pass
+        await self.loops.run("content-fetch", fetch, pause=2.0)
 
     async def _digest_loop(self) -> None:
         assert self.digest_scheduler is not None
-        while not self.stop_event.is_set():
-            try:
-                published = await self.digest_scheduler.process_once_async(now_epoch())
-                if published is not None:
-                    LOGGER.debug(
-                        "digest_checked key=%s version=%d", published.digest_key, published.version
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("digest_generation_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=60.0)
-            except TimeoutError:
-                pass
+        scheduler = self.digest_scheduler
+
+        async def write() -> None:
+            published = await scheduler.process_once_async(now_epoch())
+            if published is not None:
+                LOGGER.debug(
+                    "digest_checked key=%s version=%d", published.digest_key, published.version
+                )
+
+        await self.loops.run("digest", write, pause=60.0)
 
     async def _maintenance_loop(self) -> None:
-        while not self.stop_event.is_set():
+        async def clean() -> None:
             now = now_epoch()
             cutoff = now - self.config.service.retention_days * 86400
             deleted_alerts, deleted_observations = self.database.cleanup(
@@ -525,47 +506,19 @@ class ArgusService:
                     deleted_alerts,
                     deleted_observations,
                 )
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=86400)
-            except TimeoutError:
-                pass
+
+        await self.loops.run("maintenance", clean, pause=86400)
 
     async def _event_pool_loop(self) -> None:
         """Backfill and retry projections independently of source schedules."""
-        while not self.stop_event.is_set():
-            try:
-                # Yield after every observation so large source bursts cannot
-                # starve source polling, delivery, shutdown or the watchdog.
-                projected = self.process_event_pool_once(limit=1)
-                self._event_pool_settled = self._event_pool_settled or not projected
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                projected = 0
-                LOGGER.error("event_pool_projection_failed error=%s", sanitize_error(exc))
-            delay = 0.0 if projected else 10.0
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=delay)
-            except TimeoutError:
-                pass
+        async def project() -> float:
+            # Yield after every observation so large source bursts cannot
+            # starve source polling, delivery, shutdown or the watchdog.
+            projected = self.process_event_pool_once(limit=1)
+            self._event_pool_settled = self._event_pool_settled or not projected
+            return 0.0 if projected else 10.0
 
-    async def _event_fact_loop(self) -> None:
-        while not self.stop_event.is_set():
-            processed = 0
-            try:
-                for _ in range(10):
-                    if self.stop_event.is_set() or not self.event_facts.process_once(now_epoch()):
-                        break
-                    processed += 1
-                    await asyncio.sleep(0)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("event_fact_worker_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=1.0 if processed else 10.0)
-            except TimeoutError:
-                pass
+        await self.loops.run("event-pool", project, pause=10.0)
 
     def process_event_pool_once(self, *, limit: int = 50) -> int:
         """Project one deliberately small batch to protect daemon heartbeats."""
@@ -635,58 +588,55 @@ class ArgusService:
 
     async def _news_quality_loop(self) -> None:
         next_training = now_epoch() + 600
-        while not self.stop_event.is_set():
-            busy = False
-            try:
-                busy = self.reassess_backlog_once() > 0
-                if not busy and now_epoch() >= next_training:
-                    next_training = now_epoch() + 3600
-                    await self.train_coverage_once(now_epoch())
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("news_quality_worker_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=0.5 if busy else 60.0)
-            except TimeoutError:
-                pass
+
+        async def assess() -> float:
+            nonlocal next_training
+            if self.reassess_backlog_once() > 0:
+                return 0.5
+            if now_epoch() >= next_training:
+                next_training = now_epoch() + 3600
+                await self.train_coverage_once(now_epoch())
+            return 60.0
+
+        await self.loops.run("news-quality", assess, pause=60.0, retry=60.0)
 
     async def _rolling_review_loop(self) -> None:
         """Review the day's leading events ahead of the digest, beside the push
         decisions so that neither waits for the other."""
-        delay = 300.0
-        while not self.stop_event.is_set():
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=delay)
-            except TimeoutError:
-                pass
-            delay = float(ROLLING_REVIEW_SECONDS)
-            if self.stop_event.is_set():
-                return
-            try:
-                now = now_epoch()
-                await self.attention.review_digest_window(now - 86400, now, now)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("rolling_review_failed error=%s", sanitize_error(exc))
+        async def review() -> None:
+            now = now_epoch()
+            await self.attention.review_digest_window(now - 86400, now, now)
+
+        await self.loops.run("rolling-review", review, pause=ROLLING_REVIEW_SECONDS, first=300.0, retry=600.0)
+
+    def _sources_asked(self) -> bool:
+        """Whether most sources were polled since this start; the digest of a
+        day that ended while EOS was off waits for them."""
+        states = [self.database.get_source_state(source_id).last_attempt_at or 0 for source_id in self._news_source_ids()]
+        return sum(at >= self._started_at for at in states) >= 0.8 * len(states)
+
+    async def triage_once(self, now: int) -> int:
+        """Let a model grade new headlines, so that no wording is unknown."""
+        if not self.database.ai.load_settings()[0].triage_headlines:
+            return 0
+        graded, grown = await self.triage.process_once(now)
+        self.event_linker.remember(grown, now)
+        return graded
+
+    async def _triage_loop(self) -> None:
+        async def grade() -> float:
+            return 1.0 if await self.triage_once(now_epoch()) >= TRIAGE_BATCH else 30.0
+
+        await self.loops.run("triage", grade, pause=30.0, retry=30.0)
 
     async def _social_loop(self) -> None:
         """Sort new hot-list topics into matters of public concern and the rest."""
-        while not self.stop_event.is_set():
-            sorted_now = 0
-            try:
-                settings, _ = self.database.ai.load_settings()
-                self.social_desk.enabled = settings.sort_hot_topics
-                sorted_now = await self.social_desk.process_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("social_worker_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=5.0 if sorted_now >= SOCIAL_BATCH else 120.0)
-            except TimeoutError:
-                pass
+        async def sort() -> float:
+            settings, _ = self.database.ai.load_settings()
+            self.social_desk.enabled = settings.sort_hot_topics
+            return 5.0 if await self.social_desk.process_once() >= SOCIAL_BATCH else 120.0
+
+        await self.loops.run("social-topics", sort, pause=120.0, retry=60.0)
 
     async def refresh_models(self, now: int) -> list[str]:
         """Ask the gateway what it offers, so new models can be chosen."""
@@ -703,25 +653,20 @@ class ArgusService:
     async def _model_loop(self) -> None:
         """Keep the model list current and serve requests of the AI page."""
         next_refresh = 0
-        while not self.stop_event.is_set():
-            try:
-                now = now_epoch()
-                if now >= next_refresh:
-                    next_refresh = now + MODEL_LIST_SECONDS
-                    try:
-                        await self.refresh_models(now)
-                    except AiUnavailable as exc:
-                        next_refresh = now + 900
-                        LOGGER.warning("ai_model_list_failed kind=%s error=%s", exc.kind, sanitize_error(exc))
-                await self.process_model_job_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOGGER.error("ai_model_worker_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=2.0)
-            except TimeoutError:
-                pass
+
+        async def serve() -> None:
+            nonlocal next_refresh
+            now = now_epoch()
+            if now >= next_refresh:
+                next_refresh = now + MODEL_LIST_SECONDS
+                try:
+                    await self.refresh_models(now)
+                except AiUnavailable as exc:
+                    next_refresh = now + 900
+                    LOGGER.warning("ai_model_list_failed kind=%s error=%s", exc.kind, sanitize_error(exc))
+            await self.process_model_job_once()
+
+        await self.loops.run("ai-models", serve, pause=2.0)
 
     async def process_model_job_once(self) -> bool:
         assert self.model_router is not None
@@ -757,118 +702,132 @@ class ArgusService:
         return True
 
     async def _attention_loop(self) -> None:
-        while not self.stop_event.is_set():
-            try:
-                if not self._event_pool_settled:
-                    # Regrouping after an upgrade re-creates report rows. Deciding
-                    # now would announce yesterday's events as new ones.
-                    await asyncio.wait_for(self.stop_event.wait(), timeout=1.0)
-                    continue
-                settings, _ = self.database.attention.load_settings()
-                self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
-                try:
-                    await self.event_linker.process_once()
-                except Exception as exc:
-                    # Linking improves decisions; it must never prevent them.
-                    LOGGER.error("event_linker_failed error=%s", sanitize_error(exc))
-                grown = self.event_linker.grown()
-                await self.attention.process_once(also=grown)
-                self.event_linker.settle_grown(grown)
-            except asyncio.CancelledError:
-                raise
-            except TimeoutError:
-                continue
-            except Exception as exc:
-                LOGGER.error("attention_worker_failed error=%s", sanitize_error(exc))
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=5.0)
-            except TimeoutError:
-                pass
+        await self.loops.run("attention", self._watch_events, pause=5.0)
+
+    async def _watch_events(self) -> float | None:
+        if not self._event_pool_settled:
+            # Regrouping after an upgrade re-creates report rows. Deciding
+            # now would announce yesterday's events as new ones.
+            return 1.0
+        settings, _ = self.database.attention.load_settings()
+        self.database.gated_rules = frozenset(settings.gated_rules) if settings.enabled else frozenset()
+        try:
+            await self.event_linker.process_once()
+        except Exception as exc:
+            # Linking improves decisions; it must never prevent them.
+            LOGGER.error("event_linker_failed error=%s", sanitize_error(exc))
+        grown = self.event_linker.grown()
+        await self.attention.process_once(also=grown)
+        self.event_linker.settle_grown(grown)
+        self.database.queue_morning_news(self.config.ntfy.default_topic, now_epoch())
+        return None
 
     async def _heartbeat_loop(self) -> None:
-        interval = self.config.service.heartbeat_interval_seconds
+        """Prove that the process works, on a path that shares nothing with the parts it reports on."""
         while not self.stop_event.is_set():
             now = now_epoch()
             state = "running" if len(self.collectors) == sum(s.enabled for s in self.config.sources) else "degraded"
-            self.database.heartbeat_engine(self.instance_id, now, state=state)
-            _sd_notify(f"WATCHDOG=1\nSTATUS=Argus running; heartbeat={now}")
             try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=interval)
-            except TimeoutError:
-                pass
+                self.database.heartbeat_engine(self.instance_id, now, state=state)
+                self.database.record_loops(self.instance_id, self.loops.snapshot(), self._polls_started, now)
+                self._polls_started = {}
+            except Exception as exc:
+                # Without a word to systemd it ends the process after WatchdogSec.
+                LOGGER.error("heartbeat_not_recorded error=%s", sanitize_error(exc))
+            else:
+                _sd_notify(f"WATCHDOG=1\nSTATUS=Argus running; heartbeat={now}")
+            if self.loops.hopeless():
+                raise RuntimeError("no part of the service has worked for ten minutes")
+            await self.loops.rest(self.config.service.heartbeat_interval_seconds)
 
     async def _config_revision_loop(self) -> None:
         """Request a controlled process restart when the desired revision changes."""
-        while not self.stop_event.is_set():
+        async def compare() -> None:
             active = self.database.get_active_config_revision()
             desired_revision = int(active["revision"]) if active is not None else None
-            if desired_revision != self.config_revision:
-                self.reload_requested = True
-                LOGGER.info(
-                    "configuration_reload_requested applied_revision=%s desired_revision=%s",
-                    self.config_revision,
-                    desired_revision,
-                )
-                _sd_notify(f"STATUS=Argus is restarting for configuration revision {desired_revision}")
-                self.stop_event.set()
+            if desired_revision == self.config_revision:
+                self._revision_seen_at = None
                 return
-            try:
-                await asyncio.wait_for(self.stop_event.wait(), timeout=5.0)
-            except TimeoutError:
-                pass
+            now = now_epoch()
+            self._revision_seen_at = self._revision_seen_at or now
+            if (active is not None and now - int(active["created_at"]) < SETTINGS_SETTLE_SECONDS
+                    and now - self._revision_seen_at < SETTINGS_LONGEST_WAIT):
+                return
+            self.reload_requested = True
+            LOGGER.info(
+                "configuration_reload_requested applied_revision=%s desired_revision=%s",
+                self.config_revision,
+                desired_revision,
+            )
+            _sd_notify(f"STATUS=Argus is restarting for configuration revision {desired_revision}")
+            self.stop_event.set()
+
+        await self.loops.run("config-revision", compare, pause=5.0)
 
     async def _admin_job_loop(self) -> None:
-        while not self.stop_event.is_set():
-            job = self.database.claim_admin_job("test_source", now_epoch())
-            if job is None:
-                try:
-                    await asyncio.wait_for(self.stop_event.wait(), timeout=1.0)
-                except TimeoutError:
-                    pass
-                continue
-            job_id = str(job["id"])
-            try:
-                request = job.get("request")
-                if not isinstance(request, Mapping) or not isinstance(request.get("source"), Mapping):
-                    raise ValueError("test-source job requires a source object")
-                raw_source: dict[str, Any] = dict(request["source"])
-                raw_source["enabled"] = True
-                source = parse_source_config(raw_source)
-                settings = dict(source.settings)
-                if source.kind == "imap":
-                    settings["batch_size"] = 1
-                elif source.kind == "x":
-                    settings["max_pages_per_poll"] = 1
-                elif source.kind == "market":
-                    settings["symbols"] = settings["symbols"][:1]
-                source = replace(source, settings=settings, request_timeout_seconds=min(15, source.request_timeout_seconds))
-                collector = build_collector(source)
-                if collector is None:
-                    raise RuntimeError("source has no active collector")
-                started = time.monotonic()
-                result = await run_network_call(
-                    collector.fetch,
-                    SourceState(source.id, False, None, None, None, None, 0, False, None),
-                )
-                self.database.finish_admin_job(
-                    job_id,
-                    now_epoch(),
-                    result={
-                        "observations": len(result.observations) or len(result.hot_entries),
-                        "elapsed_ms": int((time.monotonic() - started) * 1000),
-                        "not_modified": result.not_modified,
-                        "warnings": list(result.warnings),
-                    },
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.database.finish_admin_job(job_id, now_epoch(), error=exc)
-                LOGGER.warning(
-                    "admin_job_failed job_id=%s kind=test_source error=%s",
-                    job_id,
-                    sanitize_error(exc),
-                )
+        await self.loops.run("admin-jobs", self._test_source_once, pause=1.0)
+
+    async def _test_source_once(self) -> float | None:
+        job = self.database.claim_admin_job("test_source", now_epoch())
+        if job is None:
+            return None
+        job_id = str(job["id"])
+        try:
+            request = job.get("request")
+            if not isinstance(request, Mapping) or not isinstance(request.get("source"), Mapping):
+                raise ValueError("test-source job requires a source object")
+            raw_source: dict[str, Any] = dict(request["source"])
+            raw_source["enabled"] = True
+            source = parse_source_config(raw_source)
+            settings = dict(source.settings)
+            if source.kind == "imap":
+                settings["batch_size"] = 1
+            elif source.kind == "x":
+                settings["max_pages_per_poll"] = 1
+            elif source.kind == "market":
+                settings["symbols"] = settings["symbols"][:1]
+            source = replace(source, settings=settings, request_timeout_seconds=min(15, source.request_timeout_seconds))
+            collector = build_collector(source)
+            if collector is None:
+                raise RuntimeError("source has no active collector")
+            started = time.monotonic()
+            result = await run_network_call(
+                collector.fetch,
+                SourceState(source.id, False, None, None, None, None, 0, False, None),
+            )
+            self.database.finish_admin_job(
+                job_id,
+                now_epoch(),
+                result={
+                    "observations": len(result.observations) or len(result.hot_entries),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "not_modified": result.not_modified,
+                    "warnings": list(result.warnings),
+                },
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.database.finish_admin_job(job_id, now_epoch(), error=exc)
+            LOGGER.warning(
+                "admin_job_failed job_id=%s kind=test_source error=%s",
+                job_id,
+                sanitize_error(exc),
+            )
+        return 0.0
+
+    async def _weather_loop(self) -> None:
+        assert self.weather is not None
+        # The engine survives its own errors, so its steps are watched one by one.
+        self.weather.step = self.loops.watched("weather", self.weather.step)  # type: ignore[method-assign]
+        await self.loops.run("weather", self.weather.run, pause=10.0)
+
+    def _report_absence(self, last_heartbeat: int | None, now: int) -> None:
+        """Say that EOS was off. Failing to say it must not keep EOS off."""
+        try:
+            self.database.report_gap(last_heartbeat, now, self.config.ntfy.default_topic)
+        except Exception as exc:
+            LOGGER.error("absence_not_reported error=%s", sanitize_error(exc))
 
     async def run_forever(self) -> bool:
         enabled_sources = [source for source in self.config.sources if source.enabled]
@@ -882,6 +841,7 @@ class ArgusService:
             config_revision=self.config_revision,
             now=now_epoch(),
         )
+        last_heartbeat = self.database.last_heartbeat()
         self.database.register_engine(
             self.instance_id,
             started_at=now_epoch(),
@@ -890,6 +850,7 @@ class ArgusService:
             configured_sources=len(enabled_sources),
             active_sources=len(self.collectors),
         )
+        self._report_absence(last_heartbeat, now_epoch())
         self.prepare_news_quality(now_epoch())
         _sd_notify("READY=1\nSTATUS=Argus watcher engine is ready")
         LOGGER.info(
@@ -914,21 +875,19 @@ class ArgusService:
                 group.create_task(self._reminder_loop(), name="reminders")
                 if self.content_fetcher is not None:
                     group.create_task(self._content_fetch_loop(), name="content-fetch")
-                if self.analysis_orchestrator is not None:
-                    group.create_task(self._analysis_loop(), name="analysis")
                 if self.digest_scheduler is not None:
                     group.create_task(self._digest_loop(), name="digest")
                 group.create_task(self._maintenance_loop(), name="maintenance")
                 group.create_task(self._event_pool_loop(), name="event-pool")
-                group.create_task(self._event_fact_loop(), name="event-facts")
                 group.create_task(self._attention_loop(), name="attention")
                 group.create_task(self._news_quality_loop(), name="news-quality")
                 group.create_task(self._social_loop(), name="social-topics")
+                group.create_task(self._triage_loop(), name="triage")
                 group.create_task(self._rolling_review_loop(), name="rolling-review")
                 if self.model_router is not None:
                     group.create_task(self._model_loop(), name="ai-models")
                 if self.weather is not None:
-                    group.create_task(self.weather.run(), name="weather")
+                    group.create_task(self._weather_loop(), name="weather")
                 group.create_task(self._heartbeat_loop(), name="heartbeat")
                 group.create_task(self._admin_job_loop(), name="admin-jobs")
                 group.create_task(self._config_revision_loop(), name="config-revision")
@@ -948,24 +907,6 @@ class ArgusService:
             )
             LOGGER.info("service_stopped")
         return self.reload_requested
-
-    async def run_once(self, deliver: bool = False) -> None:
-        await asyncio.gather(*(self.poll_source_once(source.id) for source in self.config.sources if source.id in self.collectors))
-        self.process_event_pool_once()
-        await self.event_linker.process_once()
-        grown = self.event_linker.grown()
-        await self.attention.process_once(also=grown)
-        self.event_linker.settle_grown(grown)
-        if self.analysis_orchestrator is not None:
-            await self.analysis_orchestrator.process_once()
-        while await self.process_content_fetch_once():
-            pass
-        if self.digest_scheduler is not None:
-            await self.digest_scheduler.process_once_async(now_epoch())
-        self.process_reminders_once()
-        if deliver:
-            while await self.deliver_one():
-                pass
 
     def request_stop(self) -> None:
         self.stop_event.set()

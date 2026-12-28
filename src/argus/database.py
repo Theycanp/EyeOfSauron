@@ -13,8 +13,8 @@ import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
-from .analysis import AnalysisAttempt, InformationAnalysis
 from .coverage_model import CoverageModel
 from .content import (
     ContentDocumentDraft,
@@ -26,53 +26,41 @@ from .content import (
     content_host_backoff_seconds,
 )
 from .digest import (
-    DIGEST_RETRY_INTERVAL_SECONDS, DigestCluster, DigestDocument, DigestEventFacts,
-    DigestRetryState, SourceCoverage, freeze_digest_event_facts,
+    DIGEST_RETRY_INTERVAL_SECONDS, DigestCluster, DigestDocument, DigestNote, DigestRetryState, SourceCoverage,
 )
-from .attention import EventJudgement
-from .event_clustering import cluster_events
+from .digest_text import phone_message, phone_title
 from .news_assessment import EventSalienceAggregate, importance_from_salience
 from .digest_operations import digest_run_state
-from .event_identity import EventOccurrenceIdentity, identify_semantic_event
-from .event_fact_projection import EventFactWorkItem, SQLiteEventFacts
-from .event_facts import FACT_EXTRACTOR_VERSION, EventFactCandidate
+from .event_identity import EventOccurrenceIdentity
 from .sqlite_ai import SQLiteAi, migrate_ai
-from .sqlite_attention import SQLiteAttention, assessment_json, migrate_attention
+from .sqlite_attention import SQLiteAttention, migrate_attention
 from .social_topics import DigestTopic
 from .sqlite_briefs import EventBriefs
 from .sqlite_ingest import IngestStore
+from .sqlite_operations import OperationsStore
 from .sqlite_outbox import OutboxStore
 from .sqlite_preferences import SQLitePreferences
+from .sqlite_reminders import ReminderStore
 from .sqlite_social import SQLiteSocial, migrate_social
 from .sqlite_upgrade import upgrade_34
 from .sqlite_weather import SQLiteWeather, migrate_weather
 from .sqlite_weather_policy import SQLiteWeatherPolicy
-from .sqlite_event_quality import SQLiteEventQuality
 from .sqlite_content_admin import SQLiteContentAdministration
-from .sqlite_event_corrections import SQLiteEventCorrections
 from .events import (
-    EventEvidenceGraph,
     EventListItem,
     EventPage,
     PersistedEvent,
-    PersistedEventClaim,
-    PersistedEventClaimEvidence,
     PersistedEventReport,
-    PersistedEventTimelineItem,
 )
 from .manual_events import ManualEventSpec
 from .models import (
-    AnalysisWorkItem,
     AlertCandidate,
     Observation,
 )
 from .notifications import NotificationRouter, notification_test_candidate
-from .reminders import ReminderError, ReminderSpec, next_daily_occurrence
-from .source_quality import SourceQualityPolicy, calculate_quality
 from .sqlite_event_workspace import SQLiteEventWorkspace, migrate_event_workspace
 from .util import sanitize_error
 from .persistence import RevisionConflictError, SQLiteUnitOfWork
-from .prompts import BUILTIN_PROMPTS, BUILTIN_PROMPT_VERSIONS, PromptTemplate, TRIAGE_V1
 
 SCHEMA_VERSION = 34
 
@@ -136,27 +124,20 @@ def read_active_config(path: Path) -> dict[str, Any] | None:
         connection.close()
 
 
-def _digest_message(digest: DigestDocument) -> str:
-    """Phone text: room for the public topics is kept, the prose gives way."""
-    if not digest.social:
-        return digest.summary
-    topics = "\n\n社会热点\n" + "\n".join(f"· {item.title}" for item in digest.social)
-    room = max(600, 3700 - len(topics.encode("utf-8")))
-    summary = digest.summary
-    if len(summary.encode("utf-8")) > room:
-        summary = summary.encode("utf-8")[:room].decode("utf-8", "ignore").rstrip() + "…（全文见日报）"
-    return summary + topics
-
-
-class Database(OutboxStore, IngestStore):
-    def __init__(self, path: Path) -> None:
+class Database(ReminderStore, OutboxStore, IngestStore, OperationsStore):
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.notification_router: NotificationRouter | None = None
         self.coverage_model: CoverageModel | None = None
+        # The owner's clock: decides what "at night" and "yesterday" mean.
+        self.zone = ZoneInfo("Asia/Shanghai")
         # Broad headline rules that only advise the attention engine. Empty
         # unless the running service has an engine to take that advice.
         self.gated_rules: frozenset[str] = frozenset()
-        path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
+        if read_only:
+            self._look_only()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
         # Serialize the version read and the complete migration sequence. SQLite
         # serializes individual DDL writes, but without this lock two processes
         # can both observe user_version=0 and race the initial CREATE TABLE script.
@@ -171,27 +152,23 @@ class Database(OutboxStore, IngestStore):
                 self.connection.execute("PRAGMA foreign_keys=ON")
                 self.connection.execute("PRAGMA busy_timeout=5000")
                 self._migrate()
-                with self.connection:
-                    for prompt in BUILTIN_PROMPT_VERSIONS:
-                        latest = BUILTIN_PROMPTS[prompt.prompt_id]
-                        self.connection.execute(
-                            "INSERT OR IGNORE INTO prompts(prompt_id, version, system_text, active, actor, created_at) "
-                            "VALUES (?, ?, ?, ?, 'system', ?)",
-                            (prompt.prompt_id, prompt.version, prompt.system_text,
-                             int(prompt.version == latest.version), int(time.time())),
-                        )
-                        if prompt.version == latest.version:
-                            self.connection.execute(
-                                "UPDATE prompts SET active = 0 WHERE prompt_id = ? AND version != ? "
-                                "AND actor = 'system'",
-                                (prompt.prompt_id, prompt.version),
-                            )
             except Exception:
                 self.connection.close()
                 raise
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
+
+    def _look_only(self) -> None:
+        """See the data as it is: nothing is created, upgraded or written."""
+        if not self.path.exists():
+            raise RuntimeError(f"database does not exist: {self.path}")
+        self.connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        self.connection.row_factory = sqlite3.Row
+        version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
+        if version != SCHEMA_VERSION:
+            self.connection.close()
+            raise RuntimeError(f"database schema is {version}, this program reads {SCHEMA_VERSION}; only the engine upgrades it")
 
     def _migrate(self) -> None:
         version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
@@ -848,13 +825,6 @@ class Database(OutboxStore, IngestStore):
                     self.connection.execute(
                         "CREATE INDEX IF NOT EXISTS prompts_active_idx "
                         "ON prompts(prompt_id, active, version DESC)"
-                    )
-                    self.connection.execute(
-                        """
-                        INSERT OR IGNORE INTO prompts(prompt_id, version, system_text, active, actor, created_at)
-                        VALUES (?, ?, ?, 1, ?, ?)
-                        """,
-                        (TRIAGE_V1.prompt_id, TRIAGE_V1.version, TRIAGE_V1.system_text, "system", int(time.time())),
                     )
                     self.connection.execute("PRAGMA user_version=9")
                 self.connection.commit()
@@ -1724,7 +1694,7 @@ class Database(OutboxStore, IngestStore):
                     "SELECT DISTINCT extractor_version,0,? FROM event_fact_jobs", (int(time.time()),),
                 )
                 self.connection.execute(
-                    "INSERT OR IGNORE INTO event_fact_versions VALUES(?,0,?)", (FACT_EXTRACTOR_VERSION, int(time.time())),
+                    "INSERT OR IGNORE INTO event_fact_versions VALUES(?,0,?)", (2, int(time.time())),
                 )
                 self.connection.execute("""
                     CREATE TABLE IF NOT EXISTS event_quality_labels (
@@ -2429,453 +2399,6 @@ class Database(OutboxStore, IngestStore):
             item["result"] = None
         return item
 
-    def _record_reminder_audit(
-        self,
-        reminder_id: str,
-        action: str,
-        actor: str,
-        now: int,
-        details: Mapping[str, Any] | None = None,
-    ) -> None:
-        self.connection.execute(
-            """
-            INSERT INTO reminder_audit(reminder_id, action, actor, details_json, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                reminder_id,
-                action[:64],
-                actor[:128],
-                json.dumps(dict(details or {}), ensure_ascii=False, sort_keys=True),
-                now,
-            ),
-        )
-
-    @staticmethod
-    def _decode_reminder(row: sqlite3.Row) -> dict[str, Any]:
-        item = dict(row)
-        try:
-            item["tags"] = json.loads(item.pop("tags_json"))
-        except (TypeError, ValueError):
-            item["tags"] = []
-        item["enabled"] = bool(item["enabled"])
-        item["ack_enabled"] = bool(item.get("ack_enabled", 0))
-        item["repeat_interval_seconds"] = (
-            int(item["repeat_interval_seconds"])
-            if item.get("repeat_interval_seconds") is not None else None
-        )
-        item["repeat_max_attempts"] = int(item.get("repeat_max_attempts", 0) or 0)
-        return item
-
-    def get_reminder(self, reminder_id: str) -> dict[str, Any] | None:
-        row = self.connection.execute(
-            """
-            SELECT r.*,
-                (SELECT status FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_status,
-                (SELECT last_error FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_error
-            FROM reminders r WHERE r.id = ?
-            """,
-            (reminder_id,),
-        ).fetchone()
-        return self._decode_reminder(row) if row is not None else None
-
-    def list_reminders(self, limit: int = 500) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
-        rows = self.connection.execute(
-            """
-            SELECT r.*,
-                (SELECT status FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_status,
-                (SELECT last_error FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_error
-            FROM reminders r
-            ORDER BY (r.next_run_at IS NULL), r.next_run_at, r.updated_at DESC, r.id
-            LIMIT ?
-            """,
-            (limit,),
-        )
-        return [self._decode_reminder(row) for row in rows]
-
-    def upsert_reminder(self, reminder: ReminderSpec, actor: str, now: int) -> dict[str, Any]:
-        next_run_at: int | None = None
-        if reminder.enabled:
-            if reminder.schedule_kind == "once":
-                next_run_at = reminder.run_at
-            else:
-                assert reminder.daily_time is not None
-                next_run_at = next_daily_occurrence(reminder.daily_time, reminder.timezone, now)
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            existing = self.connection.execute(
-                "SELECT id FROM reminders WHERE id = ?", (reminder.id,)
-            ).fetchone()
-            cancelled = 0
-            if existing is not None:
-                cancelled = self.connection.execute(
-                    "DELETE FROM alerts WHERE reminder_id = ? AND status = 'pending'",
-                    (reminder.id,),
-                ).rowcount
-                self.connection.execute(
-                    "UPDATE reminder_occurrences SET acknowledged_at = COALESCE(acknowledged_at, ?), next_repeat_at = NULL "
-                    "WHERE reminder_id = ? AND acknowledged_at IS NULL",
-                    (now, reminder.id),
-                )
-                self.connection.execute(
-                    """
-                    UPDATE reminders SET title = ?, message = ?, schedule_kind = ?,
-                        run_at = ?, daily_time = ?, timezone = ?, next_run_at = ?, enabled = ?,
-                        priority = ?, tags_json = ?, ack_enabled = ?, repeat_interval_seconds = ?,
-                        repeat_max_attempts = ?, updated_at = ?, completed_at = NULL
-                    WHERE id = ?
-                    """,
-                    (
-                        reminder.title,
-                        reminder.message,
-                        reminder.schedule_kind,
-                        reminder.run_at,
-                        reminder.daily_time,
-                        reminder.timezone,
-                        next_run_at,
-                        int(reminder.enabled),
-                        reminder.priority,
-                        json.dumps(reminder.tags, ensure_ascii=False),
-                        int(reminder.ack_enabled),
-                        reminder.repeat_interval_seconds,
-                        reminder.repeat_max_attempts,
-                        now,
-                        reminder.id,
-                    ),
-                )
-                action = "update"
-            else:
-                self.connection.execute(
-                    """
-                    INSERT INTO reminders(
-                        id, title, message, schedule_kind, run_at, daily_time, timezone,
-                        next_run_at, enabled, priority, tags_json, created_at, updated_at
-                        , ack_enabled, repeat_interval_seconds, repeat_max_attempts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        reminder.id,
-                        reminder.title,
-                        reminder.message,
-                        reminder.schedule_kind,
-                        reminder.run_at,
-                        reminder.daily_time,
-                        reminder.timezone,
-                        next_run_at,
-                        int(reminder.enabled),
-                        reminder.priority,
-                        json.dumps(reminder.tags, ensure_ascii=False),
-                        now,
-                        now,
-                        int(reminder.ack_enabled),
-                        reminder.repeat_interval_seconds,
-                        reminder.repeat_max_attempts,
-                    ),
-                )
-                action = "create"
-            self._record_reminder_audit(
-                reminder.id,
-                action,
-                actor,
-                now,
-                {"cancelled_pending": int(cancelled)},
-            )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        result = self.get_reminder(reminder.id)
-        assert result is not None
-        return result
-
-    def set_reminder_enabled(
-        self,
-        reminder_id: str,
-        enabled: bool,
-        actor: str,
-        now: int,
-    ) -> dict[str, Any]:
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            row = self.connection.execute(
-                "SELECT * FROM reminders WHERE id = ?", (reminder_id,)
-            ).fetchone()
-            if row is None:
-                raise ReminderError("reminder not found")
-            next_run_at: int | None = None
-            if enabled:
-                if row["schedule_kind"] == "once":
-                    if int(row["run_at"]) <= now:
-                        raise ReminderError("one-time reminder time has passed; edit it before enabling")
-                    next_run_at = int(row["run_at"])
-                else:
-                    next_run_at = next_daily_occurrence(
-                        str(row["daily_time"]), str(row["timezone"]), now
-                    )
-            cancelled = 0
-            if not enabled:
-                cancelled = self.connection.execute(
-                    "DELETE FROM alerts WHERE reminder_id = ? AND status = 'pending'",
-                    (reminder_id,),
-                ).rowcount
-                self.connection.execute(
-                    "UPDATE reminder_occurrences SET acknowledged_at = COALESCE(acknowledged_at, ?), next_repeat_at = NULL "
-                    "WHERE reminder_id = ? AND acknowledged_at IS NULL",
-                    (now, reminder_id),
-                )
-            self.connection.execute(
-                """
-                UPDATE reminders SET enabled = ?, next_run_at = ?, updated_at = ?,
-                    completed_at = CASE WHEN ? THEN NULL ELSE completed_at END
-                WHERE id = ?
-                """,
-                (int(enabled), next_run_at, now, int(enabled), reminder_id),
-            )
-            self._record_reminder_audit(
-                reminder_id,
-                "enable" if enabled else "disable",
-                actor,
-                now,
-                {"cancelled_pending": int(cancelled)},
-            )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        result = self.get_reminder(reminder_id)
-        assert result is not None
-        return result
-
-    def delete_reminder(self, reminder_id: str, actor: str, now: int) -> bool:
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            exists = self.connection.execute(
-                "SELECT 1 FROM reminders WHERE id = ?", (reminder_id,)
-            ).fetchone()
-            if exists is None:
-                self.connection.commit()
-                return False
-            cancelled = self.connection.execute(
-                "DELETE FROM alerts WHERE reminder_id = ? AND status = 'pending'",
-                (reminder_id,),
-            ).rowcount
-            self.connection.execute(
-                "UPDATE reminder_occurrences SET acknowledged_at = COALESCE(acknowledged_at, ?), "
-                "next_repeat_at = NULL WHERE reminder_id = ?",
-                (now, reminder_id),
-            )
-            self._record_reminder_audit(
-                reminder_id,
-                "delete",
-                actor,
-                now,
-                {"cancelled_pending": int(cancelled)},
-            )
-            self.connection.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
-            self.connection.commit()
-            return True
-        except Exception:
-            self.connection.rollback()
-            raise
-
-    def acknowledge_reminder_occurrence(
-        self, occurrence_id: int, actor: str, now: int
-    ) -> dict[str, Any] | None:
-        """Stop durable repeats for one reminder occurrence and audit the action."""
-        if occurrence_id < 1:
-            return None
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            row = self.connection.execute(
-                "SELECT * FROM reminder_occurrences WHERE id = ?", (occurrence_id,)
-            ).fetchone()
-            if row is None:
-                self.connection.commit()
-                return None
-            if row["acknowledged_at"] is None:
-                self.connection.execute(
-                    "UPDATE reminder_occurrences SET acknowledged_at = ?, next_repeat_at = NULL WHERE id = ?",
-                    (now, occurrence_id),
-                )
-                self.connection.execute(
-                    "DELETE FROM alerts WHERE reminder_occurrence_id = ? AND status = 'pending'",
-                    (occurrence_id,),
-                )
-                self._record_reminder_audit(
-                    str(row["reminder_id"]), "acknowledge", actor, now,
-                    {"occurrence_id": occurrence_id},
-                )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        result = self.connection.execute(
-            "SELECT * FROM reminder_occurrences WHERE id = ?", (occurrence_id,)
-        ).fetchone()
-        return dict(result) if result is not None else None
-
-    def get_reminder_occurrence(self, occurrence_id: int) -> dict[str, Any] | None:
-        if occurrence_id < 1:
-            return None
-        row = self.connection.execute(
-            """
-            SELECT o.id, o.reminder_id, o.scheduled_for, o.acknowledged_at,
-                   o.repeat_count, o.next_repeat_at,
-                   o.title, o.message, o.ack_enabled
-            FROM reminder_occurrences AS o
-            WHERE o.id = ?
-            """,
-            (occurrence_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        item = dict(row)
-        item["ack_enabled"] = bool(item["ack_enabled"])
-        return item
-
-    def enqueue_due_reminders(
-        self, now: int, topic: str, limit: int = 100, click_base_url: str = ""
-    ) -> int:
-        limit = max(1, min(int(limit), 1000))
-        queued = 0
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            rows = list(self.connection.execute(
-                """
-                SELECT * FROM reminders
-                WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
-                ORDER BY next_run_at, id
-                LIMIT ?
-                """,
-                (now, limit),
-            ))
-            for row in rows:
-                scheduled_for = int(row["next_run_at"])
-                self.connection.execute(
-                    """
-                    INSERT OR IGNORE INTO reminder_occurrences(
-                        reminder_id, title, message, ack_enabled,
-                        scheduled_for, next_repeat_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        row["id"],
-                        row["title"],
-                        row["message"],
-                        row["ack_enabled"],
-                        scheduled_for,
-                        None,
-                        now,
-                    ),
-                )
-                occurrence = self.connection.execute(
-                    "SELECT id FROM reminder_occurrences WHERE reminder_id = ? AND scheduled_for = ?",
-                    (row["id"], scheduled_for),
-                ).fetchone()
-                assert occurrence is not None
-                occurrence_id = int(occurrence["id"])
-                candidate = AlertCandidate(
-                    rule_id="reminder.manual", category="reminders",
-                    dedupe_key=f"reminder:{row['id']}:{scheduled_for}",
-                    title=str(row["title"]),
-                    message=str(row["message"]),
-                    priority=int(row["priority"]),
-                    tags=tuple(json.loads(row["tags_json"])),
-                    click_url=(
-                        f"{click_base_url.rstrip('/')}/#/reminders?occurrence={occurrence_id}"
-                        if click_base_url else ""
-                    ),
-                    topic=topic,
-                    confidence=1.0,
-                    evidence=(f"scheduled_for:{scheduled_for}",),
-                )
-                queued += int(self._insert_alert(
-                    candidate, None, now, reminder_id=str(row["id"]),
-                    reminder_occurrence_id=occurrence_id,
-                ))
-                if row["schedule_kind"] == "once":
-                    self.connection.execute(
-                        """
-                        UPDATE reminders SET enabled = 0, next_run_at = NULL,
-                            last_enqueued_at = ?, completed_at = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (now, now, now, row["id"]),
-                    )
-                else:
-                    next_run_at = next_daily_occurrence(
-                        str(row["daily_time"]), str(row["timezone"]), now
-                    )
-                    self.connection.execute(
-                        """
-                        UPDATE reminders SET next_run_at = ?, last_enqueued_at = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (next_run_at, now, now, row["id"]),
-                    )
-            repeat_rows = list(self.connection.execute(
-                """
-                SELECT o.*, r.title, r.message, r.priority, r.tags_json,
-                       r.repeat_interval_seconds, r.repeat_max_attempts, r.ack_enabled
-                FROM reminder_occurrences AS o
-                JOIN reminders AS r ON r.id = o.reminder_id
-                WHERE r.ack_enabled = 1 AND o.acknowledged_at IS NULL
-                  AND o.next_repeat_at IS NOT NULL AND o.next_repeat_at <= ?
-                ORDER BY o.next_repeat_at, o.id
-                LIMIT ?
-                """,
-                (now, limit),
-            ))
-            for occurrence in repeat_rows:
-                repeat_count = int(occurrence["repeat_count"]) + 1
-                maximum = int(occurrence["repeat_max_attempts"] or 0)
-                if maximum and repeat_count > maximum:
-                    self.connection.execute(
-                        "UPDATE reminder_occurrences SET next_repeat_at = NULL WHERE id = ?",
-                        (occurrence["id"],),
-                    )
-                    continue
-                scheduled_for = int(occurrence["scheduled_for"])
-                candidate = AlertCandidate(
-                    rule_id="reminder.manual.repeat", category="reminders",
-                    dedupe_key=f"reminder:{occurrence['reminder_id']}:{scheduled_for}:r{repeat_count}",
-                    title=str(occurrence["title"]),
-                    message=str(occurrence["message"]),
-                    priority=int(occurrence["priority"]),
-                    tags=tuple(json.loads(occurrence["tags_json"])),
-                    click_url=(
-                        f"{click_base_url.rstrip('/')}/#/reminders?occurrence={occurrence['id']}"
-                        if click_base_url else ""
-                    ),
-                    topic=topic,
-                    confidence=1.0,
-                    evidence=(f"scheduled_for:{scheduled_for}", f"repeat:{repeat_count}"),
-                )
-                inserted = self._insert_alert(
-                    candidate, None, now,
-                    reminder_id=str(occurrence["reminder_id"]),
-                    reminder_occurrence_id=int(occurrence["id"]),
-                )
-                queued += int(inserted)
-                self.connection.execute(
-                    """
-                    UPDATE reminder_occurrences
-                    SET repeat_count = ?, next_repeat_at = NULL
-                    WHERE id = ? AND acknowledged_at IS NULL
-                    """,
-                    (repeat_count, occurrence["id"]),
-                )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        return queued
-
     def list_incidents(self, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 500))
         query = """
@@ -3089,11 +2612,12 @@ class Database(OutboxStore, IngestStore):
             candidate = AlertCandidate(
                 rule_id="manual.admin",
                 dedupe_key=dedupe_key,
-                title=f"EyeOfSauron 人工事件：{event.title}",
+                title=event.title,
                 message=event.summary,
                 priority=event.importance,
                 confidence=1.0,
                 evidence=("后台人工录入", f"提交者：{actor_name}"),
+                wakes=True,  # the owner is awake: he has just written it
                 tags=("memo",),
                 click_url=event.source_url,
                 topic=notification_topic,
@@ -3154,24 +2678,6 @@ class Database(OutboxStore, IngestStore):
             )
         return revision_id
 
-    def activate_config_revision(self, revision: int, actor: str = "admin", reason: str = "rollback") -> bool:
-        now = int(time.time())
-        with self.connection:
-            row = self.connection.execute(
-                "SELECT id FROM config_revisions WHERE revision = ?", (int(revision),)
-            ).fetchone()
-            if row is None:
-                return False
-            self.connection.execute("UPDATE config_revisions SET active = 0")
-            self.connection.execute(
-                "UPDATE config_revisions SET active = 1 WHERE revision = ?", (int(revision),)
-            )
-            self.connection.execute(
-                "INSERT INTO config_audit(revision_id, action, actor, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                (int(row["id"]), "rollback", actor[:128], json.dumps({"reason": reason[:512]}), now),
-            )
-        return True
-
     def list_config_revisions(self, limit: int = 50) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 200))
         return [dict(row) for row in self.connection.execute(
@@ -3193,413 +2699,6 @@ class Database(OutboxStore, IngestStore):
         if not isinstance(result["payload"], dict):
             raise RuntimeError("stored configuration revision must be an object")
         return result
-
-    def get_prompt(self, prompt_id: str, version: int | None = None) -> dict[str, Any] | None:
-        if not prompt_id or len(prompt_id) > 64:
-            raise ValueError("prompt ID is invalid")
-        if version is not None and version < 1:
-            raise ValueError("prompt version is invalid")
-        if version is None:
-            row = self.connection.execute(
-                "SELECT * FROM prompts WHERE prompt_id = ? AND active = 1 "
-                "ORDER BY version DESC LIMIT 1", (prompt_id,)
-            ).fetchone()
-        else:
-            row = self.connection.execute(
-                "SELECT * FROM prompts WHERE prompt_id = ? AND version = ?",
-                (prompt_id, version),
-            ).fetchone()
-        return dict(row) if row is not None else None
-
-    def list_prompts(self, prompt_id: str | None = None) -> list[dict[str, Any]]:
-        if prompt_id is None:
-            rows = self.connection.execute(
-                "SELECT * FROM prompts ORDER BY prompt_id, version DESC"
-            )
-        else:
-            rows = self.connection.execute(
-                "SELECT * FROM prompts WHERE prompt_id = ? ORDER BY version DESC",
-                (prompt_id,),
-            )
-        return [dict(row) for row in rows]
-
-    def save_prompt(
-        self,
-        prompt_id: str,
-        version: int,
-        system_text: str,
-        actor: str,
-        now: int,
-        *,
-        active: bool = True,
-    ) -> None:
-        template = PromptTemplate(prompt_id, version, system_text)
-        if len(actor.strip()) > 128:
-            raise ValueError("prompt actor is too long")
-        with self.connection:
-            if active:
-                self.connection.execute(
-                    "UPDATE prompts SET active = 0 WHERE prompt_id = ?", (prompt_id,)
-                )
-            self.connection.execute(
-                """
-                INSERT INTO prompts(prompt_id, version, system_text, active, actor, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(prompt_id, version) DO UPDATE SET
-                    system_text = excluded.system_text,
-                    active = excluded.active,
-                    actor = excluded.actor,
-                    created_at = excluded.created_at
-                """,
-                (template.prompt_id, template.version, template.system_text,
-                 int(active), actor.strip()[:128], int(now)),
-            )
-
-    def list_observations(
-        self,
-        since: int,
-        until: int,
-        *,
-        handling: str | None = None,
-        region: str | None = None,
-        limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        """Read normalized observations through the repository boundary."""
-        if since < 0 or until < since:
-            raise ValueError("observation time range is invalid")
-        if not 1 <= limit <= 5000:
-            raise ValueError("observation limit is out of range")
-        clauses = ["published_at >= ?", "published_at < ?"]
-        params: list[Any] = [since, until]
-        if handling is not None:
-            if handling not in {"immediate", "digest", "archive"}:
-                raise ValueError("observation handling is invalid")
-            clauses.append("handling = ?")
-            params.append(handling)
-        if region is not None:
-            if not region or len(region) > 16:
-                raise ValueError("observation region is invalid")
-            clauses.append("region = ?")
-            params.append(region.upper())
-        params.append(limit)
-        rows = self.connection.execute(
-            "SELECT id, source_id, publisher, published_at, fetched_at, title, summary, "
-            "url, attributes_json, importance, urgency, relevance, confidence, region, "
-            "topic, source_tier, information_type, handling, processing_state "
-            f"FROM observations WHERE {' AND '.join(clauses)} "
-            "ORDER BY published_at DESC, id DESC LIMIT ?",
-            params,
-        )
-        observations: list[dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            try:
-                item["attributes"] = json.loads(item.pop("attributes_json"))
-            except (TypeError, ValueError):
-                item["attributes"] = {}
-            observations.append(item)
-        return observations
-
-    def list_digest_observations(
-        self, since: int, until: int, *, source_ids: Sequence[str] | None = None,
-        limit: int = 5000,
-    ) -> list[dict[str, Any]]:
-        """Filter before limiting, with fair per-source sampling and alert history.
-
-        Alert creation time also admits delayed notifications about older news.
-        A rule-selected observation remains immediate even after reanalysis.
-        """
-        if since < 0 or until < since or not 1 <= limit <= 5000:
-            raise ValueError("digest candidate bounds are invalid")
-        clauses = ["(o.handling IN ('digest', 'immediate') OR a.observation_id IS NOT NULL)",
-                   "((o.published_at >= ? AND o.published_at < ?) OR a.in_period = 1)"]
-        params: list[Any] = [since, until, since, until]
-        if source_ids is not None:
-            if not source_ids:
-                return []
-            clauses.append(f"o.source_id IN ({','.join('?' for _ in source_ids)})")
-            params.extend(source_ids)
-        params.append(limit)
-        rows = self.connection.execute(
-            "WITH notified AS (SELECT observation_id, "
-            "MAX(CASE WHEN created_at >= ? AND created_at < ? THEN 1 ELSE 0 END) AS in_period "
-            "FROM alerts WHERE observation_id IS NOT NULL AND status != 'cancelled' "
-            "GROUP BY observation_id), candidates AS ("
-            "SELECT o.*, CASE WHEN a.observation_id IS NOT NULL THEN 'immediate' "
-            "ELSE o.handling END AS effective_handling, "
-            "ROW_NUMBER() OVER (PARTITION BY o.source_id ORDER BY "
-            "(a.observation_id IS NOT NULL) DESC, o.importance DESC, o.published_at DESC, o.id DESC) AS source_rank "
-            "FROM observations o LEFT JOIN notified a ON a.observation_id = o.id "
-            f"WHERE {' AND '.join(clauses)}) "
-            "SELECT * FROM candidates ORDER BY (effective_handling = 'immediate') DESC, "
-            "source_rank, importance DESC, published_at DESC, id DESC LIMIT ?", params,
-        )
-        result = []
-        for row in rows:
-            item = dict(row)
-            item['handling'] = item.pop('effective_handling')
-            item.pop('source_rank')
-            try:
-                attributes = json.loads(item.pop('attributes_json'))
-            except (TypeError, ValueError):
-                attributes = {}
-            item['attributes'] = attributes if isinstance(attributes, dict) else {}
-            result.append(item)
-        return result
-
-    def get_analysis_text(self, observation_id: int, *, max_chars: int) -> str:
-        """Read bounded, already acquired content; never fetch on model demand."""
-        row = self.connection.execute(
-            "SELECT substr(body, 1, ?) FROM content_documents WHERE observation_id = ? "
-            "AND level IN ('full_text', 'document') ORDER BY id DESC LIMIT 1",
-            (max_chars, observation_id),
-        ).fetchone()
-        return str(row[0]) if row else ""
-
-    def backfill_default_topics(self, topics: Mapping[str, str]) -> int:
-        """Repair legacy generic topics without replacing item-specific values."""
-        changed = 0
-        with self.unit_of_work():
-            for source_id, topic in topics.items():
-                if not source_id or not topic or topic == "general":
-                    continue
-                cursor = self.connection.execute(
-                    "UPDATE observations SET topic = ? WHERE source_id = ? AND topic = 'general'",
-                    (topic[:80], source_id),
-                )
-                changed += cursor.rowcount
-        return changed
-
-    def claim_analysis_observations(
-        self, now: int, *, limit: int, lease_seconds: int
-    ) -> list[AnalysisWorkItem]:
-        """Lease unprocessed observations without holding a transaction during inference."""
-        if now < 0:
-            raise ValueError("analysis claim time is invalid")
-        if not 1 <= limit <= 500:
-            raise ValueError("analysis claim limit is out of range")
-        if not 10 <= lease_seconds <= 3600:
-            raise ValueError("analysis lease is out of range")
-        token = uuid.uuid4().hex
-        with self.unit_of_work():
-            rows = list(self.connection.execute(
-                """
-                SELECT id FROM observations
-                WHERE processing_state = 'new'
-                   OR (
-                       processing_state = 'processing'
-                       AND COALESCE(analysis_lease_until, 0) <= ?
-                   )
-                ORDER BY fetched_at, id
-                LIMIT ?
-                """,
-                (now, limit),
-            ))
-            ids = [int(row["id"]) for row in rows]
-            if not ids:
-                return []
-            placeholders = ",".join("?" for _ in ids)
-            self.connection.execute(
-                f"""
-                UPDATE observations
-                SET processing_state = 'processing', analysis_lease_token = ?,
-                    analysis_lease_until = ?, analysis_attempts = analysis_attempts + 1,
-                    analysis_error = NULL
-                WHERE id IN ({placeholders})
-                """,
-                (token, now + lease_seconds, *ids),
-            )
-            leased = list(self.connection.execute(
-                f"""
-                SELECT id, source_id, publisher, dedupe_scope, external_id,
-                       published_at, fetched_at, title, summary, url, attributes_json,
-                       importance, urgency, relevance, confidence, region, topic,
-                       source_tier, information_type, handling, processing_state,
-                       analysis_lease_token, analysis_attempts
-                FROM observations
-                WHERE id IN ({placeholders}) AND analysis_lease_token = ?
-                ORDER BY fetched_at, id
-                """,
-                (*ids, token),
-            ))
-
-        items: list[AnalysisWorkItem] = []
-        for row in leased:
-            try:
-                attributes = json.loads(row["attributes_json"])
-            except (TypeError, ValueError):
-                attributes = {}
-            if not isinstance(attributes, dict):
-                attributes = {}
-            observation = Observation(
-                source_id=str(row["source_id"]),
-                publisher=str(row["publisher"]),
-                dedupe_scope=str(row["dedupe_scope"]),
-                external_id=str(row["external_id"]),
-                published_at=datetime.fromtimestamp(int(row["published_at"]), UTC),
-                title=str(row["title"]),
-                summary=str(row["summary"]),
-                url=str(row["url"]),
-                attributes=attributes,
-                importance=int(row["importance"]),
-                urgency=int(row["urgency"]),
-                relevance=int(row["relevance"]),
-                confidence=float(row["confidence"]),
-                region=str(row["region"]),
-                topic=str(row["topic"]),
-                source_tier=str(row["source_tier"]),
-                information_type=str(row["information_type"]),
-                handling=str(row["handling"]),
-                processing_state=str(row["processing_state"]),
-            )
-            items.append(AnalysisWorkItem(
-                observation_id=int(row["id"]),
-                observation=observation,
-                lease_token=str(row["analysis_lease_token"]),
-                fetched_at=int(row["fetched_at"]),
-                attempts=int(row["analysis_attempts"]),
-            ))
-        return items
-
-    def reserve_analysis_api_call(
-        self, budget_day: str, *, limit: int, now: int
-    ) -> bool:
-        """Atomically reserve one remote analysis call against a UTC-day budget."""
-        try:
-            parsed_day = datetime.strptime(budget_day, "%Y-%m-%d").date()
-        except ValueError as exc:
-            raise ValueError("analysis budget day is invalid") from exc
-        if parsed_day.isoformat() != budget_day:
-            raise ValueError("analysis budget day is invalid")
-        if not 0 <= limit <= 1000:
-            raise ValueError("analysis API budget is out of range")
-        if limit == 0:
-            return False
-        with self.unit_of_work():
-            row = self.connection.execute(
-                "SELECT calls FROM analysis_api_usage WHERE budget_day = ?",
-                (budget_day,),
-            ).fetchone()
-            used = int(row["calls"]) if row is not None else 0
-            if used >= limit:
-                return False
-            self.connection.execute(
-                """
-                INSERT INTO analysis_api_usage(budget_day, calls, updated_at)
-                VALUES (?, 1, ?)
-                ON CONFLICT(budget_day) DO UPDATE SET
-                    calls = analysis_api_usage.calls + 1,
-                    updated_at = excluded.updated_at
-                """,
-                (budget_day, now),
-            )
-        return True
-
-    def reserve_digest_api_call(self, digest_key: str, *, limit: int, now: int) -> bool:
-        """Reserve a synthesis attempt independently from per-article API triage."""
-        if not digest_key or len(digest_key) > 128 or not 0 <= limit <= 5 or now < 0:
-            raise ValueError("digest API budget is invalid")
-        if limit == 0:
-            return False
-        with self.unit_of_work():
-            row = self.connection.execute(
-                "SELECT calls FROM digest_api_usage WHERE digest_key = ?", (digest_key,)
-            ).fetchone()
-            if row is not None and int(row["calls"]) >= limit:
-                return False
-            self.connection.execute(
-                """
-                INSERT INTO digest_api_usage(digest_key, calls, updated_at)
-                VALUES (?, 1, ?)
-                ON CONFLICT(digest_key) DO UPDATE SET
-                    calls = digest_api_usage.calls + 1, updated_at = excluded.updated_at
-                """,
-                (digest_key, now),
-            )
-        return True
-
-    def save_analysis_result(
-        self,
-        observation_id: int,
-        lease_token: str,
-        analysis: InformationAnalysis,
-        attempts: list[AnalysisAttempt] | tuple[AnalysisAttempt, ...],
-        *,
-        processing_state: str,
-        now: int,
-        error: str | None = None,
-    ) -> None:
-        """Persist the final classification and its stage-by-stage audit trail."""
-        if processing_state not in {"analyzed", "degraded"}:
-            raise ValueError("analysis processing state is invalid")
-        if not lease_token or len(lease_token) > 128:
-            raise ValueError("analysis lease token is invalid")
-        encoded_attempts: list[tuple[AnalysisAttempt, str | None, str | None]] = []
-        for attempt in attempts:
-            advisory_json = (
-                json.dumps(attempt.advisory, ensure_ascii=False, sort_keys=True)
-                if attempt.advisory is not None
-                else None
-            )
-            encoded_attempts.append(
-                (attempt, advisory_json, sanitize_error(attempt.error) if attempt.error else None)
-            )
-        with self.unit_of_work():
-            updated = self.connection.execute(
-                """
-                UPDATE observations
-                SET importance = ?, urgency = ?, relevance = ?, confidence = ?,
-                    region = ?, topic = ?, source_tier = ?, information_type = ?,
-                    handling = CASE WHEN handling = 'immediate' OR json_extract(assessment_json, '$.undated') = 1
-                                    THEN handling ELSE ? END,
-                    processing_state = ?, analysis_lease_token = NULL,
-                    analysis_lease_until = NULL, analysis_error = ?, analyzed_at = ?,
-                    salience = COALESCE(?, salience),
-                    -- Collection facts (rule hint, first poll) outlive a new assessment.
-                    assessment_json = json_patch(COALESCE(assessment_json, '{}'), COALESCE(?, '{}'))
-                WHERE id = ? AND processing_state = 'processing'
-                  AND analysis_lease_token = ?
-                """,
-                (
-                    analysis.importance,
-                    analysis.urgency,
-                    analysis.relevance,
-                    analysis.confidence,
-                    analysis.region,
-                    analysis.topic,
-                    analysis.source_tier,
-                    analysis.information_type,
-                    analysis.handling,
-                    processing_state,
-                    sanitize_error(error) if error else None,
-                    now,
-                    analysis.salience,
-                    assessment_json(analysis),
-                    observation_id,
-                    lease_token,
-                ),
-            )
-            if updated.rowcount != 1:
-                raise RuntimeError("analysis lease is stale or observation does not exist")
-            for attempt, advisory_json, attempt_error in encoded_attempts:
-                self.connection.execute(
-                    """
-                    INSERT INTO analysis_runs(
-                        observation_id, analyzer, outcome, shadow, advisory_json,
-                        error, duration_ms, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        observation_id,
-                        attempt.analyzer[:64],
-                        attempt.outcome,
-                        int(attempt.shadow),
-                        advisory_json,
-                        attempt_error,
-                        max(0, int(attempt.duration_ms)),
-                        now,
-                    ),
-                )
 
     def list_source_coverage(
         self,
@@ -3687,7 +2786,7 @@ class Database(OutboxStore, IngestStore):
         self, source_id: str, *, now: int | None = None
     ) -> dict[str, Any] | None:
         """Read one consistent diagnostics snapshot without changing source state."""
-        source_id = self._validate_source_quality_source_id(source_id)
+        source_id = self._validate_source_id(source_id)
         current = int(time.time()) if now is None else now
         if current < 0:
             raise ValueError("source diagnostics time is invalid")
@@ -3762,7 +2861,7 @@ class Database(OutboxStore, IngestStore):
         }
 
     @staticmethod
-    def _validate_source_quality_source_id(source_id: str) -> str:
+    def _validate_source_id(source_id: str) -> str:
         normalized = source_id.strip()
         if not normalized or len(normalized) > 128:
             raise ValueError("source quality source ID is invalid")
@@ -3775,206 +2874,6 @@ class Database(OutboxStore, IngestStore):
             "UNION SELECT 1 FROM observations WHERE source_id = ? LIMIT 1",
             (source_id, source_id, source_id),
         ).fetchone() is not None
-
-    def list_source_quality(
-        self,
-        *,
-        source_ids: Sequence[str] | None = None,
-        now: int | None = None,
-    ) -> list[dict[str, Any]]:
-        calculated_at = int(time.time()) if now is None else int(now)
-        if calculated_at < 0:
-            raise ValueError("source quality calculation time is invalid")
-        if source_ids is None:
-            rows = self.connection.execute(
-                "SELECT source_id FROM source_runtime UNION SELECT source_id FROM collector_state "
-                "UNION SELECT source_id FROM source_quality_feedback "
-                "UNION SELECT source_id FROM source_quality_overrides ORDER BY source_id"
-            )
-            identifiers = [str(row["source_id"]) for row in rows]
-        else:
-            identifiers = list(dict.fromkeys(
-                self._validate_source_quality_source_id(str(item)) for item in source_ids
-            ))
-        if len(identifiers) > 1000:
-            raise ValueError("source quality source limit is out of range")
-
-        policy = SourceQualityPolicy()
-        profiles: list[dict[str, Any]] = []
-        for source_id in identifiers:
-            feedback = [dict(row) for row in self.connection.execute(
-                "SELECT signal, created_at FROM source_quality_feedback "
-                "WHERE source_id = ? ORDER BY created_at, id",
-                (source_id,),
-            )]
-            override = self.connection.execute(
-                "SELECT weight, reason, actor, created_at, updated_at "
-                "FROM source_quality_overrides WHERE source_id = ?",
-                (source_id,),
-            ).fetchone()
-            state = self.connection.execute(
-                "SELECT automatic_weight, calculated_at FROM source_quality_state WHERE source_id = ?",
-                (source_id,),
-            ).fetchone()
-            previous_weight = float(state["automatic_weight"]) if state is not None else 1.0
-            previous_at = int(state["calculated_at"]) if state is not None else None
-            profile = calculate_quality(
-                source_id,
-                feedback,
-                now=calculated_at,
-                policy=policy,
-                current_weight=previous_weight,
-                manual_override=float(override["weight"]) if override is not None else None,
-                updated_at=previous_at,
-            )
-            automatic = calculate_quality(
-                source_id,
-                feedback,
-                now=calculated_at,
-                policy=policy,
-                current_weight=previous_weight,
-                updated_at=previous_at,
-            )
-            if state is None or automatic.weight != previous_weight:
-                with self.connection:
-                    self.connection.execute(
-                        "INSERT INTO source_quality_state(source_id, automatic_weight, calculated_at) "
-                        "VALUES (?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET "
-                        "automatic_weight = excluded.automatic_weight, calculated_at = excluded.calculated_at",
-                        (source_id, automatic.weight, calculated_at),
-                    )
-            item = {
-                "source_id": profile.source_id,
-                "weight": profile.weight,
-                "automatic_weight": automatic.weight,
-                "score": profile.score,
-                "effective_samples": profile.effective_samples,
-                "positive_count": profile.positive_count,
-                "negative_count": profile.negative_count,
-                "neutral_count": profile.neutral_count,
-                "first_feedback_at": profile.first_feedback_at,
-                "last_feedback_at": profile.last_feedback_at,
-                "evidence_span_days": profile.evidence_span_days,
-                "eligible": automatic.eligible,
-                "manual_override": profile.manual_override,
-                "updated_at": calculated_at,
-                "override_reason": str(override["reason"]) if override is not None else None,
-                "override_actor": str(override["actor"]) if override is not None else None,
-                "override_updated_at": int(override["updated_at"]) if override is not None else None,
-                "policy": {
-                    "half_life_days": policy.half_life_days,
-                    "min_effective_samples": policy.min_effective_samples,
-                    "min_span_days": policy.min_span_days,
-                    "prior_positive": policy.prior_positive,
-                    "prior_negative": policy.prior_negative,
-                    "minimum_weight": policy.minimum_weight,
-                    "maximum_weight": policy.maximum_weight,
-                    "maximum_change_per_30_days": policy.maximum_change_per_30_days,
-                    "scope": "digest_ranking_only",
-                },
-            }
-            profiles.append(item)
-        return profiles
-
-    def record_source_quality_feedback(
-        self,
-        source_id: str,
-        signal: int,
-        reason: str,
-        actor: str,
-        now: int,
-        observation_id: int | None = None,
-    ) -> int:
-        source_id = self._validate_source_quality_source_id(source_id)
-        if signal not in {-1, 0, 1} or now < 0:
-            raise ValueError("source quality feedback is invalid")
-        reason = reason.strip()
-        actor = actor.strip()
-        if not reason or len(reason) > 1000 or not actor or len(actor) > 128:
-            raise ValueError("source quality feedback metadata is invalid")
-        if not self._known_source_id(source_id):
-            raise KeyError(f"unknown source: {source_id}")
-        if observation_id is not None and self.connection.execute(
-            "SELECT 1 FROM observations WHERE id = ? AND source_id = ?",
-            (observation_id, source_id),
-        ).fetchone() is None:
-            raise ValueError("feedback observation does not belong to the source")
-        with self.unit_of_work():
-            cursor = self.connection.execute(
-                "INSERT INTO source_quality_feedback(source_id, observation_id, signal, reason, actor, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (source_id, observation_id, signal, reason, actor, now),
-            )
-            self.connection.execute(
-                "INSERT INTO source_quality_audit(source_id, action, actor, details_json, created_at) "
-                "VALUES (?, 'feedback', ?, ?, ?)",
-                (source_id, actor, json.dumps({"signal": signal, "reason": reason, "observation_id": observation_id}, ensure_ascii=False), now),
-            )
-        return int(cursor.lastrowid)
-
-    def set_source_quality_override(
-        self, source_id: str, weight: float, reason: str, actor: str, now: int
-    ) -> None:
-        source_id = self._validate_source_quality_source_id(source_id)
-        if isinstance(weight, bool) or not 0.70 <= float(weight) <= 1.15 or now < 0:
-            raise ValueError("source quality override weight is invalid")
-        reason = reason.strip()
-        actor = actor.strip()
-        if not reason or len(reason) > 1000 or not actor or len(actor) > 128:
-            raise ValueError("source quality override metadata is invalid")
-        if not self._known_source_id(source_id):
-            raise KeyError(f"unknown source: {source_id}")
-        with self.unit_of_work():
-            self.connection.execute(
-                "INSERT INTO source_quality_overrides(source_id, weight, reason, actor, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET "
-                "weight = excluded.weight, reason = excluded.reason, actor = excluded.actor, "
-                "updated_at = excluded.updated_at",
-                (source_id, float(weight), reason, actor, now, now),
-            )
-            self.connection.execute(
-                "INSERT INTO source_quality_audit(source_id, action, actor, details_json, created_at) "
-                "VALUES (?, 'override_set', ?, ?, ?)",
-                (source_id, actor, json.dumps({"weight": float(weight), "reason": reason}, ensure_ascii=False), now),
-            )
-
-    def clear_source_quality_override(self, source_id: str, actor: str, now: int) -> bool:
-        source_id = self._validate_source_quality_source_id(source_id)
-        actor = actor.strip()
-        if not actor or len(actor) > 128 or now < 0:
-            raise ValueError("source quality override request is invalid")
-        with self.unit_of_work():
-            row = self.connection.execute(
-                "SELECT weight, reason FROM source_quality_overrides WHERE source_id = ?",
-                (source_id,),
-            ).fetchone()
-            if row is None:
-                return False
-            self.connection.execute(
-                "DELETE FROM source_quality_overrides WHERE source_id = ?", (source_id,)
-            )
-            self.connection.execute(
-                "INSERT INTO source_quality_audit(source_id, action, actor, details_json, created_at) "
-                "VALUES (?, 'override_cleared', ?, ?, ?)",
-                (source_id, actor, json.dumps({"previous_weight": float(row["weight"]), "previous_reason": str(row["reason"])}, ensure_ascii=False), now),
-            )
-        return True
-
-    def list_source_quality_audit(self, source_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        source_id = self._validate_source_quality_source_id(source_id)
-        if not 1 <= limit <= 500:
-            raise ValueError("source quality audit limit is out of range")
-        result = []
-        for row in self.connection.execute(
-            "SELECT id, source_id, action, actor, details_json, created_at "
-            "FROM source_quality_audit WHERE source_id = ? "
-            "ORDER BY created_at DESC, id DESC LIMIT ?",
-            (source_id, limit),
-        ):
-            item = dict(row)
-            item["details"] = json.loads(item.pop("details_json"))
-            result.append(item)
-        return result
 
     # Event persistence -------------------------------------------------
     # These methods intentionally expose domain models rather than sqlite rows;
@@ -4119,29 +3018,11 @@ class Database(OutboxStore, IngestStore):
             result.append(item)
         return result
 
-    def list_event_candidates(
-        self, since: int, until: int, *, limit: int = 200
-    ) -> list[PersistedEvent]:
-        if since < 0 or until <= since:
-            raise ValueError("event candidate time range is invalid")
-        if not 1 <= limit <= 1000:
-            raise ValueError("event candidate limit is out of range")
-        rows = self.connection.execute(
-            "SELECT * FROM events WHERE last_seen_at >= ? AND first_seen_at < ? "
-            "AND id NOT IN (SELECT event_id FROM event_aliases) "
-            "ORDER BY last_seen_at DESC, id DESC LIMIT ?",
-            (since, until, limit),
-        )
-        return [self._event_from_row(row) for row in rows]
-
     def list_recent_event_reports(self, since: int, *, after_id: int = 0, limit: int = 20000) -> list[dict[str, Any]]:
         return SQLiteAttention(self).list_recent_event_reports(since, after_id=after_id, limit=limit)
 
     def event_report_high_water(self) -> int:
         return SQLiteAttention(self).event_report_high_water()
-
-    def get_event_judgements(self, event_keys: Sequence[str]) -> dict[str, EventJudgement]:
-        return {key: item.judgement for key, item in SQLiteAttention(self).get_judgements(event_keys).items()}
 
     def list_recent_titles(self, since: int, *, limit: int = 12000) -> list[str]:
         return SQLiteAttention(self).list_recent_titles(since, limit=limit)
@@ -4175,20 +3056,6 @@ class Database(OutboxStore, IngestStore):
 
     def maintain_event_lifecycle(self, *, now: int, limit: int = 500) -> int:
         return SQLiteEventWorkspace(self).maintain_event_lifecycle(now=now, limit=limit)
-
-    def get_event_digest_choices(self, event_keys: Sequence[str]) -> dict[str, str]:
-        return SQLiteEventWorkspace(self).get_event_digest_choices(event_keys)
-
-    def event_workspace_state(self, event_keys: Sequence[str], actor: str) -> dict[str, Any]:
-        return SQLiteEventWorkspace(self).event_workspace_state(event_keys, actor)
-
-    def set_event_preference(self, event_key: str, actor: str, *, read: bool,
-                             followed: bool, ignored: bool, now: int) -> None:
-        SQLiteEventWorkspace(self).set_event_preference(event_key, actor, read=read, followed=followed, ignored=ignored, now=now)
-
-    def set_event_digest_choice(self, event_key: str, choice: str, *, actor: str,
-                                reason: str, now: int) -> None:
-        SQLiteEventWorkspace(self).set_event_digest_choice(event_key, choice, actor=actor, reason=reason, now=now)
 
     def preview_event_repair(self, action: str, event_keys: Sequence[str], *,
                              observation_ids: Sequence[int] = ()) -> dict[str, Any]:
@@ -4263,11 +3130,14 @@ class Database(OutboxStore, IngestStore):
         limit: int = 30,
         cursor: str | None = None,
         reports_per_event: int = 20,
+        collected_since: int | None = None,
     ) -> EventPage:
         """Read a consistent page with frozen time bounds and evidence membership.
 
         Existing observation ratings remain live across separate page requests;
-        this cursor is not a versioned snapshot of later reanalysis.
+        this cursor is not a versioned snapshot of later reanalysis. With
+        ``collected_since`` a report published shortly before the window counts
+        too if it only arrived after that time.
         """
         if sort not in {"latest", "importance"}:
             raise ValueError("event sort is invalid")
@@ -4299,7 +3169,11 @@ class Database(OutboxStore, IngestStore):
                        COALESCE(json_extract(o.assessment_json, '$.kind'), 'event') AS report_kind
                 FROM event_reports er JOIN observations o ON o.id=er.observation_id
                 WHERE er.id <= :report_max AND (
-                    (er.published_at >= :since AND er.published_at < :until) OR EXISTS (
+                    (er.published_at >= :since AND er.published_at < :until) OR (
+                       :collected_since IS NOT NULL AND o.fetched_at > :collected_since
+                       AND er.published_at >= :since - 43200 AND er.published_at < :since
+                       AND COALESCE(json_extract(o.assessment_json, '$.baseline'), 0) = 0
+                    ) OR EXISTS (
                        SELECT 1 FROM alerts a WHERE a.observation_id=er.observation_id
                          AND a.id <= :alert_max
                          AND a.created_at >= :since AND a.created_at < :until
@@ -4319,15 +3193,17 @@ class Database(OutboxStore, IngestStore):
                        JSON_GROUP_ARRAY(DISTINCT topic) AS topics_json,
                        CASE WHEN MAX(is_immediate)=1 THEN 'immediate' ELSE 'digest' END AS handling
                 FROM window_reports GROUP BY event_id
-            ), window_representatives AS (
-                SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY event_id
-                    ORDER BY report_salience
-                               + CASE WHEN report_kind IN ('event', 'data_release') THEN 6 ELSE 0 END
-                               + CASE WHEN source_tier='primary' THEN 3 ELSE 0 END DESC,
-                             published_at DESC, id DESC
-                ) AS representative_position
+            ), window_clarity AS (
+                SELECT *, report_salience + CASE WHEN report_kind IN ('event', 'data_release') THEN 6 ELSE 0 END
+                               + CASE WHEN source_tier='primary' THEN 3 ELSE 0 END AS clarity
                 FROM window_reports
+            ), window_representatives AS (
+                -- Of the clear reports the newest names the event: figures grow, plans become facts.
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY event_id ORDER BY clarity >= best - 10 DESC, CASE WHEN clarity >= best - 10 THEN published_at ELSE 0 END DESC,
+                        clarity DESC, published_at DESC, id DESC
+                ) AS representative_position
+                FROM (SELECT *, MAX(clarity) OVER (PARTITION BY event_id) AS best FROM window_clarity)
             ), window_events AS (
                 SELECT e.id, e.event_key, e.fingerprint, r.title,
                        CASE WHEN TRIM(r.summary) != '' THEN r.summary ELSE r.title END AS summary,
@@ -4341,7 +3217,7 @@ class Database(OutboxStore, IngestStore):
             )
         """
         clauses: list[str] = []
-        params: dict[str, Any] = {"since": since, "until": until, "limit": limit + 1}
+        params: dict[str, Any] = {"since": since, "until": until, "limit": limit + 1, "collected_since": collected_since}
         if anchor is not None:
             params.update(anchor)
             if sort == "latest":
@@ -4389,7 +3265,7 @@ class Database(OutboxStore, IngestStore):
                 placeholders = ",".join(f":event_{index}" for index in range(len(identifiers)))
                 report_params = {
                     "since": since, "until": until, "reports_limit": reports_per_event,
-                    "report_max": params["report_max"], "alert_max": params["alert_max"],
+                    "report_max": params["report_max"], "alert_max": params["alert_max"], "collected_since": collected_since,
                 }
                 report_params.update({
                     f"event_{index}": identifier for index, identifier in enumerate(identifiers)
@@ -4454,106 +3330,6 @@ class Database(OutboxStore, IngestStore):
         with self.unit_of_work():
             return self._save_event_report(report)
 
-    def merge_semantic_event_group(
-        self, event_keys: Sequence[str], *, expected_observation_ids: Sequence[int],
-        actor: str, now: int, primary_source_ids: Sequence[str] = (),
-    ) -> str:
-        """Repair an explicitly selected pure decision group in one transaction.
-
-        Original observations, alert history, digest snapshots and old event
-        containers survive. Existing claims/timelines require a richer repair
-        workflow and are deliberately refused here.
-        """
-        keys = tuple(dict.fromkeys(event_keys))
-        expected = set(expected_observation_ids)
-        if not 2 <= len(keys) <= 20 or not 1 <= len(expected) <= 200 or not actor.strip() or len(actor) > 128 or now < 0:
-            raise ValueError("invalid semantic event repair request")
-        with self.unit_of_work():
-            events = [self.get_event(key) for key in keys]
-            if any(event is None for event in events):
-                raise ValueError("repair event no longer exists")
-            reports = [report for key in keys for report in self.list_event_reports(key, limit=201)]
-            if (len(reports) > 200 or {report.observation_id for report in reports} != expected
-                    or {report.event_key for report in reports} != set(keys)):
-                raise ValueError("repair evidence changed; preview again")
-            if any(self.list_event_claims(key, limit=1) or self.list_event_timeline(key, limit=1) for key in keys):
-                raise ValueError("repair refuses events with existing claims or timeline")
-            if any(self.connection.execute(
-                "SELECT 1 FROM digest_items di JOIN events e ON e.id=di.event_id WHERE e.event_key=? LIMIT 1", (key,),
-            ).fetchone() is not None for key in keys):
-                raise ValueError("repair refuses events referenced by historical digests")
-            original_tiers = {str(report.observation_id): report.source_tier for report in reports}
-            reports = [replace(report, source_tier="primary") if report.source_id in primary_source_ids else report for report in reports]
-            identities = [identify_semantic_event(report.title) for report in reports]
-            if any(identity is None for identity in identities):
-                raise ValueError("repair requires an explicit decision identity on every report")
-            rows = [
-                {"id": report.observation_id, "title": report.title, "summary": report.summary,
-                 "published_at": report.published_at, "source_id": report.source_id,
-                 "publisher": report.publisher, "source_tier": report.source_tier,
-                 "topic": "general", "region": "GLOBAL"}
-                for report in reports
-            ]
-            if len(cluster_events(rows)) != 1:
-                raise ValueError("repair reports do not describe one compatible decision")
-            # Prefer an existing official container, then the earliest evidence.
-            first = min(reports, key=lambda report: (report.source_tier != "primary", report.published_at, report.observation_id))
-            target = self.get_event(first.event_key)
-            assert target is not None
-            present = [event for event in events if event is not None]
-            target = replace(
-                target, score=max(event.score for event in present),
-                importance=max(event.importance for event in present),
-                urgency=max(event.urgency for event in present),
-                relevance=max(event.relevance for event in present),
-                confidence=max(event.confidence for event in present),
-                first_seen_at=min(report.published_at for report in reports),
-                last_seen_at=max(report.published_at for report in reports),
-                regions=tuple(sorted({region for event in present for region in event.regions})),
-                topics=tuple(sorted({topic for event in present for topic in event.topics})),
-                status="active", updated_at=now,
-            )
-            self._save_event(target)
-            target_id = self.connection.execute("SELECT id FROM events WHERE event_key=?", (target.event_key,)).fetchone()[0]
-            seen: set[str] = set()
-            for report in sorted(reports, key=lambda report: (report.published_at, report.observation_id)):
-                identity = identify_semantic_event(report.title)
-                assert identity is not None
-                relation = ("context" if identity.relation_hint == "context" else
-                            "updates" if report.source_id in seen else
-                            "primary" if report.source_tier == "primary" else "corroborates")
-                self.connection.execute(
-                    "UPDATE event_reports SET event_id=?, source_tier=?, relation=?, match_score=0.96, is_representative=0 WHERE id=?",
-                    (target_id, report.source_tier, relation, report.report_id),
-                )
-                seen.add(report.source_id)
-            self.connection.execute(
-                "UPDATE event_reports SET is_representative=1 WHERE id IN ("
-                "SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY published_at DESC, id DESC) AS position "
-                "FROM event_reports WHERE event_id=?) WHERE position=1)", (target_id,),
-            )
-            self.connection.execute(
-                "UPDATE events SET independent_source_count=(SELECT COUNT(DISTINCT COALESCE(NULLIF(LOWER(TRIM(o.publisher)), ''), er.source_id)) "
-                "FROM event_reports er JOIN observations o ON o.id=er.observation_id WHERE er.event_id=?) WHERE id=?",
-                (target_id, target_id),
-            )
-            for key in keys:
-                if key != target.event_key:
-                    self.connection.execute("UPDATE events SET status='closed', updated_at=? WHERE event_key=?", (now, key))
-            audit_parts = [{"actor": actor, "event_keys": keys}]
-            for offset in range(0, len(reports), 10):
-                audit_parts.append({"assignments": {
-                    str(report.observation_id): {"event_key": report.event_key,
-                        "source_tier": original_tiers[str(report.observation_id)]}
-                    for report in reports[offset:offset + 10]
-                }})
-            for index, part in enumerate(audit_parts):
-                self._save_event_timeline(PersistedEventTimelineItem(
-                    event_key=target.event_key, occurred_at=now, kind="repair_merge",
-                    text=json.dumps({"part": index, **part}, sort_keys=True), confidence=1.0, created_at=now,
-                ))
-            return target.event_key
-
     def save_event_projection(
         self, event: PersistedEvent, report: PersistedEventReport,
         *, relation_updates: Sequence[PersistedEventReport] = (),
@@ -4568,14 +3344,6 @@ class Database(OutboxStore, IngestStore):
                 bound = self.find_event_by_occurrence(occurrence.key)
                 if bound is not None and bound.event_key != event.event_key:
                     raise ValueError("occurrence is already assigned to another event")
-                event_id = self.connection.execute(
-                    "SELECT id FROM events WHERE event_key=?", (event.event_key,),
-                ).fetchone()
-                if event_id is not None and self.connection.execute(
-                    "SELECT 1 FROM event_occurrences WHERE event_id=? AND occurrence_key!=? LIMIT 1",
-                    (int(event_id["id"]), occurrence.key),
-                ).fetchone() is not None:
-                    raise ValueError("event has a different verified occurrence")
             # Another projector may have assigned this observation while the
             # caller computed a match. Its committed identity wins.
             assigned = self.connection.execute(
@@ -4644,39 +3412,11 @@ class Database(OutboxStore, IngestStore):
             identities.append(EventOccurrenceIdentity(**payload))
         return tuple(identities)
 
-    def claim_event_fact_job(
-        self, now: int, *, version: int, lease_seconds: int = 60,
-    ) -> EventFactWorkItem | None:
-        return SQLiteEventFacts(self).claim_event_fact_job(now, version=version, lease_seconds=lease_seconds)
-
     def list_content_fetch_jobs(self, source_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
         return SQLiteContentAdministration(self).list(source_id, limit=limit)
 
     def retry_content_parser_jobs(self, ids: Sequence[int], *, reason: str, actor: str, now: int) -> int:
         return SQLiteContentAdministration(self).retry(ids, reason=reason, actor=actor, now=now)
-
-    def preview_event_fact_correction(
-        self, event_key: str, old_claim_key: str, new_claim_key: str, report_id: int,
-    ) -> dict[str, Any]:
-        with self.unit_of_work(immediate=False):
-            return SQLiteEventCorrections(self).preview(event_key, old_claim_key, new_claim_key, report_id)
-
-    def apply_event_fact_correction(
-        self, event_key: str, old_claim_key: str, new_claim_key: str, report_id: int, *,
-        expected_revision: str, actor: str, reason: str, topic: str, now: int,
-    ) -> dict[str, Any]:
-        return SQLiteEventCorrections(self).apply(
-            event_key, old_claim_key, new_claim_key, report_id, expected_revision=expected_revision,
-            actor=actor, reason=reason, topic=topic, now=now,
-        )
-
-    def save_event_quality_label(
-        self, event_key: str, *, label: str, reason: str, actor: str, now: int,
-    ) -> dict[str, Any]:
-        return SQLiteEventQuality(self).save(event_key, label=label, reason=reason, actor=actor, now=now)
-
-    def list_event_quality_labels(self, *, since: int, until: int, limit: int = 1000) -> list[dict[str, Any]]:
-        return SQLiteEventQuality(self).list(since=since, until=until, limit=limit)
 
     def list_weather_provider_policies(self, subscription_id: str = "home") -> list[dict[str, Any]]:
         return SQLiteWeatherPolicy(self).list(subscription_id)
@@ -4703,23 +3443,6 @@ class Database(OutboxStore, IngestStore):
 
     def record_weather_provider_availability(self, provider: str, *, configured: bool, now: int) -> None:
         SQLiteWeatherPolicy(self).record_availability(provider, configured=configured, now=now)
-
-    def event_fact_diagnostics(self, *, version: int | None = None, now: int | None = None) -> dict[str, Any]:
-        return SQLiteEventFacts(self).event_fact_diagnostics(version=version, now=now)
-
-    def retry_event_fact_jobs(self, *, version: int, limit: int, actor: str, now: int) -> int:
-        return SQLiteEventFacts(self).retry_event_fact_jobs(version=version, limit=limit, actor=actor, now=now)
-
-    def backfill_event_fact_jobs(self, *, version: int, limit: int, actor: str, now: int) -> int:
-        return SQLiteEventFacts(self).backfill_event_fact_jobs(version=version, limit=limit, actor=actor, now=now)
-
-    def complete_event_fact_job(
-        self, work: EventFactWorkItem, facts: Sequence[EventFactCandidate], now: int,
-    ) -> bool:
-        return SQLiteEventFacts(self).complete_event_fact_job(work, facts, now)
-
-    def fail_event_fact_job(self, work: EventFactWorkItem, error: BaseException | str, now: int) -> bool:
-        return SQLiteEventFacts(self).fail_event_fact_job(work, error, now)
 
     def _save_event_report(self, report: PersistedEventReport) -> PersistedEventReport:
         if not isinstance(report, PersistedEventReport):
@@ -4807,228 +3530,6 @@ class Database(OutboxStore, IngestStore):
         )
         return [self._event_report_from_row(row) for row in rows]
 
-    def read_event_evidence(self, event_key: str) -> EventEvidenceGraph | None:
-        """Read graph and linked deliveries from one snapshot; never expose payloads."""
-        with (nullcontext() if self.connection.in_transaction else self.unit_of_work(immediate=False)):
-            event = self.get_event(event_key)
-            if event is None:
-                return None
-            reports = self.list_event_reports(event_key, limit=201)
-            claims = self.list_event_claims(event_key, limit=201)
-            timeline = self.list_event_timeline(event_key, limit=201)
-            selected_claims = [claim.claim_id for claim in claims[:200]]
-            evidence_rows = self.connection.execute(
-                "SELECT ce.id, c.claim_key, ce.report_id, ce.stance, ce.note, ce.created_at, ce.producer "
-                "FROM event_claim_evidence ce JOIN event_claims c ON c.id=ce.claim_id "
-                "WHERE c.id IN (SELECT value FROM json_each(?)) "
-                "ORDER BY ce.created_at DESC, ce.id DESC LIMIT 1001",
-                (json.dumps(selected_claims),),
-            ).fetchall()
-            evidence = tuple(PersistedEventClaimEvidence(
-                claim_key=str(row["claim_key"]), report_id=int(row["report_id"]),
-                stance=str(row["stance"]), note=str(row["note"]),
-                created_at=int(row["created_at"]), evidence_id=int(row["id"]),
-                producer=str(row["producer"]),
-            ) for row in evidence_rows[:1000])
-            notifications = self.connection.execute(
-                "SELECT a.id, a.observation_id, a.rule_id, a.title, a.priority, "
-                "a.status, a.created_at, a.delivered_at FROM alerts a "
-                "JOIN event_reports r ON r.observation_id=a.observation_id "
-                "JOIN events e ON e.id=r.event_id WHERE e.event_key=? "
-                "ORDER BY a.created_at DESC, a.id DESC LIMIT 101", (event_key,),
-            ).fetchall()
-            return EventEvidenceGraph(
-                event=event, reports=tuple(reports[:200]), claims=tuple(claims[:200]),
-                evidence=evidence, timeline=tuple(timeline[:200]),
-                notifications=tuple(dict(row) for row in notifications[:100]),
-                truncated={"reports": len(reports) > 200, "claims": len(claims) > 200,
-                           "claim_evidence": len(evidence_rows) > 1000,
-                           "timeline": len(timeline) > 200, "notifications": len(notifications) > 100},
-            )
-
-    def save_event_claim(self, claim: PersistedEventClaim) -> PersistedEventClaim:
-        if not isinstance(claim, PersistedEventClaim):
-            raise TypeError("claim must be a PersistedEventClaim")
-        with self.unit_of_work():
-            event = self.connection.execute("SELECT id FROM events WHERE event_key = ?", (claim.event_key,)).fetchone()
-            if event is None:
-                raise KeyError(f"event does not exist: {claim.event_key}")
-            event_id = int(event["id"])
-            supersedes_id = None
-            if claim.supersedes_claim_key:
-                if claim.supersedes_claim_key == claim.claim_key:
-                    raise ValueError("claim cannot supersede itself")
-                row = self.connection.execute(
-                    "SELECT id FROM event_claims WHERE event_id = ? AND claim_key = ?",
-                    (event_id, claim.supersedes_claim_key),
-                ).fetchone()
-                if row is None:
-                    raise ValueError("superseded claim does not exist in this event")
-                supersedes_id = int(row["id"])
-                existing = self.connection.execute(
-                    "SELECT id FROM event_claims WHERE event_id = ? AND claim_key = ?",
-                    (event_id, claim.claim_key),
-                ).fetchone()
-                if existing is not None and self.connection.execute(
-                    "WITH RECURSIVE ancestors(id, parent_id) AS ("
-                    "SELECT id, supersedes_claim_id FROM event_claims WHERE id = ? "
-                    "UNION ALL SELECT ec.id, ec.supersedes_claim_id FROM event_claims ec "
-                    "JOIN ancestors a ON ec.id = a.parent_id) "
-                    "SELECT 1 FROM ancestors WHERE id = ? LIMIT 1",
-                    (supersedes_id, int(existing["id"])),
-                ).fetchone() is not None:
-                    raise ValueError("claim supersedes relationship would form a cycle")
-            self.connection.execute(
-                """
-                INSERT INTO event_claims(
-                    event_id, claim_key, text, status, confidence, first_seen_at,
-                    last_seen_at, supersedes_claim_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(event_id, claim_key) DO UPDATE SET
-                    text=excluded.text, status=excluded.status, confidence=excluded.confidence,
-                    first_seen_at=excluded.first_seen_at, last_seen_at=excluded.last_seen_at,
-                    supersedes_claim_id=excluded.supersedes_claim_id, updated_at=excluded.updated_at
-                """,
-                (event_id, claim.claim_key, claim.text, claim.status, claim.confidence,
-                 claim.first_seen_at, claim.last_seen_at, supersedes_id, claim.created_at, claim.updated_at),
-            )
-            if supersedes_id is not None and claim.status == "active":
-                self.connection.execute(
-                    "UPDATE event_claims SET status = 'superseded', updated_at = ? WHERE id = ?",
-                    (claim.updated_at, supersedes_id),
-                )
-        row = self.connection.execute(
-            "SELECT ec.*, e.event_key, parent.claim_key AS supersedes_claim_key FROM event_claims ec "
-            "JOIN events e ON e.id=ec.event_id LEFT JOIN event_claims parent ON parent.id=ec.supersedes_claim_id "
-            "WHERE ec.event_id = ? AND ec.claim_key = ?", (event_id, claim.claim_key)
-        ).fetchone()
-        assert row is not None
-        return self._event_claim_from_row(row)
-
-    @staticmethod
-    def _event_claim_from_row(row: sqlite3.Row) -> PersistedEventClaim:
-        return PersistedEventClaim(
-            event_key=str(row["event_key"]), claim_key=str(row["claim_key"]), text=str(row["text"]),
-            status=str(row["status"]), confidence=float(row["confidence"]),
-            first_seen_at=int(row["first_seen_at"]), last_seen_at=int(row["last_seen_at"]),
-            supersedes_claim_key=(str(row["supersedes_claim_key"]) if row["supersedes_claim_key"] is not None else None),
-            claim_id=int(row["id"]), created_at=int(row["created_at"]), updated_at=int(row["updated_at"]),
-            producer=str(row["producer"]),
-            extractor_version=(int(row["extractor_version"]) if row["extractor_version"] is not None else None),
-            slot_key=(str(row["slot_key"]) if row["slot_key"] is not None else None),
-            fact=(json.loads(row["fact_json"]) if row["fact_json"] is not None else None),
-        )
-
-    def list_event_claims(self, event_key: str, *, limit: int = 500) -> list[PersistedEventClaim]:
-        if not 1 <= limit <= 2000:
-            raise ValueError("event claim limit is out of range")
-        rows = self.connection.execute(
-            "SELECT ec.*, e.event_key, parent.claim_key AS supersedes_claim_key FROM event_claims ec "
-            "JOIN events e ON e.id=ec.event_id LEFT JOIN event_claims parent ON parent.id=ec.supersedes_claim_id "
-            "WHERE e.event_key = ? ORDER BY ec.updated_at DESC, ec.id DESC LIMIT ?", (event_key, limit)
-        )
-        return [self._event_claim_from_row(row) for row in rows]
-
-    def save_claim_evidence(self, evidence: PersistedEventClaimEvidence) -> PersistedEventClaimEvidence:
-        if not isinstance(evidence, PersistedEventClaimEvidence):
-            raise TypeError("evidence must be PersistedEventClaimEvidence")
-        with self.unit_of_work():
-            report = self.connection.execute(
-                "SELECT event_id FROM event_reports WHERE id = ?", (evidence.report_id,)
-            ).fetchone()
-            if report is None:
-                raise KeyError(f"report does not exist: {evidence.report_id}")
-            claim = self.connection.execute(
-                "SELECT id FROM event_claims WHERE event_id = ? AND claim_key = ?",
-                (int(report["event_id"]), evidence.claim_key),
-            ).fetchone()
-            if claim is None:
-                raise ValueError("claim and evidence report must belong to the same event")
-            self.connection.execute(
-                "INSERT INTO event_claim_evidence(claim_id, report_id, stance, note, created_at) VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(claim_id, report_id, stance) DO UPDATE SET note=excluded.note",
-                (int(claim["id"]), evidence.report_id, evidence.stance, evidence.note, evidence.created_at),
-            )
-        row = self.connection.execute(
-            "SELECT ece.id, claim_key, report_id, stance, note, ece.created_at FROM event_claim_evidence ece "
-            "JOIN event_claims ec ON ec.id=ece.claim_id WHERE ece.claim_id = ? AND report_id = ? AND stance = ?",
-            (int(claim["id"]), evidence.report_id, evidence.stance),
-        ).fetchone()
-        assert row is not None
-        return PersistedEventClaimEvidence(claim_key=str(row["claim_key"]), report_id=int(row["report_id"]),
-                                  stance=str(row["stance"]), note=str(row["note"]),
-                                  created_at=int(row["created_at"]), evidence_id=int(row["id"]))
-
-    def list_claim_evidence(self, claim_key: str, *, limit: int = 500, event_key: str | None = None) -> list[PersistedEventClaimEvidence]:
-        if not 1 <= limit <= 2000:
-            raise ValueError("claim evidence limit is out of range")
-        if event_key is None:
-            matches = self.connection.execute(
-                "SELECT id FROM event_claims WHERE claim_key = ? LIMIT 2", (claim_key,)
-            ).fetchall()
-            if len(matches) > 1:
-                raise ValueError("claim key is ambiguous; provide event_key")
-            claim_id = int(matches[0]["id"]) if matches else None
-        else:
-            row = self.connection.execute(
-                "SELECT ec.id FROM event_claims ec JOIN events e ON e.id = ec.event_id "
-                "WHERE ec.claim_key = ? AND e.event_key = ?", (claim_key, event_key),
-            ).fetchone()
-            claim_id = int(row["id"]) if row is not None else None
-        if claim_id is None:
-            return []
-        rows = self.connection.execute(
-            "SELECT ece.id, ec.claim_key, ece.report_id, ece.stance, ece.note, ece.created_at "
-            "FROM event_claim_evidence ece JOIN event_claims ec ON ec.id=ece.claim_id "
-            "WHERE ec.id = ? ORDER BY ece.created_at DESC, ece.id DESC LIMIT ?", (claim_id, limit)
-        )
-        return [PersistedEventClaimEvidence(claim_key=str(row["claim_key"]), report_id=int(row["report_id"]),
-                                   stance=str(row["stance"]), note=str(row["note"]),
-                                   created_at=int(row["created_at"]), evidence_id=int(row["id"])) for row in rows]
-
-    def save_event_timeline(self, item: PersistedEventTimelineItem) -> PersistedEventTimelineItem:
-        if not isinstance(item, PersistedEventTimelineItem):
-            raise TypeError("item must be a PersistedEventTimelineItem")
-        with self.unit_of_work():
-            return self._save_event_timeline(item)
-
-    def _save_event_timeline(self, item: PersistedEventTimelineItem) -> PersistedEventTimelineItem:
-        event = self.connection.execute("SELECT id FROM events WHERE event_key = ?", (item.event_key,)).fetchone()
-        if event is None:
-            raise KeyError(f"event does not exist: {item.event_key}")
-        if item.report_id is not None:
-            report = self.connection.execute(
-                "SELECT event_id FROM event_reports WHERE id = ?", (item.report_id,)
-            ).fetchone()
-            if report is None:
-                raise KeyError(f"report does not exist: {item.report_id}")
-            if int(report["event_id"]) != int(event["id"]):
-                raise ValueError("timeline report must belong to the same event")
-        cursor = self.connection.execute(
-            "INSERT INTO event_timeline(event_id, occurred_at, kind, text, confidence, report_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (int(event["id"]), item.occurred_at, item.kind, item.text, item.confidence, item.report_id, item.created_at),
-        )
-        return PersistedEventTimelineItem(event_key=item.event_key, occurred_at=item.occurred_at, kind=item.kind,
-                                 text=item.text, confidence=item.confidence, report_id=item.report_id,
-                                 timeline_id=int(cursor.lastrowid), created_at=item.created_at)
-
-    def list_event_timeline(self, event_key: str, *, limit: int = 500) -> list[PersistedEventTimelineItem]:
-        if not 1 <= limit <= 2000:
-            raise ValueError("event timeline limit is out of range")
-        rows = self.connection.execute(
-            "SELECT et.id, e.event_key, et.occurred_at, et.kind, et.text, et.confidence, et.report_id, "
-            "et.created_at, et.producer, et.timeline_key "
-            "FROM event_timeline et JOIN events e ON e.id=et.event_id WHERE e.event_key = ? "
-            "ORDER BY et.occurred_at ASC, et.id ASC LIMIT ?", (event_key, limit)
-        )
-        return [PersistedEventTimelineItem(event_key=str(row["event_key"]), occurred_at=int(row["occurred_at"]),
-                                  kind=str(row["kind"]), text=str(row["text"]), confidence=float(row["confidence"]),
-                                  report_id=(int(row["report_id"]) if row["report_id"] is not None else None),
-                                  timeline_id=int(row["id"]), created_at=int(row["created_at"]),
-                                  producer=str(row["producer"]),
-                                  timeline_key=(str(row["timeline_key"]) if row["timeline_key"] is not None else None))
-                for row in rows]
-
     def save_digest(self, digest: DigestDocument) -> DigestDocument:
         """Allocate and store the next immutable version of a digest."""
         if digest.version != 0 or digest.status != "draft" or digest.published_at is not None:
@@ -5077,7 +3578,6 @@ class Database(OutboxStore, IngestStore):
                         "SELECT id FROM events WHERE event_key = ?", (item.event_id,)
                     ).fetchone()
                 frozen_reports = None
-                frozen_facts = None
                 if event_row is not None:
                     if item.reports and all(isinstance(report, PersistedEventReport) for report in item.reports):
                         reports = item.reports
@@ -5091,18 +3591,9 @@ class Database(OutboxStore, IngestStore):
                         )
                         reports = tuple(self._event_report_from_row(row) for row in rows)
                     frozen_reports = json.dumps([asdict(report) for report in reports], ensure_ascii=False)
-                    facts = item.facts
-                    if facts is None and digest.generation_kind == "algorithm":
-                        graph = self.read_event_evidence(item.event_id)
-                        facts = (freeze_digest_event_facts(graph, reports, as_of=digest.created_at)
-                                 if graph is not None else DigestEventFacts(as_of=digest.created_at))
-                    frozen_facts = (json.dumps(asdict(facts), ensure_ascii=False)
-                                    if facts is not None else None)
-                elif item.facts is not None:
-                    # AI retries may retain evidence after its live event was
-                    # removed; saved snapshots remain authoritative.
+                elif item.reports:
+                    # A later version may outlive its event; what was printed stays.
                     frozen_reports = json.dumps([asdict(report) for report in item.reports], ensure_ascii=False)
-                    frozen_facts = json.dumps(asdict(item.facts), ensure_ascii=False)
                 self.connection.execute(
                     """
                     INSERT INTO digest_items(
@@ -5110,7 +3601,7 @@ class Database(OutboxStore, IngestStore):
                         importance, urgency, relevance, confidence, published_at,
                         regions_json, topics_json, source_ids_json,
                         observation_ids_json, links_json, handling, source_tiers_json,
-                        event_id, event_reports_json, event_facts_json
+                        event_id, event_reports_json, note_json
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -5134,7 +3625,7 @@ class Database(OutboxStore, IngestStore):
                         json.dumps(item.source_tiers, ensure_ascii=False),
                         (int(event_row["id"]) if event_row is not None else None),
                         frozen_reports,
-                        frozen_facts,
+                        json.dumps(asdict(item.note), ensure_ascii=False) if item.note is not None else None,
                     ),
                 )
             if digest.social:
@@ -5200,8 +3691,8 @@ class Database(OutboxStore, IngestStore):
         candidate = AlertCandidate(
             rule_id="digest.daily",
             dedupe_key=f"digest:{digest.digest_key}:{digest.version}",
-            title=digest.title,
-            message=_digest_message(digest),
+            title=phone_title(digest, complete=digest.generation_kind == "api" and digest.version > 1),
+            message=phone_message(digest),
             priority=3,
             tags=("newspaper", "eye"),
             click_url=click_url,
@@ -5228,13 +3719,11 @@ class Database(OutboxStore, IngestStore):
         candidate = AlertCandidate(
             rule_id="digest.ai_failure", category="system",
             dedupe_key=f"digest:ai-failure:{digest_key}:{streak}",
-            title="日报 AI 连续生成失败",
-            message=(
-                f"日报 {digest_key} 已连续 {streak} 天无法生成 AI 版本，已保留算法版。"
-                f"请检查模型服务后处理。最近错误：{error[:500]}"
-            ),
-            priority=5,
-            tags=("digest", "ai", "incident"),
+            title=f"日报已连续 {streak} 天没有综述",
+            message=(f"AI 一直没能写出日报综述，这几天的日报只有条目。多半是 AI 接口额度用完或不可用，可在“AI 模型”页查看。\n"
+                     f"最近一次的原因：{error[:200]}"),
+            priority=3,
+            tags=("warning",),
             click_url=click_url,
             topic=topic,
             confidence=1.0,
@@ -5242,6 +3731,19 @@ class Database(OutboxStore, IngestStore):
         )
         with self.connection:
             return self._insert_alert(candidate, None, now)
+
+    def enqueue_digest_late_notification(self, digest_key: str, *, topic: str, now: int) -> bool:
+        with self.unit_of_work():
+            return self._insert_alert(AlertCandidate(
+                rule_id="digest.late", category="system", dedupe_key=f"digest:late:{digest_key}", title="今天的日报还没有写出来",
+                message="EOS 整理日报时出错，正在反复重试；写好后会照常发送。", priority=3, tags=("warning",), click_url="", topic=topic), None, now)
+
+    def last_published_digest(self, *, before: int) -> tuple[int, int] | None:
+        """End of the period of the last digest before ``before``, and when it was first written."""
+        row = self.connection.execute(
+            "SELECT period_end,(SELECT MIN(first.created_at) FROM digests first WHERE first.digest_key=d.digest_key) FROM digests d "
+            "WHERE status='published' AND period_end<? ORDER BY period_end DESC LIMIT 1", (before,)).fetchone()
+        return (int(row[0]), int(row[1])) if row is not None else None
 
     def start_digest_retry(
         self, digest_key: str, fallback_version: int, now: int, retry_deadline_at: int,
@@ -5475,15 +3977,7 @@ class Database(OutboxStore, IngestStore):
                 if not event_reports and frozen_reports_data is not None:
                     event_reports = tuple(PersistedEventReport(**report) for report in frozen_reports_data)
                     event_key = event_reports[0].event_key if event_reports else event_key
-                facts = None
-                if item["event_facts_json"] is not None:
-                    raw_facts = json.loads(item["event_facts_json"])
-                    facts = DigestEventFacts(
-                        as_of=raw_facts["as_of"],
-                        claims=tuple(PersistedEventClaim(**claim) for claim in raw_facts["claims"]),
-                        evidence=tuple(PersistedEventClaimEvidence(**entry) for entry in raw_facts["evidence"]),
-                        truncated=raw_facts["truncated"],
-                    )
+                note = json.loads(item["note_json"]) if item["note_json"] else None
                 items.append(
                     DigestCluster(
                         cluster_key=str(item["cluster_key"]),
@@ -5504,7 +3998,7 @@ class Database(OutboxStore, IngestStore):
                         handling=str(item["handling"]),
                         event_id=event_key,
                         reports=event_reports,
-                        facts=facts,
+                        note=DigestNote(**note) if note is not None else None,
                     )
                 )
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -5742,9 +4236,11 @@ class Database(OutboxStore, IngestStore):
                    c.last_observation_count, c.last_alert_count, c.last_warning,
                    r.kind, r.configured_enabled, r.runtime_status,
                    r.expected_interval_seconds, r.config_revision,
-                   r.registered_at, r.heartbeat_at, r.updated_at AS runtime_updated_at
+                   r.registered_at, r.heartbeat_at, r.updated_at AS runtime_updated_at,
+                   p.started_at AS last_poll_started_at
             FROM collector_state AS c
             LEFT JOIN source_runtime AS r ON r.source_id = c.source_id
+            LEFT JOIN source_polls AS p ON p.source_id = c.source_id
             ORDER BY c.source_id
             """
         )]
@@ -5762,6 +4258,9 @@ class Database(OutboxStore, IngestStore):
             "oldest_pending_age_seconds": max(0, now - int(oldest)) if oldest else 0,
             "retrying": int(self.connection.execute(
                 "SELECT COUNT(*) FROM alerts WHERE status = 'pending' AND attempts > 0"
+            ).fetchone()[0]),
+            "dead_last_day": int(self.connection.execute(
+                "SELECT COUNT(*) FROM alerts WHERE status = 'dead' AND dead_at >= ?", (now - 86400,)
             ).fetchone()[0]),
         }
         observations = int(self.connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0])
@@ -5845,8 +4344,20 @@ class Database(OutboxStore, IngestStore):
             "desired_revision": revisions[0]["revision"] if revisions else None,
             "engine": engine,
             "runtime": engine,
+            "loops": self.loop_health(),
             "sources": sources,
         }
+
+    def share_between_threads(self) -> None:
+        """Reopen the connection for the console, whose threads take turns behind one lock.
+
+        Everywhere else SQLite's check stays on: there a second thread is a mistake.
+        """
+        self.connection.close()
+        self.connection = sqlite3.connect(self.path, timeout=5.0, check_same_thread=False)
+        self.connection.row_factory = sqlite3.Row
+        for setting in ("synchronous=FULL", "foreign_keys=ON", "busy_timeout=5000"):
+            self.connection.execute(f"PRAGMA {setting}")
 
     @staticmethod
     def _public_admin_user(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -5903,7 +4414,7 @@ class Database(OutboxStore, IngestStore):
                     (user_id, actor[:128], json.dumps({"role": role}, sort_keys=True), now),
                 )
         except sqlite3.IntegrityError as exc:
-            raise ValueError("username already exists") from exc
+            raise ValueError("这个用户名已经有人用了。") from exc
         row = self.connection.execute("SELECT * FROM admin_users WHERE id = ?", (user_id,)).fetchone()
         assert row is not None
         return self._public_admin_user(dict(row))
@@ -5921,13 +4432,13 @@ class Database(OutboxStore, IngestStore):
             raise ValueError("admin user update is invalid")
         name = display_name.strip()
         if not name or len(name) > 80:
-            raise ValueError("admin user display name is invalid")
+            raise ValueError("显示名称不能为空，最多 80 个字。")
         with self.unit_of_work():
             current = self.connection.execute(
                 "SELECT role, enabled FROM admin_users WHERE id = ?", (user_id,)
             ).fetchone()
             if current is None:
-                raise KeyError("admin user not found")
+                raise KeyError("找不到这个用户。")
             removes_admin = current["role"] == "admin" and current["enabled"] and (
                 role != "admin" or not enabled
             )
@@ -5937,7 +4448,7 @@ class Database(OutboxStore, IngestStore):
                     (user_id,),
                 ).fetchone()[0])
                 if remaining == 0:
-                    raise ValueError("cannot disable or demote the final enabled administrator")
+                    raise ValueError("这是最后一个可用的管理员，不能停用或降级。")
             self.connection.execute(
                 "UPDATE admin_users SET display_name = ?, role = ?, enabled = ?, "
                 "session_version = session_version + 1, updated_at = ? WHERE id = ?",
@@ -5985,7 +4496,7 @@ class Database(OutboxStore, IngestStore):
             if self.connection.execute(
                 "SELECT 1 FROM admin_users WHERE id = ?", (user_id,)
             ).fetchone() is None:
-                raise KeyError("admin user not found")
+                raise KeyError("找不到这个用户。")
             updated = self.connection.execute(
                 "UPDATE admin_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
                 (now, user_id),
@@ -5999,16 +4510,16 @@ class Database(OutboxStore, IngestStore):
 
     def admin_login_blocked_until(self, subject_hash: str, now: int) -> int:
         row = self.connection.execute(
-            "SELECT window_started_at, blocked_until FROM admin_login_limits WHERE subject_hash = ?",
-            (subject_hash,),
+            "SELECT blocked_until FROM admin_login_limits WHERE subject_hash = ?", (subject_hash,),
         ).fetchone()
-        if row is None or now - int(row["window_started_at"]) > 900:
-            return 0
-        return int(row["blocked_until"])
+        return int(row["blocked_until"]) if row is not None and int(row["blocked_until"]) > now else 0
 
     def record_admin_login_attempt(self, subject_hash: str, success: bool, now: int) -> int:
         if len(subject_hash) != 64 or now < 0:
             raise ValueError("admin login attempt is invalid")
+        # Five failures block, and every further one doubles the block. They
+        # are forgotten after a quiet quarter of an hour, or a quiet day once
+        # there was a block: otherwise waiting out each block starts over.
         with self.unit_of_work():
             if success:
                 self.connection.execute(
@@ -6016,12 +4527,13 @@ class Database(OutboxStore, IngestStore):
                 )
                 return 0
             row = self.connection.execute(
-                "SELECT failures, window_started_at FROM admin_login_limits WHERE subject_hash = ?",
+                "SELECT failures, window_started_at, updated_at FROM admin_login_limits WHERE subject_hash = ?",
                 (subject_hash,),
             ).fetchone()
-            failures = int(row["failures"]) + 1 if row is not None and now - int(row["window_started_at"]) <= 900 else 1
-            started = int(row["window_started_at"]) if row is not None and now - int(row["window_started_at"]) <= 900 else now
-            blocked = now + min(3600, 300 * (2 ** max(0, failures - 5))) if failures >= 5 else 0
+            remembered = row is not None and now - int(row["updated_at"]) <= (86400 if int(row["failures"]) >= 5 else 900)
+            failures = int(row["failures"]) + 1 if remembered else 1
+            started = int(row["window_started_at"]) if remembered else now
+            blocked = now + min(3600, 300 * 2 ** min(4, failures - 5)) if failures >= 5 else 0
             self.connection.execute(
                 "INSERT INTO admin_login_limits(subject_hash, failures, window_started_at, blocked_until, updated_at) "
                 "VALUES (?, ?, ?, ?, ?) ON CONFLICT(subject_hash) DO UPDATE SET failures = excluded.failures, "
@@ -6030,8 +4542,17 @@ class Database(OutboxStore, IngestStore):
             )
         return blocked
 
+    def record_admin_login_failure(self, user_id: int | None, details: Mapping[str, Any], now: int) -> None:
+        with self.unit_of_work():
+            self.connection.execute(
+                "INSERT INTO admin_auth_audit(user_id, action, actor, details_json, created_at) "
+                "VALUES (?, 'login_failed', 'anonymous', ?, ?)",
+                (user_id, json.dumps(dict(details), ensure_ascii=False, sort_keys=True), now),
+            )
+
     def create_admin_session(
-        self, session_hash: str, csrf_hash: str, user_id: int, now: int, expires_at: int
+        self, session_hash: str, csrf_hash: str, user_id: int, now: int, expires_at: int,
+        *, details: Mapping[str, Any] | None = None,
     ) -> None:
         with self.unit_of_work():
             row = self.connection.execute(
@@ -6049,8 +4570,9 @@ class Database(OutboxStore, IngestStore):
                 (now, now, user_id),
             )
             self.connection.execute(
-                "INSERT INTO admin_auth_audit(user_id, action, actor, created_at) "
-                "VALUES (?, 'login', ?, ?)", (user_id, "self", now),
+                "INSERT INTO admin_auth_audit(user_id, action, actor, details_json, created_at) "
+                "VALUES (?, 'login', 'self', ?, ?)",
+                (user_id, json.dumps(dict(details or {}), ensure_ascii=False, sort_keys=True), now),
             )
 
     def resolve_admin_session(self, session_hash: str, now: int) -> dict[str, Any] | None:
@@ -6064,11 +4586,19 @@ class Database(OutboxStore, IngestStore):
         if row is None:
             return None
         if now - int(row["last_seen_at"]) >= 300:
-            with self.connection:
-                self.connection.execute(
-                    "UPDATE admin_sessions SET last_seen_at = ? WHERE session_hash = ?",
-                    (now, session_hash),
-                )
+            # Only a note for the user list: a busy database must not turn
+            # reading a page into an error or a five second wait.
+            self.connection.execute("PRAGMA busy_timeout=20")
+            try:
+                with self.connection:
+                    self.connection.execute(
+                        "UPDATE admin_sessions SET last_seen_at = ? WHERE session_hash = ?",
+                        (now, session_hash),
+                    )
+            except sqlite3.OperationalError:
+                pass
+            finally:
+                self.connection.execute("PRAGMA busy_timeout=5000")
         return dict(row)
 
     def revoke_admin_session(self, session_hash: str, now: int) -> bool:

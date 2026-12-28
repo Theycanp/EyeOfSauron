@@ -18,6 +18,8 @@ from .weather_blend import ForecastMember, MemberHour
 _FORECAST_ORIGIN = "https://api.open-meteo.com"
 _GEOCODE_ORIGIN = "https://geocoding-api.open-meteo.com"
 _MAX_BODY = 1_500_000
+# Place lookups are answered while somebody waits in front of the page.
+LOOKUP_TIMEOUT = 5
 # Independent global models. The first is the finest one with open data; the
 # regional ones a provider blends in are included in its "seamless" name.
 MODELS = ("ecmwf_ifs", "ecmwf_ifs025", "ecmwf_aifs025_single", "icon_seamless", "ukmo_seamless",
@@ -49,12 +51,12 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _request_json(origin: str, path: str, params: Mapping[str, str]) -> dict[str, Any]:
+def _request_json(origin: str, path: str, params: Mapping[str, str], *, timeout: float = 20) -> dict[str, Any]:
     url = origin + path + "?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(url, headers={"User-Agent": "EyeOfSauron (+personal weather alerts)",
                                                    "Accept": "application/json"})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=20) as response:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise WeatherProviderError(f"weather provider returned HTTP {response.status}")
             if not response.headers.get("Content-Type", "").lower().startswith("application/json"):
@@ -98,7 +100,7 @@ class OpenMeteoProvider:
             "timezone": "auto",
             "current": "temperature_2m",
             "forecast_days": "1",
-        })
+        }, timeout=LOOKUP_TIMEOUT)
         timezone = payload.get("timezone")
         if not isinstance(timezone, str) or not 1 <= len(timezone) <= 80:
             raise WeatherProviderError("weather provider timezone is missing")
@@ -164,7 +166,7 @@ class OpenMeteoProvider:
             raise WeatherProviderError("place search must contain 2 to 80 characters")
         payload = _request_json(_GEOCODE_ORIGIN, "/v1/search", {
             "name": query.strip(), "count": "8", "language": "zh", "format": "json",
-        })
+        }, timeout=LOOKUP_TIMEOUT)
         results = payload.get("results", [])
         if not isinstance(results, list):
             raise WeatherProviderError("place search returned invalid results")

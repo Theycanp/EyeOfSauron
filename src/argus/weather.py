@@ -10,8 +10,8 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_LOCATION = ("北京邮电大学沙河校区", 40.1561163, 116.2835626)
-OPEN_METEO_CREDIT = "Open-Meteo (CC BY 4.0) https://open-meteo.com/"
-QWEATHER_CREDIT = "和风天气 https://developer.qweather.com/attribution.html"
+OPEN_METEO_CREDIT = "Open-Meteo"
+QWEATHER_CREDIT = "和风天气"
 
 _TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 

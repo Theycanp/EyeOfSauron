@@ -23,9 +23,7 @@ from argus.ai_models import (
 from argus.ai_trial import _LINK, _REVIEW, run_trial
 from argus.database import SCHEMA_VERSION, Database
 from argus.digest import DigestDocument
-from argus.digest_analysis import RoutedDigestSummarizer
-from argus.model_analyzers import AnalyzerError, AnalyzerSettings
-from argus.prompts import DIGEST_V3
+from argus.digest_overview import OverviewWriter
 from argus.rules import RuleSet
 from argus.service import ArgusService
 from argus.sqlite_ai import AiSettingsConflict
@@ -313,13 +311,16 @@ class TrialTests(unittest.TestCase):
         links = json.dumps({"items": [{"id": index, "same": [number for number, (_, same) in enumerate(options, 1) if same]}
                                       for index, (_, options) in enumerate(_LINK, 1)]})
 
+        overview = json.dumps({"lead": "震后第一天", "points": [{"title": "强震", "text": "首都近海强震。", "refs": [1]}, {"title": "停火", "text": "两国停火。", "refs": [2]}]})
+
         class Perfect(_Transport):
             def chat(self, model, system, user, *, max_tokens, timeout):  # type: ignore[no-untyped-def]
-                return ChatAnswer(review if '"events"' in user else links, 10, 5)
+                return ChatAnswer(review if '"events"' in user else links if '"candidates"' in user else overview, 10, 5)
 
         result = run_trial(Perfect(), "m")
         self.assertEqual((result["review_total"], result["link_total"]), (result["review_right"], result["link_right"]))
         self.assertNotIn("error_kind", result)
+        self.assertIn("【停火】两国停火。 [2]", result["digest_sample"])
         failed = run_trial(_Transport(m="nonsense"), "m")
         self.assertEqual("output", failed["error_kind"])
 
@@ -364,26 +365,19 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(("first", "second"), self.database.ai.available_models())
 
     def test_digest_writer_uses_the_chain_and_reports_health(self) -> None:
-        summary = "停火协议今日生效，双方开始撤军，边境口岸恢复通行，后续谈判将在下月举行，油价随之回落。 [1]"
-        self.transport.answers = {"first": ModelError("quota", "usage limit"),
-                                  "second": "```json\n" + json.dumps({"summary": summary, "citations": [1]}, ensure_ascii=False) + "\n```"}
-        writer = RoutedDigestSummarizer(self.router, AnalyzerSettings("https://x.test/v1", "unused", max_tokens=900), DIGEST_V3)
+        overview = {"lead": "停火生效", "points": [{"title": "停火", "text": "双方开始撤军，油价回落。", "refs": [1]}]}
+        self.transport.answers = {"first": ModelError("quota", "usage limit"), "second": "```json\n" + json.dumps(overview, ensure_ascii=False) + "\n```"}
+        writer = OverviewWriter(self.router)
         document = DigestDocument("daily:x", 1, NOW - 86400, NOW, "Asia/Shanghai", "t", "s", "algorithm",
                                   (cluster("k", "Truce signed", 4.0),), (), NOW)
-        writer.prepare()
-        text = writer.summarize(document)
-        writer.settle()
-        self.assertIn("模型：second", text)
+        self.assertEqual(("停火生效\n【停火】双方开始撤军，油价回落。 [1]", "second"), asyncio.run(writer.write(document)))
         self.assertEqual("quota", self.database.ai.health("first").kind)
         self.assertEqual({("first", 1), ("second", 0)}, {(row["model"], row["failed"]) for row in self.database.ai.usage(since=0)})
         self.assertEqual(("second",), self.router.ready("digest"))
         self.transport.answers["second"] = ModelError("quota", "usage limit")
-        writer.prepare()
-        with self.assertRaises(AnalyzerError):
-            writer.summarize(document)
-        writer.settle()
-        with self.assertRaises(AiUnavailable):
-            writer.prepare()
+        for _ in range(2):
+            with self.assertRaises(AiUnavailable):
+                asyncio.run(writer.write(document))
 
 
 class StoreTests(unittest.TestCase):

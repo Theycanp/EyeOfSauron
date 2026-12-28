@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Sequence
 
 from .coverage_model import CoverageModel
 from .news_text import extract_features, normalize_text
@@ -99,7 +99,7 @@ _IMPACTS: tuple[_Impact, ...] = (
         r"(?:raises|hikes|cuts|lowers|holds|keeps|leaves|maintains|increases|lifts)\b.{0,40}\brates?\b|\bbank rate (?:maintained|increased|reduced|raised|cut)")),
     _Impact("央行政策动向", 17, 3, "economy", tokens=_rx(rf"(?:{_TOP_BANKS}|o:boe).*{_RATE}|{_RATE}.*(?:{_TOP_BANKS}|o:boe)")),
     _Impact("主要央行利率决定", 38, 5, "economy", text=_rx(
-        r"fomc statement|monetary policy decisions?$|guideline for money market operations|降准|存款准备金率.{0,8}下调|"
+        r"fomc statement|monetary policy decisions?$|guideline for money market operations|降准|存款准备金率.{0,8}下调|下调.{0,12}存款准备金率|"
         r"(?:贷款市场报价利率|lpr).{0,12}(?:下调|下降)")),
     _Impact("利率变动", 10, 2, "economy", tokens=_rx(_RATE)),
     _Impact("战争或政变", 52, 5, "security", text=_rx(
@@ -248,12 +248,12 @@ _OPINION_RE = _rx(
     r"\bin my view\b|评论[:：]|社论|"
     r"^习言道|总书记关切事|总书记这样要求|谱新篇|(?:外交|考察)足迹|^(?:学习进行时|时政新闻眼|第一观察|镜观|东西问|国是直通车)|(?:时|锐|快|热|漫|网|述|短)评(?:[:：｜|丨]|$)|"
     r"^全球媒体聚焦|(?:学者|专家)[:：]|戳破.{0,24}谎言|暴露.{0,20}野心")
-_QUESTION_RE = _rx(r"\?|？|^(?:why|how|what|who|when|where|is|are|can|could|will|should|does|do|did|has)\b|\b(?:here's (?:why|how|what)|explained|inside the|the (?:rise|fall|story|secret) of)\b|^inside\b|^meet\b")
+_QUESTION_RE = _rx(r"\?|？|^(?-i:Who|who)\b|^(?:why|how|what|when|where|is|are|can|could|will|should|does|do|did|has)\b|\b(?:here's (?:why|how|what)|explained|inside the|the (?:rise|fall|story|secret) of)\b|^inside\b|^meet\b")
 _SPECULATIVE_RE = _rx(
-    r"\b(?:may|might|could|would|likely|unlikely|possible|possibly|expected|expects?|forecast(?:s)? (?:to|for)|poised|set (?:to|for)|due to|looms?|looming|"
-    r"plans? to|planning|weigh(?:s|ing|ed)?|consider(?:s|ing|ed)?|mulls?|eyes|eyeing|seeks?|seeking|aims?|hopes? (?:to|for|that)|wants?|urges?|push(?:es|ing)? for|vow(?:s|ed)? to|should|demands?|path to|jockey\w*|calls? (?:for|on)|proposes?|propos(?:al|ed)|"
+    r"(?<!\bin )(?<!\bsince )(?<!\buntil )(?<!\bby )(?<!\bof )(?<!\blast )\bmay\b(?! \d)|\b(?:might|could|would|likely|unlikely|possible|possibly|(?<!-)expected|expects?|forecast(?:s)? (?:to|for)|poised|set (?:to|for)|due to|looms?|looming|"
+    r"plans? to|planning|weigh(?:s|ing|ed)?|consider(?:s|ing|ed)?|mulls?|eyes|eyeing|seeks?|seeking|aims?|hopes? (?:to|for|that)|wants?|urges?|push(?:es|ing)? for|vow(?:s|ed)? to|should|demands|path to|jockey\w*|calls? (?:for|on)|proposes?|propos(?:al|ed)|"
     # "near a deal" is an expectation, "near the border" is a place.
-    r"nears|nearing|(?:near|close to) (?:[\w-]+ ){0,3}(?:deals?|agreement|pact|accord|truce|ceasefire|end|completion|collapse|default|decision|settlement|brink|win|victory|launch|vote|high|low|naming|picking|signing|reaching|finali\w+)|in talks|talks on|ahead of|before expected|awaits?|bets?|sees|seen|predicts?|outlook for|threatens?|threat|warns? of|at risk of|fears? (?:of|that)|if\b|"
+    r"nears|nearing|(?:near|close to) (?:[\w-]+ ){0,3}(?:deals?|agreement|pact|accord|truce|ceasefire|end|completion|collapse|default|decision|settlement|brink|win|victory|launch|vote|high|low|naming|picking|signing|reaching|finali\w+)|in talks|talks on|ahead of|before expected|awaits?|bets|sees|seen|predicts?|outlook for|threatens?|warns? of|at risk of|fears? (?:of|that)|if\b|"
     r"in play|chance of|cements? case|case for|on course|keeps? .{0,20}(?:on course|in play|alive)|hints?|considering|exploring|explores|prepares? to|preparing|readies|draft|pitch(?:es)?|floats?|speculation|rumou?rs?)\b|将(?:于|在|会)|拟|或将|预计|有望|計画|検討")
 # "Bank of X to raise rates" announces something that has not happened yet.
 _INFINITIVE_RE = _rx(r"(?<!agree)(?<!agrees)(?<!agreed)(?<!vote)(?<!votes)(?<!voted)(?<!decides)(?<!decide)(?<!decided) to (?:raise|hike|cut|hold|lift|visit|meet|testify|speak|discuss|decide|vote)\b")
@@ -278,6 +278,11 @@ _LIFESTYLE_RE = _rx(
     r"actor|actress|singer|k-?pop|k-?drama|bts|concert|album|movies?|film festival|netflix series|celebrit\w+|influencer|fashion|recipes?|restaurants?|cocktails?|hotel guide|travel (?:trends|guide)|where to (?:eat|stay|go)|"
     r"skincare|skin|wellness|horoscope|dating|wedding|baby|pets?|zoo|video games?|gaming|grand theft auto|witcher|zelda|novelist|novels|author|museum|exhibition|castle|vogue|sports media|santa|christmas (?:show|shop|market)s?)\b|"
     r"演唱会|足球|体育")
+# An attack at a concert is not concert news.
+_GRAVE_RE = _rx(
+    r"\b(?:attack(?:s|ed|ers?)?|gunm[ae]n|shooting|shot dead|kill(?:s|ed|ing)?|dead|dies|deaths?|bomb(?:s|ing|ed)?|explosions?|blast|stampede|crush|evacuat\w+|"
+    r"hostages?|stabb\w+|outbreak|poison\w*|recall(?:s|ed)?|collapse[sd]?|nuclear|politburo|weapons?|ministers?|president|government)\b|"
+    r"袭击|枪击|爆炸|踩踏|遇难|死亡|身亡|疏散|中毒|召回|坍塌|国务院|中共中央")
 _LOCAL_RE = _rx(
     r"\b(?:jailed|fined|pleads? guilty|charged) .{0,60}\b(?:molest|toilet|drunk|theft|shop|taxi|condo|maid|scam|phone)|\b(?:tampines|geylang|jewel changi|ctebke|cte-bke|bke|hdb|orchard road|sentosa|bukit)\b|"
     r"\b(?:national lottery|school-level|council tax|parking)\b")
@@ -315,17 +320,21 @@ _KIND_LABELS = {
 
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
                  "several": 4, "many": 8, "dozen": 12, "dozens": 30, "hundreds": 200, "thousands": 2000, "scores": 40,
-                 "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "数十": 30, "数百": 200}
+                 "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "数十": 30, "数百": 200, "数千": 2000, "数万": 20000}
 _COUNT = r"(\d[\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|dozens?|hundreds|thousands|scores)"
+_NOT_PEOPLE = r"(?!\s*(?:million|billion|bn|mn|%|percent|years?|months?|days?|hours?|minutes?|jobs|deals?))"
+_ZH_COUNT = r"(\d[\d,]*(?:\.\d+)?[万千百]?|[一二两三四五六七八九]?[十百千万]|[一二两三四五六七八九]|数十|数百|数千|数万)"
+_ZH_DEAD = r"(?:死亡|遇难|丧生|身亡|遇害|死)"
 _CASUALTY_RES = (
-    _rx(rf"\b(?:kill(?:s|ed|ing)?|leav(?:es|ing)|left|claims?)\s+(?:at least |more than |over |nearly |about |some |up to )?{_COUNT}\b(?!\s*(?:%|percent|years?|jobs|billion|million|bn|deals?))"),
-    _rx(rf"\b{_COUNT}\s+(?:\w+\s+){{0,4}}?(?:killed|dead|die\b|died|feared dead|deaths)"),
-    _rx(rf"\b{_COUNT}\s+(?:\w+\s+){{0,3}}?(?:trapped|missing|feared)"),
-    _rx(rf"(?:death toll|toll|deaths?)\b.{{0,40}}?\b(?:to|at|reach(?:es|ed)?|hits|passes|exceeds|tops)\s+(?:at least |more than |over |nearly )?{_COUNT}\b"),
-    re.compile(r"(\d[\d,]*|[一二两三四五六七八九十]|数十|数百)\s*(?:多|余)?(?:人|名[^，。；]{0,12}?)(?:死亡|遇难|丧生|身亡|遇害)"),
-    re.compile(r"(?:造成|致|导致)[^，。；]{0,10}?(\d[\d,]*|[一二两三四五六七八九十]|数十|数百)\s*(?:多|余)?(?:人|名)[^，。；]{0,10}?(?:死亡|遇难|丧生|身亡)"),
+    _rx(rf"\b(?:kill(?:s|ed|ing)?|leav(?:es|ing)|left|claims?)\s+(?:at least |more than |over |nearly |about |some |up to )?{_COUNT}\b{_NOT_PEOPLE}"),
+    _rx(rf"\b{_COUNT}{_NOT_PEOPLE}\s+(?:\w+\s+){{0,4}}?(?:killed|dead|die\b|died|feared dead|deaths)"),
+    _rx(rf"\b{_COUNT}{_NOT_PEOPLE}\s+(?:\w+\s+){{0,3}}?(?:trapped|missing|feared)"),
+    _rx(rf"(?:death toll|toll|deaths)\b.{{0,40}}?\b(?:to|at|reach(?:es|ed)?|hits|passes|exceeds|tops)\s+(?:at least |more than |over |nearly )?{_COUNT}\b"),
+    re.compile(rf"{_ZH_COUNT}\s*(?:多|余)?(?:人|名[^，。；]{{0,12}}?|死)(?:死亡|遇难|丧生|身亡|遇害|失联|被困|\d+伤|(?=$|[，。；、 ]))"),
+    re.compile(rf"(?:造成|致|导致|已致)[^，。；]{{0,10}}?{_ZH_COUNT}\s*(?:多|余)?(?:人|名)?[^，。；]{{0,10}}?{_ZH_DEAD}"),
+    re.compile(rf"(?:死亡|遇难)(?:人数|者)?[^，。；]{{0,8}}?(?:升至|增至|达到?|为|超过?|已超)\s*{_ZH_COUNT}\s*(?:多|余)?人"),
 )
-_DEATH_CONTEXT_RE = _rx(r"\btrapped\b|\bmissing\b|\bkill|\bdead\b|\bdie[sd]?\b|\bdeaths?\b|\btoll\b|死亡|遇难|丧生|身亡|遇害")
+_DEATH_CONTEXT_RE = _rx(r"\btrapped\b|\bmissing\b|\bkill|\bdead\b|\bdie[sd]?\b|\bdeaths?\b|\btoll\b|死亡|遇难|丧生|身亡|遇害|失联|被困|\d死|死\d")
 _MONEY_RE = _rx(r"(?:US?\$|\$|€|£|¥|HK\$|S\$|A\$)\s?(\d[\d,]*(?:\.\d+)?)\s*(trillion|tn|billion|bn|million|mn|m\b)?|(\d[\d,]*(?:\.\d+)?)\s*(万亿|亿)(?:美元|元|欧元|日元|円)")
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)")
 
@@ -360,11 +369,22 @@ def technology_subject(title: str) -> bool:
 _COURT_RE = _rx(r"\b(?:trial|acquit\w*|sentenc\w*|convict\w*|prosecut\w*|verdict|indict\w*|court (?:rules|upholds|jails|clears|hears))\b|判刑|受审|获刑")
 
 
+_ZH_UNITS = {"十": 10, "百": 100, "千": 1000, "万": 10000}
+
+
 def _count(value: str) -> int:
     value = value.casefold().replace(",", "")
     if value.isdigit():
         return int(value)
-    return _NUMBER_WORDS.get(value, 0)
+    if value in _NUMBER_WORDS:
+        return _NUMBER_WORDS[value]
+    if value and value[-1] in _ZH_UNITS:
+        head = value[:-1]
+        try:
+            return int((float(head) if head[:1].isdigit() else _NUMBER_WORDS.get(head, 1) if head else 1) * _ZH_UNITS[value[-1]])
+        except ValueError:
+            return 0
+    return 0
 
 
 def extract_casualties(text: str) -> int:
@@ -374,9 +394,13 @@ def extract_casualties(text: str) -> int:
     best = 0
     for expression in _CASUALTY_RES:
         for match in expression.finditer(text):
-            number = _count(match.group(1))
-            if not 1900 <= number <= 2100:
-                best = max(best, number)
+            stated = match.group(1)
+            number = _count(stated)
+            # "2020 blast dead" names a year; "2,000 people dead" and "2000 people" do not.
+            if stated.isdigit() and 1900 <= number <= 2100 and not re.match(
+                    r"\s*(?:people|civilians|soldiers|troops|migrants|人|名|多人|余人)", text[match.end(1):]):
+                continue
+            best = max(best, number)
     return min(best, 1_000_000)
 
 
@@ -408,9 +432,24 @@ def _state_speaks(title: str) -> bool:
     return bool(names.names) and all(token[:2] in {"c:", "o:"} for token in names.tokens)
 
 
+_WORD_RE = re.compile(r"[^\W_]+")
+_CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+_SIDE_CLAUSE_RE = re.compile(r"[,;，；]\s|\s(?:as|after|ahead of|on|amid|despite|while)\s", re.IGNORECASE)
+
+
+def _main_clause(title: str) -> str:
+    """"Fed raises rates, predicts another 50 points" reports a decision; the
+    talk about the future stands beside it."""
+    for match in _SIDE_CLAUSE_RE.finditer(title):
+        head = title[:match.start()]
+        if len(head.split()) >= 4 or len(_CJK_RE.findall(head)) >= 8:
+            return head
+    return title
+
+
 def _kind(title: str, summary: str, source_id: str, tier: str) -> str:
     title = _SOURCING_RE.sub("", _BREAKING_RE.sub("", title))
-    if _LIFESTYLE_RE.search(title):
+    if _LIFESTYLE_RE.search(title) and not _GRAVE_RE.search(title):
         return KIND_LIFESTYLE
     if _MEDIA_RE.search(title):
         return KIND_MEDIA
@@ -422,7 +461,8 @@ def _kind(title: str, summary: str, source_id: str, tier: str) -> str:
         return KIND_ROUNDUP
     if _QUESTION_RE.search(title):
         return KIND_ANALYSIS
-    if _SPECULATIVE_RE.search(title) or _INFINITIVE_RE.search(title):
+    main = _main_clause(title)
+    if _SPECULATIVE_RE.search(main) or _INFINITIVE_RE.search(main):
         return KIND_PREVIEW
     if _SAYS_RE.search(title) and not _AUTHORITY_RE.search(title) and not _state_speaks(title):
         return KIND_STATEMENT
@@ -543,8 +583,6 @@ class ReportSignal:
     title: str = ""
 
 
-_WORD_RE = re.compile(r"[^\W_]+")
-_CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 def _headline_shape(title: str) -> frozenset[str]:
@@ -628,16 +666,3 @@ class EventSalienceAggregate:
 
     def finalize(self) -> float:
         return event_salience(self.signals)[0]
-
-
-def assess_observation(item: Mapping[str, Any], *, coverage: CoverageModel | None = None) -> NewsAssessment:
-    """Adapter for observation-like mappings used by the event pool and replays."""
-    attributes = item.get("attributes")
-    prior = 3
-    if isinstance(attributes, Mapping) and type(attributes.get("source_importance", attributes.get("importance"))) is int:
-        prior = int(attributes.get("source_importance", attributes.get("importance")))
-    return assess_news(
-        str(item.get("title", "")), str(item.get("summary", "")), source_id=str(item.get("source_id", "")),
-        publisher=str(item.get("publisher", "")), source_tier=str(item.get("source_tier", "secondary")),
-        prior=max(1, min(5, prior)), coverage=coverage,
-    )

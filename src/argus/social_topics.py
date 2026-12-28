@@ -19,7 +19,7 @@ from typing import Collection, Mapping, Protocol, Sequence
 
 from .ai_gateway import MAX_REFUSALS, ModelRouter, ask_in_parts
 from .ai_models import ANSWER_TOKENS, KIND_OUTPUT, TASK_SOCIAL, AiUnavailable, ModelError, json_object
-from .event_linker import LinkCandidate, LinkJudge, LinkQuestion
+from .event_linker import LinkAnswer, LinkCandidate, LinkJudge, LinkQuestion
 from .news_text import extract_features, normalize_text
 from .util import now_epoch
 
@@ -147,7 +147,7 @@ def same_phrase(left: frozenset[str], right: frozenset[str]) -> bool:
 # Used only while no model answers: a concrete incident of public life, and not
 # one of the usual entertainment lines.
 _INCIDENT_RE = re.compile(
-    r"警方通报|官方通报|官方回应|校方|涉事|被查|被拘|被捕|拘留|刑拘|获刑|判刑|起诉|曝光|暗访|道歉|维权|投诉|举报|冒充|造假|假冒|病死|变质|中毒|坠楼|坠亡|身亡|死亡|"
+    r"追尾|相撞|爆炸|起火|火灾|坍塌|踩踏|翻车|致\d+死|\d+死|\d+人(?:受伤|遇难)|警方通报|官方通报|官方回应|校方|涉事|被查|被拘|被捕|拘留|刑拘|获刑|判刑|起诉|曝光|暗访|道歉|维权|投诉|举报|冒充|造假|假冒|病死|变质|中毒|坠楼|坠亡|身亡|死亡|"
     r"遇害|持刀|砍|殴打|辱骂|霸凌|猥亵|性侵|失联|走失|欠薪|辞退|裁员|开除|停职|免职|医院|学校|校长|老师|教授|博士|学生|司机|出租车|网约车|外卖员|物业|城管|"
     r"\b(?:killed|shot|stabbed|found dead|arrested|deport\w*|lawsuit|sued|fired|evicted|strike|abuse|assault|beaten|denied care)\b", re.IGNORECASE)
 _LIGHT_RE = re.compile(
@@ -204,11 +204,24 @@ def _overlap(left: frozenset[str], right: frozenset[str]) -> float:
     return len(left & right) / max(1, min(len(left), len(right)))
 
 
+# Danger to the public shows on the lists before any paper abroad writes about it.
+ALARMING = frozenset({"公共安全", "灾害事故", "交通出行", "食品药品", "教育校园"})
+ALARM_RANK = 5
+
+
+def alarming(topic: SocialTopic, verdict: SocialVerdict) -> bool:
+    """Worth a look by the editor who decides on pushes."""
+    return (verdict.social and verdict.category in ALARMING and verdict.value >= 4
+            and (len(topic.boards) >= 2 or any(item.best_rank <= ALARM_RANK for item in topic.boards)))
+
+
 class SocialRepository(Protocol):
     def list_unjudged(self, *, since: int, limit: int) -> list[SocialTopic]: ...
+    def list_provisional(self, *, since: int, limit: int) -> list[SocialTopic]: ...
     def list_topics(self, *, since: int, state: str = "accepted", limit: int = 200) -> list[SocialTopic]: ...
     def save_verdict(self, topic_id: int, verdict: SocialVerdict, *, model: str | None, now: int) -> None: ...
     def merge(self, topic_id: int, target_id: int) -> None: ...
+    def report_as_news(self, topic: SocialTopic, verdict: SocialVerdict, *, now: int) -> bool: ...
 
 
 @dataclass(slots=True)
@@ -225,9 +238,12 @@ class SocialDesk:
     async def process_once(self, now: int | None = None) -> int:
         now = now_epoch() if now is None else now
         waiting = self.repository.list_unjudged(since=now - TOPIC_WINDOW, limit=BATCH)
+        ready = self.enabled and self.router is not None and bool(self.router.ready(TASK_SOCIAL))
+        if ready and not waiting:
+            waiting = self.repository.list_provisional(since=now - TOPIC_WINDOW, limit=BATCH)
         if not waiting:
             return 0
-        if self.enabled and self.router is not None and self.router.ready(TASK_SOCIAL):
+        if ready and self.router is not None:
             known = self.repository.list_topics(since=now - TOPIC_WINDOW, limit=KNOWN_TOPICS)
             router = self.router
             judged: set[int] = set()
@@ -250,8 +266,8 @@ class SocialDesk:
                 return len(judged)
         # A short outage is waited out; nobody needs a hot topic this minute. A
         # topic no model can answer is left to the rule at once.
-        overdue = [item for item in waiting if now - item.first_seen_at >= UNREVIEWED_AFTER or not self.enabled or self.router is None
-                   or self.refused[str(item.topic_id)] >= MAX_REFUSALS]
+        overdue = [item for item in waiting if item.state == "new" and (now - item.first_seen_at >= UNREVIEWED_AFTER or not self.enabled or self.router is None
+                   or self.refused[str(item.topic_id)] >= MAX_REFUSALS)]
         for item in overdue:
             fits = incident_without_model(item.title, item.detail)
             self.repository.save_verdict(item.topic_id, SocialVerdict(
@@ -281,7 +297,7 @@ class SocialDesk:
             return
         moved: dict[int, int] = {}
         for question in questions:
-            same = sorted(int(item) for item in answers.get(question.event_key, ()))
+            same = sorted(int(item) for item in answers.get(question.event_key, LinkAnswer()).same)
             if same:
                 source, target = int(question.event_key), moved.get(same[0], same[0])
                 if source != target:
@@ -295,6 +311,8 @@ class SocialDesk:
             if verdict is None:
                 continue
             self.repository.save_verdict(item.topic_id, verdict, model=model, now=now)
+            if alarming(item, verdict) and self.repository.report_as_news(item, verdict, now=now):
+                LOGGER.info("social_topic_reported topic=%d category=%s value=%d", item.topic_id, verdict.category, verdict.value)
             target = verdict.same_known or verdict.same_batch
             if verdict.social and target is not None:
                 target = moved.get(target, target)

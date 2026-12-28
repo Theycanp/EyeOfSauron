@@ -43,18 +43,36 @@ config = config.replace("/tmp/argus-development.db", str(database))
 config = config.replace("/tmp/argus-managed-sources.json", str(managed))
 output.write_text(config, encoding="utf-8")
 PY
-/usr/bin/python3 - "$ARGUS_DATABASE" "$previous/RELEASE.json" <<'PY'
-import json
+# The database of the last released schema: activation has to upgrade it.
+/usr/bin/python3 - "$ARGUS_DATABASE" "$script_root/tests/fixtures/state-v0.32.sql" <<'PY'
+import pathlib
 import sqlite3
 import sys
 
-schema = json.loads(open(sys.argv[2], encoding="utf-8").read())["database_schema"]
 with sqlite3.connect(sys.argv[1]) as connection:
-    connection.execute("CREATE TABLE drill_state(value TEXT NOT NULL)")
-    connection.execute("INSERT INTO drill_state(value) VALUES ('baseline')")
-    connection.execute("CREATE TABLE config_revisions (revision INTEGER, payload_json TEXT, active INTEGER)")
-    connection.execute(f"PRAGMA user_version={int(schema)}")
+    connection.executescript(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 PY
+released_schema=33
+candidate_schema=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["database_schema"])' "$previous/RELEASE.json")
+
+# Usage: expect_database SCHEMA; what the owner saved must be there in any case.
+expect_database() {
+  /usr/bin/python3 - "$ARGUS_DATABASE" "$1" <<'PY'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as connection:
+    schema = connection.execute("PRAGMA user_version").fetchone()[0]
+    assert schema == int(sys.argv[2]), f"schema {schema}, expected {sys.argv[2]}"
+    values = connection.execute("SELECT value FROM drill_state ORDER BY rowid").fetchall()
+    assert values == [("baseline",)], values
+    for table, expected in (("observations", 1), ("alerts", 1), ("reminders", 2), ("config_revisions", 1)):
+        found = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        assert found == expected, f"{table}: {found} rows, expected {expected}"
+    assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+PY
+}
 /usr/bin/python3 - "$previous/RELEASE.json" "$drill_root" <<'PY'
 import json
 import pathlib
@@ -64,8 +82,8 @@ manifest = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 root = pathlib.Path(sys.argv[2])
 status = {
     "database_schema": manifest["database_schema"],
-    "desired_revision": None,
-    "engine": {"state": "running", "heartbeat_age_seconds": 0, "applied_revision": None},
+    "desired_revision": 1,
+    "engine": {"state": "running", "heartbeat_age_seconds": 0, "applied_revision": 1},
     "sources": [{
         "source_id": "bloomberg_markets", "runtime_status": "active",
         "last_success_at": 990, "last_attempt_at": 990, "consecutive_failures": 0,
@@ -78,38 +96,36 @@ status["engine"]["heartbeat_age_seconds"] = 1000
 PY
 printf '%s\n' '{"revision": 1, "sources": [], "rules": []}' >"$ARGUS_MANAGED_CONFIG"
 
-"$script_root/scripts/release/install-release.sh" \
-  --archive "$archive" --release-id "$release_id" --checksum "$archive.sha256"
-[[ "$(readlink -f "$EOS_INSTALL_ROOT/current")" == "$DRILL_CANDIDATE_PATH" ]]
-[[ -d "$EOS_BACKUP_ROOT" ]]
-[[ "$(tail -n 1 "$drill_root/health.log")" == "$DRILL_CANDIDATE_PATH" ]]
-grep -Fq "ExecStart=$ARGUS_PYTHON -m argus" "$drill_root/systemd/argus.service"
-grep -Fq "Environment=ARGUS_PYTHON=$ARGUS_PYTHON" "$drill_root/systemd/argus-watchdog.service"
-
-"$script_root/scripts/release/rollback-release.sh" "$previous_id"
-[[ "$(readlink -f "$EOS_INSTALL_ROOT/current")" == "$previous" ]]
-[[ "$(tail -n 1 "$drill_root/health.log")" == "$previous" ]]
-grep -Fq "ExecStart=$ARGUS_PYTHON -m argus" "$drill_root/systemd/argus.service"
+# First an activation that fails: the upgraded database must go back as well.
 cp "$drill_root/systemd/argus.service" "$drill_root/prior-unit.service"
-
-sleep 1
 export DRILL_FAIL_HEALTH=1 DRILL_MUTATE_ON_START=1
 if "$script_root/scripts/release/install-release.sh" \
     --archive "$archive" --release-id "$release_id" --checksum "$archive.sha256"; then
   echo "release drill: unhealthy activation unexpectedly succeeded" >&2
   exit 1
 fi
+unset DRILL_FAIL_HEALTH DRILL_MUTATE_ON_START
 [[ "$(readlink -f "$EOS_INSTALL_ROOT/current")" == "$previous" ]]
 cmp "$drill_root/prior-unit.service" "$drill_root/systemd/argus.service"
-/usr/bin/python3 - "$ARGUS_DATABASE" <<'PY'
-import sqlite3
-import sys
-
-with sqlite3.connect(sys.argv[1]) as connection:
-    values = connection.execute("SELECT value FROM drill_state ORDER BY rowid").fetchall()
-assert values == [("baseline",)], values
-PY
 [[ "$(tail -n 1 "$drill_root/health.log")" == "$DRILL_CANDIDATE_PATH" ]]
+expect_database "$released_schema"
+grep -Fxq "reset-failed argus argus-admin" "$drill_root/systemctl.log"
+
+sleep 1
+"$script_root/scripts/release/install-release.sh" \
+  --archive "$archive" --release-id "$release_id" --checksum "$archive.sha256"
+[[ "$(readlink -f "$EOS_INSTALL_ROOT/current")" == "$DRILL_CANDIDATE_PATH" ]]
+[[ "$(tail -n 1 "$drill_root/health.log")" == "$DRILL_CANDIDATE_PATH" ]]
+grep -Fq "ExecStart=$ARGUS_PYTHON -m argus" "$drill_root/systemd/argus.service"
+grep -Fq "Environment=ARGUS_PYTHON=$ARGUS_PYTHON" "$drill_root/systemd/argus-watchdog.service"
+expect_database "$candidate_schema"
+PYTHONPATH="$EOS_INSTALL_ROOT/current/src" "$ARGUS_PYTHON" -m argus --config "$ARGUS_CONFIG" status >/dev/null
+
+"$script_root/scripts/release/rollback-release.sh" "$previous_id"
+[[ "$(readlink -f "$EOS_INSTALL_ROOT/current")" == "$previous" ]]
+[[ "$(tail -n 1 "$drill_root/health.log")" == "$previous" ]]
+grep -Fq "ExecStart=$ARGUS_PYTHON -m argus" "$drill_root/systemd/argus.service"
+expect_database "$candidate_schema"
 [[ $(find "$EOS_BACKUP_ROOT" -name manifest.json -type f | wc -l) -eq 3 ]]
 [[ $(wc -l <"$drill_root/systemctl.log") -ge 12 ]]
-echo "isolated release activation, health failure recovery, and explicit rollback passed"
+echo "isolated upgrade, health failure recovery, activation and explicit rollback passed"

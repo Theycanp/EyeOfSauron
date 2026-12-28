@@ -6,27 +6,20 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 from pathlib import Path
 
 from .config import ConfigError, load_config
 from .adapters import AdapterError, build_collector
 from .admin import ManagedConfigStore, serve
-from .analysis_orchestrator import AnalysisOrchestrator
 from .database import Database, read_active_config
 from .content import PublicDocumentFetcher
-from .digest import DigestScheduler
-from .digest_analysis import RoutedDigestSummarizer
-from .model_analyzers import (
-    AnalyzerSettings,
-    FailoverAnalyzer,
-    LocalModelAnalyzer,
-    OpenAICompatibleAnalyzer,
-)
+from .digest_overview import OverviewWriter
+from .digest_schedule import DigestScheduler
 from .notifier import DEFAULT_NOTIFIER_REGISTRY, NotifyError
 from .open_meteo import OpenMeteoProvider
 from .qweather import QWeatherProvider
-from .prompts import PromptTemplate
 from .ai_gateway import ModelRouter, OpenAICompatibleGateway
 from .ai_models import DEFAULT_CHAINS, TASK_DIGEST, digest_chain
 from .rules import RuleSet
@@ -40,11 +33,8 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-config", help="validate configuration without reading secrets")
     commands.add_parser("run", help="run the long-lived service")
-    once = commands.add_parser("once", help="poll every source once")
-    once.add_argument("--deliver", action="store_true", help="also drain notifications currently due")
     status = commands.add_parser("status", help="show persisted collector and outbox status")
     status.add_argument("--json", action="store_true", help="emit machine-readable JSON")
-    commands.add_parser("enqueue-test", help="queue one clearly labeled ntfy test message")
     commands.add_parser("weather-test", help="queue one clearly labeled current weather snapshot")
     commands.add_parser("admin", help="run the loopback-only management API")
     return parser
@@ -81,64 +71,6 @@ def _build_service(
         )
         if config.ntfy.enabled else None
     )
-    analysis_orchestrator = None
-    if config.analysis.enabled:
-        stored_prompt = database.get_prompt(
-            config.analysis.prompt_id, config.analysis.prompt_version
-        )
-        if stored_prompt is None:
-            raise ConfigError(
-                "configured analysis prompt version does not exist: "
-                f"{config.analysis.prompt_id}@{config.analysis.prompt_version}"
-            )
-        prompt = PromptTemplate(
-            str(stored_prompt["prompt_id"]),
-            int(stored_prompt["version"]),
-            str(stored_prompt["system_text"]),
-        )
-        common = {
-            "timeout_seconds": config.analysis.timeout_seconds,
-            "max_input_chars": config.analysis.max_input_chars,
-            "max_response_bytes": config.analysis.max_response_bytes,
-            "max_tokens": config.analysis.max_tokens,
-            "prompt_id": config.analysis.prompt_id,
-            "prompt_version": config.analysis.prompt_version,
-        }
-        def build_models(model: str, fallbacks: tuple[str, ...], *, local: bool,
-                         prompt_template: PromptTemplate, prompt_common: dict[str, object]):
-            models = tuple(dict.fromkeys((model, *fallbacks)))
-            clients = []
-            for candidate in models:
-                settings = AnalyzerSettings(
-                    config.analysis.local_base_url if local else config.analysis.api_base_url,
-                    candidate,
-                    **prompt_common,
-                )
-                clients.append(
-                    LocalModelAnalyzer(settings, prompt=prompt_template)
-                    if local else OpenAICompatibleAnalyzer(
-                        settings, api_key_env=config.analysis.api_key_env, prompt=prompt_template
-                    )
-                )
-            return clients[0] if len(clients) == 1 else FailoverAnalyzer(clients)
-
-        local_analyzer = (
-            build_models(config.analysis.local_model, config.analysis.local_model_fallbacks,
-                         local=True, prompt_template=prompt, prompt_common=common)
-            if config.analysis.local_enabled else None
-        )
-        api_analyzer = (
-            build_models(config.analysis.api_model, config.analysis.api_model_fallbacks,
-                         local=False, prompt_template=prompt, prompt_common=common)
-            if config.analysis.api_enabled else None
-        )
-        analysis_orchestrator = AnalysisOrchestrator(
-            config.analysis,
-            database,
-            coverage=lambda: database.coverage_model,
-            local_analyzer=local_analyzer,
-            api_analyzer=api_analyzer,
-        )
     model_router = None
     if config.analysis.enabled and config.analysis.api_enabled and config.analysis.api_model:
         # Building the client costs nothing; the AI page decides what runs.
@@ -147,23 +79,6 @@ def _build_service(
             database.ai,
             defaults={**DEFAULT_CHAINS, TASK_DIGEST: digest_chain((config.analysis.api_model, *config.analysis.api_model_fallbacks))},
         )
-    summarizer = None
-    if config.digest.enabled and config.digest.api_summary and model_router is not None:
-        stored_digest_prompt = database.get_prompt(config.digest.prompt_id, config.digest.prompt_version)
-        if stored_digest_prompt is None:
-            raise ConfigError("configured digest prompt version does not exist")
-        digest_prompt = PromptTemplate(
-            str(stored_digest_prompt['prompt_id']), int(stored_digest_prompt['version']),
-            str(stored_digest_prompt['system_text']),
-        )
-        summarizer = RoutedDigestSummarizer(
-            model_router,
-            AnalyzerSettings(
-                config.analysis.api_base_url, config.analysis.api_model, timeout_seconds=config.analysis.timeout_seconds,
-                max_input_chars=config.analysis.max_input_chars, max_response_bytes=config.analysis.max_response_bytes,
-                max_tokens=config.analysis.max_tokens, prompt_id=config.digest.prompt_id,
-                prompt_version=config.digest.prompt_version,
-            ), digest_prompt)
     digest_scheduler = (
         DigestScheduler(
             config.digest,
@@ -171,9 +86,7 @@ def _build_service(
             topic=config.ntfy.default_topic,
             source_ids=[source.id for source in config.sources if source.enabled],
             region_weights=config.analysis.region_weights,
-            summarizer=summarizer,
-            daily_api_budget=config.analysis.daily_api_budget,
-            send_full_text=config.analysis.send_full_text,
+            writer=OverviewWriter(model_router) if config.digest.api_summary and model_router is not None else None,
         )
         if config.digest.enabled else None
     )
@@ -184,7 +97,6 @@ def _build_service(
         rules,
         notifier,
         config_revision=config_revision,
-        analysis_orchestrator=analysis_orchestrator,
         digest_scheduler=digest_scheduler,
         content_fetcher=PublicDocumentFetcher(),
         weather_provider=OpenMeteoProvider(),
@@ -214,6 +126,9 @@ def _print_status(status: dict, as_json: bool) -> None:
         f"enabled={reminders.get('enabled', 0)} "
         f"disabled={reminders.get('disabled', 0)}"
     )
+    for loop in status["loops"]:
+        if loop["failures"]:
+            print(f"part {loop['name']}: failures={loop['failures']} last_success={loop['last_success_at'] or '-'}")
     for source in status["sources"]:
         print(
             f"source {source['source_id']}: initialized={bool(source['initialized'])} "
@@ -244,6 +159,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        if arguments.command == "status":
+            # The watchdog asks every two minutes, perhaps from a newer release
+            # than the one that runs: looking must not change anything.
+            database = Database(base_config.service.database_path, read_only=True)
+            try:
+                _print_status(database.status(), arguments.json)
+            finally:
+                database.close()
+            return 0
+
         database = Database(base_config.service.database_path)
         try:
             managed_path = base_config.service.managed_sources_path or (
@@ -271,13 +196,6 @@ def main(argv: list[str] | None = None) -> int:
                 default_topic=base_config.ntfy.default_topic, base_policy=base_config.notifications,
             )
             database.configure_notification_router(routing)
-            if arguments.command == "status":
-                _print_status(database.status(), arguments.json)
-                return 0
-            if arguments.command == "enqueue-test":
-                queued = database.enqueue_test_alert(config.ntfy.default_topic, now_epoch())
-                print("test notification queued" if queued else "test notification already queued")
-                return 0
             if arguments.command == "weather-test":
                 base_url = config.admin.public_base_url or config.digest.public_base_url
                 queued = database.weather.enqueue_test(
@@ -310,18 +228,10 @@ def main(argv: list[str] | None = None) -> int:
                 int(active_revision["revision"]) if active_revision is not None else None,
             )
             with ProcessLock(config.service.lock_path):
-                if arguments.command == "run":
-                    reload_requested = asyncio.run(_run_service(service))
-                    if reload_requested:
-                        return 75
-                elif arguments.command == "once":
-                    asyncio.run(service.run_once(deliver=arguments.deliver))
-                else:
-                    raise AssertionError(f"unhandled command: {arguments.command}")
-            return 0
+                return 75 if asyncio.run(_run_service(service)) else 0
         finally:
             database.close()
-    except (ConfigError, NotifyError, AdapterError, AlreadyRunningError, OSError, RuntimeError) as exc:
+    except (ConfigError, NotifyError, AdapterError, AlreadyRunningError, OSError, RuntimeError, sqlite3.Error) as exc:
         print(f"argus: {exc}", file=sys.stderr)
         return 2
 

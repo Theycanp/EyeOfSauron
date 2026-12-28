@@ -17,7 +17,7 @@ from argus.attention import (
 from argus.attention_engine import AttentionEngine, judgement_is_current
 from argus.database import SCHEMA_VERSION, Database
 from argus.digest import DigestCluster
-from argus.digest_selection import present_judged_cluster, select_digest_clusters
+from argus.digest_selection import select_digest_clusters
 from argus.ai_models import AiSettings, AiUnavailable, ModelError
 from argus.event_judge import JudgeCandidate, build_judge_payload, parse_judgements
 from argus.event_pool import EventPoolProjector
@@ -61,9 +61,39 @@ class AttentionPolicyTests(unittest.TestCase):
         earlier = RecentPush("e", NOW - 7200, 70, 1.0)
         self.assertEqual("suppress", self.decide(report(salience=75), previous_push=earlier).outcome)
         self.assertEqual("push", self.decide(report(salience=96), previous_push=earlier).outcome)
-        self.assertEqual("suppress", self.decide(report(salience=96), previous_push=replace(earlier, pushed_at=NOW - 600)).outcome)
+        self.assertEqual("hold", self.decide(report(salience=96), previous_push=replace(earlier, pushed_at=NOW - 600)).outcome)
         repeated = [report(index, 70, publisher) for index, publisher in enumerate(("A", "B", "C", "D", "E"), 1)]
         self.assertEqual("suppress", self.decide(*repeated, previous_push=replace(earlier, salience=70)).outcome)
+
+    def test_a_turn_is_told_and_repetition_is_not(self) -> None:
+        told = RecentPush("e", NOW - 1200, 80, 1.0, salience=80)
+        for change, importance, outcome in ((3, 5, "push"), (3, 3, "suppress"), (2, 5, "suppress"), (0, 5, "suppress")):
+            judgement = EventJudgement(importance, True, "停火协议破裂", "战火重燃", "双方恢复交火", change)
+            decision = self.decide(report(salience=70), previous_push=told, judgement=judgement)
+            self.assertEqual(outcome, decision.outcome, change)
+        turn = EventJudgement(5, True, "停火协议破裂", "战火重燃", "双方恢复交火", 3)
+        decision = self.decide(report(salience=70), previous_push=told, judgement=turn)
+        title, body = attention_message(decision, [report(salience=70)], turn)
+        self.assertEqual("续报：停火协议破裂", title)
+        self.assertTrue(body.startswith("新进展：双方恢复交火"), body)
+        self.assertEqual("hold", self.decide(report(salience=70), previous_push=replace(told, pushed_at=NOW - 300), judgement=turn).outcome)
+        self.assertEqual("suppress", self.decide(report(salience=70), previous_push=replace(told, times=4), judgement=turn).outcome)
+
+    def test_a_toll_many_times_higher_is_told_again(self) -> None:
+        """Replayed on 2026-12-28: 20 to 200 and 30 to 1,200 dead used to stay silent."""
+        told = RecentPush("e", NOW - 7200, 80, 1.0, salience=76)
+        first = report(1, 76, casualties=20, published_at=NOW - 7300)
+        self.assertEqual("suppress", self.decide(first, report(2, 78, "FT", casualties=33), report(3, 78, "CNA", casualties=33), previous_push=told).outcome)
+        self.assertEqual("push", self.decide(first, report(2, 80, "FT", casualties=200), report(3, 80, "CNA", casualties=180), previous_push=told).outcome)
+        self.assertEqual("suppress", self.decide(first, report(2, 80, "FT", casualties=200), previous_push=told).outcome, "one voice may be mistaken")
+        self.assertEqual("push", self.decide(first, report(2, 80, "政府", casualties=120, source_tier="primary"), previous_push=told).outcome)
+        denied = EventJudgement(4, False, "伤亡数字存疑", "", "", 0)
+        self.assertEqual("suppress", self.decide(
+            first, report(2, 80, "FT", casualties=200), report(3, 80, "CNA", casualties=180), previous_push=told, judgement=denied).outcome)
+
+    def test_an_unproven_claim_is_marked(self) -> None:
+        claim = EventJudgement(5, True, "伊朗称击落战机", "局势可能升级", certainty="claimed")
+        self.assertIn("只有一方说法", attention_message(self.decide(report(salience=80), judgement=claim), [report(salience=80)], claim)[1])
 
     def test_same_story_stays_quiet_during_the_cooldown(self) -> None:
         related = RecentPush("other", NOW - 3600, 72, 0.5)
@@ -83,7 +113,10 @@ class AttentionPolicyTests(unittest.TestCase):
         self.assertEqual("push", self.decide(report(salience=50), judgement=yes).outcome)
         self.assertEqual("hold", self.decide(report(salience=72), judgement=EventJudgement(3, False, "", "")).outcome)
         self.assertEqual("push", self.decide(report(salience=38), judgement=yes).outcome)
-        self.assertEqual("hold", self.decide(report(salience=20), judgement=yes).outcome)
+        # What no rule knows may still be the event of the day, but not on one unproven voice.
+        self.assertEqual("push", self.decide(report(salience=20), judgement=yes).outcome)
+        self.assertEqual("hold", self.decide(report(salience=20), judgement=replace(yes, certainty="claimed")).outcome)
+        self.assertEqual("push", self.decide(report(1, 20), report(2, 20, "FT"), judgement=replace(yes, certainty="claimed")).outcome)
         self.assertEqual("hold", self.decide(report(salience=60, realized=False), judgement=yes).outcome)
 
     def test_important_but_can_wait_raises_the_bar_without_closing_it(self) -> None:
@@ -98,13 +131,12 @@ class AttentionPolicyTests(unittest.TestCase):
     def test_disabled_policy_never_pushes(self) -> None:
         self.assertEqual("hold", self.decide(report(salience=99), settings=replace(self.settings, enabled=False)).outcome)
 
-    def test_message_leads_with_reviewed_chinese_and_keeps_the_original(self) -> None:
+    def test_message_leads_with_reviewed_chinese(self) -> None:
         judgement = EventJudgement(5, True, "中美延长休战", "影响关税谈判")
         decision = self.decide(report(salience=80), report(2, 40, "FT"), judgement=judgement)
         title, body = attention_message(decision, [report(salience=80), report(2, 40, "FT")], judgement)
         self.assertEqual("中美延长休战", title)
-        self.assertIn("原题：Report 1", body)
-        self.assertIn("来源：Bloomberg、FT", body)
+        self.assertEqual("影响关税谈判\n来源：Bloomberg、FT", body)
 
     def test_settings_reject_unknown_inconsistent_and_out_of_range_values(self) -> None:
         for payload in ({"nope": 1}, {"push_score": 20}, {"push_score": True}, {"corroborated_score": 90}, {"daily_limit": 2.5},
@@ -115,7 +147,8 @@ class AttentionPolicyTests(unittest.TestCase):
 
 
 class JudgeParsingTests(unittest.TestCase):
-    candidates = [JudgeCandidate("a", ("Title A",), "", ("FT",), 5, 1), JudgeCandidate("b", ("Title B",), "", ("FT",), 5, 1)]
+    candidates = [JudgeCandidate("a", (("12-28 09:00", "FT", "Title A"),), "", ("FT",), 1),
+                  JudgeCandidate("b", (("12-28 09:00", "FT", "Title B"),), "", ("FT",), 1, known=("旧标题", "12-27 20:00"))]
 
     def test_keeps_valid_rows_and_drops_malformed_ones(self) -> None:
         content = "```json\n" + json.dumps({"events": [
@@ -137,14 +170,31 @@ class JudgeParsingTests(unittest.TestCase):
         payload = json.loads(build_judge_payload(self.candidates))
         self.assertEqual([1, 2], [item["id"] for item in payload["events"]])
         self.assertNotIn("event_key", json.dumps(payload))
+        self.assertEqual([None, "12-27 20:00 旧标题"], [item.get("known") for item in payload["events"]])
+
+    def test_news_counts_only_against_what_the_reader_knew(self) -> None:
+        row = {"importance": 4, "interrupt": False, "headline_zh": "标题", "reason_zh": "理由", "news_zh": "死亡人数升至42", "change": 3, "certainty": "claimed"}
+        result = parse_judgements(json.dumps({"events": [{"id": 1, **row}, {"id": 2, **row}]}), self.candidates)
+        self.assertEqual([("", 0, "claimed"), ("死亡人数升至42", 3, "claimed")],
+                         [(result[key].news_zh, result[key].change, result[key].certainty) for key in ("a", "b")])
 
     def test_opinion_is_refreshed_only_when_evidence_grows(self) -> None:
-        stored = StoredJudgement(EventJudgement(4, False, "", ""), 2, 1, 100, 50.0)
-        self.assertTrue(judgement_is_current(stored, 3, 2, 55.0))
-        self.assertFalse(judgement_is_current(stored, 3, 3, 55.0))
-        self.assertFalse(judgement_is_current(stored, 6, 1, 55.0))
-        self.assertFalse(judgement_is_current(stored, 3, 2, 63.0))
-        self.assertFalse(judgement_is_current(None, 1, 1, 0.0))
+        stored = StoredJudgement(EventJudgement(4, False, "", ""), 2, 1, NOW - 3600, 50.0)
+        old = [report(1, 50, "A", fetched_at=NOW - 7200), report(2, 50, "A", fetched_at=NOW - 7200)]
+        self.assertTrue(judgement_is_current(stored, old))
+        self.assertTrue(judgement_is_current(stored, [*old, report(3, 55, "B")]))
+        self.assertFalse(judgement_is_current(stored, [*old, report(3, 55, "B"), report(4, 50, "C")]))
+        self.assertFalse(judgement_is_current(stored, [*old, *(report(index, 50, "A") for index in range(3, 7))]))
+        self.assertFalse(judgement_is_current(stored, [*old, report(3, 63, "A")]))
+        self.assertFalse(judgement_is_current(None, old))
+
+    def test_an_opinion_from_before_this_digest_does_not_describe_new_reports(self) -> None:
+        stored = StoredJudgement(EventJudgement(4, False, "", ""), 2, 1, NOW - 80000, 50.0)
+        old = report(1, 50, "A", fetched_at=NOW - 90000)
+        self.assertTrue(judgement_is_current(stored, [old], since=NOW - 70000))
+        self.assertFalse(judgement_is_current(stored, [old, report(2, 50, "A")], since=NOW - 70000))
+        self.assertFalse(judgement_is_current(stored, [replace(old, casualties=18, published_at=NOW - 90000),
+                                                       report(2, 50, "B", casualties=42), report(3, 50, "A", casualties=42)]))
 
 
 class _Judge:
@@ -154,7 +204,7 @@ class _Judge:
     def ready(self) -> bool:
         return not self.resting
 
-    async def judge(self, candidates, *, purpose):  # type: ignore[no-untyped-def]
+    async def judge(self, candidates, *, purpose, told=()):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.answer is None:
             raise AiUnavailable("quota", "no quota left")
@@ -202,7 +252,8 @@ class AttentionEngineTests(unittest.TestCase):
         alerts = self.alerts()
         self.assertEqual(1, len(alerts))
         self.assertEqual(("pending", "eos-news", "news"), (alerts[0]["status"], alerts[0]["topic"], alerts[0]["notification_category"]))
-        self.assertIn("为什么推送", alerts[0]["message"])
+        self.assertIn("来源：Bloomberg", alerts[0]["message"])
+        self.assertTrue(alerts[0]["event_key"])
         page = self.database.list_event_page(since=NOW - 86400, until=NOW + 600)
         self.assertEqual("immediate", page.items[0].handling)
         self.assertEqual(2, page.items[0].event.independent_source_count)
@@ -260,6 +311,42 @@ class AttentionEngineTests(unittest.TestCase):
         self.run_once(NOW + 60)
         self.assertEqual(1, judge.calls)
 
+    def test_a_growing_disaster_is_followed(self) -> None:
+        """The mine blast of December 2026: 18, 33, then 42 dead, printed as 18 three days in a row."""
+        self.enable_review()
+        self.engine.judge = _Judge(EventJudgement(5, True, "印度煤矿爆炸18死", "重大伤亡"))
+        self.arrive("Death toll in India coal mine blast rises to 18")
+        self.assertEqual(1, self.run_once())
+        self.arrive("Death toll in India coal mine blast rises to 33", "CNA", at=NOW + 1800)
+        quiet = _Judge(EventJudgement(5, True, "印度煤矿爆炸33死", "重大伤亡", "死亡人数升至33", 2))
+        self.engine.judge = quiet
+        self.run_once(NOW + 1800)
+        self.arrive("India coal mine blast: death toll rises to 120", "BBC", at=NOW + 4000)
+        self.arrive("India coal mine blast toll jumps to 120 dead", "Bloomberg", at=NOW + 4060)
+        turn = _Judge(EventJudgement(5, True, "印度煤矿爆炸120死", "伤亡成倍增加", "死亡人数升至120", 3))
+        self.engine.judge = turn
+        self.assertEqual(1, self.run_once(NOW + 4100))
+        self.assertEqual(["印度煤矿爆炸18死", "续报：印度煤矿爆炸120死"], [row["title"] for row in self.alerts()])
+        brief = self.database.briefs.get(self.alerts()[0]["event_key"])
+        assert brief is not None
+        self.assertEqual("印度煤矿爆炸120死", brief["headline"])
+        self.assertEqual("死亡人数升至120", brief["developments"][0]["text"])
+        self.assertEqual("印度煤矿爆炸18死", brief["developments"][-1]["headline"])
+
+    def test_a_pushed_event_is_read_again_without_waiting_for_another_report(self) -> None:
+        self.enable_review()
+        self.engine.judge = _Judge(EventJudgement(5, True, "土耳其宣战", "战争爆发"))
+        self.arrive("Turkey declares war on Greece", "FT")
+        self.assertEqual(1, self.run_once())
+        self.arrive("Turkey and Greece agree to ceasefire after declaring war", "CNA", at=NOW + 900)
+        later = _Judge(EventJudgement(5, True, "土耳其与希腊停火", "战争停止", "双方同意停火", 3))
+        self.engine.judge = later
+        self.assertEqual(0, self.run_once(NOW + 900))
+        self.assertEqual(0, later.calls)
+        self.assertEqual(1, asyncio.run(self.engine.process_once(NOW + 3000)))
+        self.assertEqual("续报：土耳其与希腊停火", self.alerts()[-1]["title"])
+        self.assertEqual(0, asyncio.run(self.engine.process_once(NOW + 9000)))
+
     def test_model_can_veto_and_its_failure_falls_back_to_rules(self) -> None:
         self.enable_review()
         self.engine.judge = _Judge(EventJudgement(2, False, "次要", "影响有限"))
@@ -268,7 +355,7 @@ class AttentionEngineTests(unittest.TestCase):
         self.engine.judge = _Judge(None)
         self.arrive("Turkey declares war on Greece", "FT", at=NOW + 60)
         self.assertEqual(1, self.run_once(NOW + 60))
-        self.assertIn("AI 暂不可用", self.alerts()[0]["message"])
+        self.assertIn("AI 暂时不可用", self.alerts()[0]["message"])
 
     def test_events_held_during_an_outage_are_reviewed_once_it_ends(self) -> None:
         self.enable_review()
@@ -454,7 +541,7 @@ def cluster(key: str, title: str, score: float, *, publisher: str = "ft", handli
 
 class DigestSelectionTests(unittest.TestCase):
     def select(self, *clusters: DigestCluster, **kwargs: object) -> list[str]:
-        options: dict[str, object] = dict(region_weights={}, quality_weights={}, judgements={}, included=set(), max_items=50)
+        options: dict[str, object] = dict(region_weights={}, judgements={}, max_items=50)
         options.update(kwargs)
         return [item.cluster_key for item in select_digest_clusters(clusters, **options)]  # type: ignore[arg-type]
 
@@ -472,10 +559,14 @@ class DigestSelectionTests(unittest.TestCase):
         self.assertEqual(["a"], self.select(cluster("a", "Parliament ousts minister", 3.0), *(
             cluster(str(index), title, 0.8) for index, title in enumerate(titles))))
 
-    def test_editorial_and_notified_events_keep_their_place(self) -> None:
+    def test_notified_events_keep_their_place(self) -> None:
         chosen = self.select(cluster("minor", "Orchard harvest begins", 0.5), cluster("told", "Codex automatic reset", 0.6, handling="immediate"),
-                             cluster("big", "Parliament ousts minister", 4.0), included={"minor"})
-        self.assertEqual(["minor", "big", "told"], chosen)
+                             cluster("big", "Parliament ousts minister", 4.0))
+        self.assertEqual(["big", "told"], chosen)
+
+    def test_an_entry_of_yesterday_gives_way(self) -> None:
+        clusters = [cluster("known", "Parliament ousts minister", 4.0, handling="immediate"), cluster("new", "Volcano erupts near harbour", 3.5)]
+        self.assertEqual(["new", "known"], self.select(*clusters, penalties={"known": 15.0}))
 
     def test_limit_judgement_and_region_interest(self) -> None:
         self.assertEqual(1, len(self.select(cluster("a", "Alpha event", 4.0), cluster("b", "Beta happening", 4.0), max_items=1)))
@@ -484,11 +575,6 @@ class DigestSelectionTests(unittest.TestCase):
         self.assertEqual("b", promoted[0])
         self.assertEqual("b", self.select(cluster("a", "Parliament ousts minister", 3.0), cluster(
             "b", "Volcano erupts near harbour", 3.0, regions=("EAST_ASIA",)), region_weights={"EAST_ASIA": 5})[0])
-
-    def test_reviewed_headline_keeps_the_original_title(self) -> None:
-        shown = present_judged_cluster(cluster("a", "Parliament ousts minister", 3.0), EventJudgement(4, False, "议会罢免部长", "政局变化"))
-        self.assertEqual("议会罢免部长", shown.title)
-        self.assertIn("原题：Parliament ousts minister", shown.summary)
 
 
 if __name__ == "__main__":

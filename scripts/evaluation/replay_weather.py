@@ -5,6 +5,7 @@
 Previous Runs API) and the half-hourly airport reports (Iowa State archive).
 ``score`` rebuilds each evening from data available at 20:30, runs the released
 combination and rules, and compares tomorrow with what the airport reported.
+A day runs from six to six, as in the product.
 Everything stays in the given directory; no production data is read.
 """
 
@@ -29,7 +30,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from argus.open_meteo import MODELS  # noqa: E402
 from argus.weather import WeatherAlertSettings  # noqa: E402
-from argus.weather_blend import ForecastMember, MemberHour, blend, daily_extremes  # noqa: E402
+from argus.weather_blend import ForecastMember, MemberHour, blend, daily_extremes, weather_date  # noqa: E402
 from argus.weather_rules import find_hazards  # noqa: E402
 
 DAY, HOUR = 86400, 3600
@@ -131,7 +132,7 @@ def score(directory: Path, zone: ZoneInfo, start: date, end: date) -> None:
                                if at % HOUR == 0 and row["temperature"] is not None), zone)
     by_day: dict[date, list[dict[str, Any]]] = {}
     for at, row in reports.items():
-        by_day.setdefault(datetime.fromtimestamp(at, zone).date(), []).append(row)
+        by_day.setdefault(weather_date(at, zone), []).append(row)
 
     def drop(day: date) -> float | None:
         before = day - timedelta(1)

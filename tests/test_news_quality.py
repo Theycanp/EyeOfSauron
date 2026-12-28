@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import math
 import unittest
+from typing import Mapping, Sequence
 
-from argus.analysis import analyze_observation, merge_advisory_analysis
+from argus.analysis import analyze_observation
 from argus.coverage_model import CoverageExample, CoverageModel, bundled_coverage_model, train_coverage_model
-from argus.event_similarity import CorpusWeights, EventGrouper, GroupingPolicy, group_reports, report_similarity, vectorize
+from argus.event_similarity import CorpusWeights, EventGrouper, GroupingPolicy, report_issuer, report_similarity, vectorize
 from argus.news_assessment import (
     ReportSignal, assess_news, event_salience, extract_casualties, importance_from_salience, largest_amount_usd_billions,
 )
@@ -16,6 +17,21 @@ from argus.news_evaluation import DayLabels, DayOutput, auc, average, bcubed, ev
 from argus.news_text import extract_features
 
 from helpers import observation
+
+
+def group_reports(rows: Sequence[Mapping[str, object]], weights: CorpusWeights,
+                  policy: GroupingPolicy | None = None) -> dict[int, str]:
+    """Group rows in publication order; the way the event pool does without a database."""
+    grouper = EventGrouper(weights, policy)
+    result: dict[int, str] = {}
+    for row in sorted(rows, key=lambda item: (int(item["published_at"]), int(item["id"]))):  # type: ignore[call-overload]
+        at, identifier = int(row["published_at"]), int(row["id"])  # type: ignore[call-overload]
+        vector = vectorize(str(row["title"]), str(row.get("summary", "")), weights, issuer=report_issuer(row))
+        group, _ = grouper.match(vector, at)
+        key = group.key if group is not None else f"g{identifier}"
+        grouper.insert(key, str(identifier), vector, at, str(row.get("publisher", "")))
+        result[identifier] = key
+    return result
 
 
 class TextFeatureTests(unittest.TestCase):
@@ -134,8 +150,6 @@ class AssessmentTests(unittest.TestCase):
         analysis = analyze_observation(item)
         self.assertIsNotNone(analysis.salience)
         self.assertEqual("digest", analysis.handling)
-        merged = merge_advisory_analysis(analysis, {"importance": 1, "urgency": 1, "relevance": 1, "confidence": 0.9})
-        self.assertEqual((analysis.salience, "digest"), (merged.salience, merged.handling))
 
     def test_routine_item_is_archived_even_with_a_high_source_default(self) -> None:
         item = observation("y", "Decision: Company Names Tribunal decision: Example Ltd", source_id="uk_government_government")

@@ -65,11 +65,11 @@ line-length = 100
 extend-exclude = ["src/argus/admin_web"]
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E9", "F"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
 follow_imports = "silent"
-files = ["src/argus/backup.py", "src/argus/persistence.py", "src/argus/events.py", "src/argus/event_review.py", "src/argus/notifications.py", "src/argus/places.py", "src/argus/news_text.py", "src/argus/news_assessment.py", "src/argus/coverage_model.py", "src/argus/event_similarity.py", "src/argus/attention.py", "src/argus/attention_engine.py", "src/argus/event_judge.py", "src/argus/digest_selection.py", "src/argus/news_evaluation.py", "src/argus/sqlite_attention.py", "src/argus/solar.py", "src/argus/weather.py", "src/argus/weather_blend.py", "src/argus/weather_rules.py", "src/argus/weather_report.py", "src/argus/weather_engine.py", "src/argus/sqlite_weather.py", "src/argus/sqlite_weather_policy.py", "src/argus/open_meteo.py", "src/argus/qweather.py", "scripts/operations/check_status.py", "scripts/operations/daily_backup.py"]
+files = ["src/argus/backup.py", "src/argus/persistence.py", "src/argus/events.py", "src/argus/notifications.py", "src/argus/places.py", "src/argus/news_text.py", "src/argus/news_assessment.py", "src/argus/coverage_model.py", "src/argus/event_similarity.py", "src/argus/attention.py", "src/argus/attention_engine.py", "src/argus/event_judge.py", "src/argus/digest_selection.py", "src/argus/news_evaluation.py", "src/argus/sqlite_attention.py", "src/argus/solar.py", "src/argus/weather.py", "src/argus/weather_blend.py", "src/argus/weather_rules.py", "src/argus/weather_report.py", "src/argus/weather_engine.py", "src/argus/sqlite_weather.py", "src/argus/sqlite_weather_policy.py", "src/argus/open_meteo.py", "src/argus/qweather.py", "src/argus/delivery.py", "src/argus/triage.py", "src/argus/digest.py", "src/argus/digest_text.py", "src/argus/digest_overview.py", "src/argus/digest_schedule.py", "src/argus/sqlite_outbox.py", "src/argus/sqlite_briefs.py", "src/argus/sqlite_preferences.py", "src/argus/loops.py", "src/argus/sqlite_operations.py", "src/argus/sqlite_reminders.py", "src/argus/reminders.py", "src/argus/reminder_rules.py", "src/argus/reminder_text.py", "src/argus/calendar_zh.py", "scripts/operations/check_status.py", "scripts/operations/daily_backup.py", "scripts/operations/prune_backups.py"]

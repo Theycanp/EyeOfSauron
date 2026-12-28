@@ -45,7 +45,9 @@ _CJK_STOP = frozenset((
 # canonical id -> spellings. Latin spellings match whole words only.
 _COUNTRIES: dict[str, str] = {
     "us": "united states|u.s.|u.s|usa|american|americans|america|washington|white house|美国|美國|米国|华盛顿|白宫|アメリカ",
-    "cn": "china|chinese|beijing|china's|中国|中國|北京|中方|我国",
+    "cn": "china|chinese|beijing|china's|中国|中國|北京|中方|我国|国务院|公安部|证监会|发改委|工信部|财政部|商务部|教育部|卫健委|应急管理部|解放军|"
+          "中美|中俄|中日|中欧|中印|台海|a股|上海|广东|深圳|广州|四川|成都|重庆|湖北|武汉|湖南|河南|河北|山东|山西|陕西|西安|江苏|浙江|杭州|安徽|福建|"
+          "江西|云南|贵州|广西|海南|辽宁|吉林|黑龙江|内蒙古|宁夏|甘肃|青海|新疆|西藏|天津",
     "jp": "japan|japanese|tokyo|日本|东京|東京",
     "kr": "south korea|s.korea|s. korea|south korean|korean|seoul|韩国|韓国",
     "kp": "north korea|north korean|pyongyang|dprk|朝鲜|北朝鮮",
@@ -115,7 +117,7 @@ _COUNTRIES: dict[str, str] = {
 }
 _ORGANISATIONS: dict[str, str] = {
     "fed": "federal reserve|the fed|fed|fomc|federal open market committee|美联储|联储",
-    "ecb": "european central bank|ecb|欧洲央行|欧洲中央银行",
+    "ecb": "european central bank|ecb|欧央行|欧洲央行|欧洲中央银行",
     "boj": "bank of japan|boj|日本央行|日本銀行|日本银行|日銀|日银",
     "boe": "bank of england|boe|英国央行|英格兰银行",
     "pboc": "people's bank of china|peoples bank of china|pboc|中国人民银行|人民银行",

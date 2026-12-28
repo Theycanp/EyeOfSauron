@@ -18,6 +18,11 @@ rules are what they are is in
 
 No AI model is used. Forecast and rules are deterministic and replayable.
 
+**A day runs from 06:00 to 06:00.** The owner decided this on 2026-09-30: the night
+belongs to the day before it, in messages, in the chart, in “tomorrow” and in the
+record of what came true. `weather_blend.weather_date` is the only place that knows
+it. Version 0.32.0 used calendar days by mistake; 0.33.0 restored the decision.
+
 ## Forecast
 
 `GET /v1/forecast` returns, in one request, 30 past and 8 coming days from ten
@@ -41,6 +46,10 @@ Open-Meteo is away.
 6. **Gusts.** Grid models understate station gusts; each is multiplied by a fixed
    factor (1.13 to 1.35) measured on the Beijing plain.
 
+The page shows one day as a line from 06:00 to 06:00 with faint lines for its low and
+high, rain drawn by strength with a label, and the hours of any of the next seven days
+on tapping it. The morning message also names humidity, UV, sun, moon and moon phase.
+
 Readings come from QWeather's current weather. Around Beijing it follows the
 district's national station (checked against station 54499). They are stored
 hourly for 400 days. For a new place or after an outage the last ten days are
@@ -51,7 +60,7 @@ fetched once from the provider's history.
 | Message | When | Priority |
 |---|---|---|
 | Morning | At the set time (07:00). Low, high and sky in the title, then today's hazards, the present reading, air, the next three days | 3, or 4 with a serious hazard |
-| Evening | At the set time (20:30), only when tomorrow has rain or snow, a drop, wind, heat or haze | 3, or 4 |
+| Evening | At the set time (20:30), only when tonight or tomorrow has rain or snow, or tomorrow a drop, wind, heat or haze | 3, or 4 |
 | Early | Serious weather one to three days ahead, as soon as two forecasts 25 minutes apart agree | 4 |
 | Today | The forecast for today changed from what was said in the morning | 3 to 5 |
 | Rain or snow about to start | Within an hour: when, how strong, how long. Once per spell, again if it turns heavy | 3; 4 for snow or heavy rain |
@@ -74,7 +83,7 @@ fetched once from the provider's history.
 - An official warning the user was told replaces our own messages about the same kind of
   weather, if it is at least as serious. Lightning does not stand for a rainstorm.
 - Before the morning message only severe weather of the day itself is told.
-- Quiet hours (23:00–07:00): early and same-day messages wait, light rain and blue
+- Quiet hours (23:00–07:00) are one setting for all of EOS (`sqlite_preferences.py`): early and same-day messages wait, light rain and blue
   warnings arrive without sound, heavy rain, snow and yellow or higher warnings ring.
 - A weak radar echo that fewer than a quarter of the models support is ignored.
 - Disappearance from the list of warnings is not a cancellation.
@@ -136,9 +145,10 @@ with an airport; run it before changing a threshold.
   evening time, minute rain, quiet hours, temperature drop. Both need
   `settings:write`, same origin, CSRF token and the current revision, and are audited.
 - `GET /api/weather/providers`, `POST /api/weather/providers/{provider}/{kind}`.
-- `GET /api/weather/places`, `/place-timezone`, `/place-resolution`: operator-initiated
+- `GET /api/weather/places`, `/place-resolution` (`settings:write`): user-initiated
   search and naming. QWeather GeoAPI names the district; its city-centre coordinates
-  never replace the pin. 60 uncached lookups an hour, cached for 24 hours. Without
+  never replace the pin. Both share 60 uncached lookups an hour, answer within five
+  seconds per provider and are cached for 24 hours. Without
   QWeather the user names the place.
 
 Moving the place deletes readings, forecasts on record and message history, because

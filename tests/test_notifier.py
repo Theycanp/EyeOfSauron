@@ -80,7 +80,7 @@ class NotifierTests(unittest.TestCase):
         assert opener.request is not None
         payload = json.loads(opener.request.data)
         self.assertLessEqual(len(payload["message"].encode("utf-8")), 4000)
-        self.assertTrue(payload["message"].endswith("[内容较长，完整内容请点击通知查看]"))
+        self.assertTrue(payload["message"].endswith("…\n（点开看全文）"))
         self.assertEqual(alert.click_url, payload["click"])
 
     def test_truncates_message_at_provider_boundary(self) -> None:
@@ -91,7 +91,7 @@ class NotifierTests(unittest.TestCase):
         assert opener.request is not None
         payload = json.loads(opener.request.data)
         self.assertLess(len(payload["message"].encode("utf-8")), 4096)
-        self.assertTrue(payload["message"].endswith("[内容较长，完整内容请点击通知查看]"))
+        self.assertTrue(payload["message"].endswith("…\n（点开看全文）"))
 
     def test_loopback_http_bypasses_proxy_and_refuses_redirect(self) -> None:
         requests = []

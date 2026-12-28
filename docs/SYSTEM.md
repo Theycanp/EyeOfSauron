@@ -69,7 +69,9 @@ produce a duplicate, but cannot silently lose the alert.
 - `database.py`: SQLite adapter implementing repository ports.
 - `persistence.py`: business-facing persistence protocols and unit-of-work boundary.
 - `service.py`: schedules collectors, analysis, reminders, digest, content jobs,
-  and delivery workers.
+  and delivery workers; `loops.py` runs them, `sqlite_operations.py` records their health.
+- `reminder_rules.py`, `reminder_text.py`, `calendar_zh.py`: when a reminder is due, the
+  line of Chinese it comes from, and lunar dates, festivals and working days.
 - `news_text.py`, `news_assessment.py`, `coverage_model.py`: multilingual features,
   explainable per-report salience and the locally trained vocabulary prior.
 - `event_similarity.py`: rarity-weighted report similarity and incremental grouping.
@@ -80,8 +82,11 @@ produce a duplicate, but cannot silently lose the alert.
 - `digest.py`, `digest_analysis.py`: deterministic daily selection and optional
   model synthesis.
 - `prompts.py`: trusted, versioned built-in Prompt definitions.
-- `notifiers.py`: notification adapters; ntfy is the current implementation.
-- `admin.py`, `admin_server.py`: revisioned management API and authenticated reader.
+- `notifier.py`: notification adapters; ntfy is the current implementation.
+- `admin.py`: the console's server. `admin_pages.py` and `admin_actions.py` hold its
+  routes with their permissions, `admin_http.py` requests, errors, files and threads,
+  `admin_queries.py` and `admin_views.py` what a page receives, `managed_config.py`
+  the revisioned configuration.
 - `frontend/`: React source; `src/argus/admin_web/` is its deployable static build.
 
 Business services depend on narrow ports rather than `Database`, ntfy, or one AI

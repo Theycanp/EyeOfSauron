@@ -149,12 +149,12 @@ restore_previous() {
       rm -f "$rollback_link"
       ln -s "$previous" "$rollback_link" && mv -Tf "$rollback_link" "$install_root/current" || exit 1
       restore_units "$backup_bundle/units" || exit 1
-      release_systemctl start argus argus-admin || exit 1
+      start_services || exit 1
     else
       rm -f "$install_root/current"
     fi
   elif ((services_stopped)) && [[ -n "$previous" ]]; then
-    release_systemctl start argus argus-admin
+    start_services
   fi
   exit "$exit_code"
 }
@@ -166,6 +166,7 @@ PYTHONPATH="$target/src" /usr/bin/python3 -m argus.backup backup \
   --database "$state_database" \
   --output "$backup_bundle" \
   --managed-config "$managed_config" \
+  --configuration "$config_path" \
   --source-revision "$release_id"
 PYTHONPATH="$target/src" /usr/bin/python3 -m argus.backup verify \
   "$backup_bundle" >/dev/null
@@ -178,7 +179,7 @@ ln -s "$target" "$current_link"
 mv -Tf "$current_link" "$install_root/current"
 install_release_units "$target"
 release_systemctl daemon-reload
-release_systemctl start argus argus-admin
+start_services
 
 if release_health_gate "$target"; then
   rollback_required=0

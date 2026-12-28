@@ -14,13 +14,15 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
 
+TASK_TRIAGE = "triage"
 TASK_REVIEW = "review"
 TASK_LINK = "link"
 TASK_SOCIAL = "social"
 TASK_DIGEST = "digest"
-TASKS = (TASK_REVIEW, TASK_LINK, TASK_SOCIAL, TASK_DIGEST)
+TASKS = (TASK_TRIAGE, TASK_REVIEW, TASK_LINK, TASK_SOCIAL, TASK_DIGEST)
 # Chosen on ten labelled days; see docs/evidence/2026-12-28-ai-and-sources.md.
 DEFAULT_CHAINS: Mapping[str, tuple[str, ...]] = {
+    TASK_TRIAGE: ("gpt-6-luna", "gpt-5.6-luna"),
     TASK_REVIEW: ("gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"),
     TASK_LINK: ("gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-terra"),
     TASK_SOCIAL: ("gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra"),
@@ -30,7 +32,7 @@ MAX_CHAIN = 5
 # Some models think in the same allowance they answer in; with too little of it
 # the answer comes back empty. Only tokens really used are billed.
 ANSWER_TOKENS = 2500
-SWITCHES = ("review_pushes", "review_digest", "link_events", "sort_hot_topics")
+SWITCHES = ("triage_headlines", "review_pushes", "review_digest", "link_events", "sort_hot_topics")
 LATEST_PREFIX = "latest:"
 
 def digest_chain(configured: Iterable[str]) -> tuple[str, ...]:
@@ -69,6 +71,7 @@ def latest_in_family(family: str, identifiers: Iterable[str]) -> str | None:
 class AiSettings:
     """Reader-controlled model use. Stored in SQLite and editable at runtime."""
 
+    triage_headlines: bool = True
     review_pushes: bool = False
     review_digest: bool = False
     link_events: bool = False
@@ -94,7 +97,7 @@ class AiSettings:
                 raise ValueError(f"AI model list for {task} contains a model that cannot read text")
 
     def to_payload(self) -> dict[str, Any]:
-        return {"review_pushes": self.review_pushes, "review_digest": self.review_digest, "link_events": self.link_events,
+        return {"triage_headlines": self.triage_headlines, "review_pushes": self.review_pushes, "review_digest": self.review_digest, "link_events": self.link_events,
                 "sort_hot_topics": self.sort_hot_topics, "daily_calls": self.daily_calls, "models": {task: list(chain) for task, chain in sorted(self.models.items())}}
 
     @classmethod

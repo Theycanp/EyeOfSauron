@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -268,6 +269,143 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual("起来活动一下并喝杯水。", detail["message"])
         self.assertIsNotNone(detail["acknowledged_at"])
         self.assertIsNotNone(self.database.get_alert_detail(alert.id))
+
+    # Audit D8 and the buttons under a reminder.
+
+    def save(self, now: int = NOW, **data):  # type: ignore[no-untyped-def]
+        return self.database.upsert_reminder(parse_reminder(data, now), "tester", now)
+
+    def deliver(self, at: int):  # type: ignore[no-untyped-def]
+        """Queue and send what is due; returns the messages."""
+        self.database.enqueue_due_reminders(at, "eos", click_base_url="https://eos.example.test")
+        sent = []
+        while (alert := self.database.claim_due_alert(at, 30)) is not None:
+            self.database.mark_delivered(alert.id, at)
+            sent.append(alert)
+        return sent
+
+    def test_unconfirmed_daily_reminder_does_not_ring_more_every_day(self) -> None:
+        saved = self.save(text="每天 9:00 量血压", ack_enabled=True, repeat_interval_seconds=3600)
+        due = int(saved["next_run_at"])
+        per_day = [sum(len(self.deliver(due + day * 86400 + hour * 3600)) for hour in range(24)) for day in range(4)]
+        self.assertEqual([24, 24, 24, 24], per_day)
+        self.assertEqual(1, len(self.database.list_open_occurrences(due + 4 * 86400)))
+        reasons = [row[0] for row in self.database.connection.execute("SELECT closed_reason FROM reminder_occurrences ORDER BY id")]
+        self.assertEqual(["newer", "newer", "newer", None], reasons)
+
+    def test_late_reminder_says_so(self) -> None:
+        saved = self.save(text="明天早上7点 赶火车", timezone="Asia/Shanghai")
+        due = int(saved["next_run_at"])
+        message = self.deliver(due + 3 * 86400)[0].message
+        self.assertIn("原定 9月6日 周日 07:00，当时系统离线", message)
+        self.save(text="明天早上7点 赶火车", timezone="Asia/Shanghai")
+        self.assertEqual("明天早上7点 赶火车", self.deliver(due + 200)[0].message)
+
+    def test_reminder_every_two_hours_skips_the_gap(self) -> None:
+        saved = self.save(text="每两小时 喝水")
+        due = int(saved["next_run_at"])
+        self.assertEqual([], self.deliver(due + 3 * 3600))
+        self.assertEqual(1, len(self.deliver(due + 4 * 3600)))
+
+    def test_editing_a_daily_reminder_keeps_the_message_already_due(self) -> None:
+        saved = self.save(text="每天 9:00 量血压")
+        due = int(saved["next_run_at"])
+        self.assertEqual(1, self.database.enqueue_due_reminders(due, "eos"))
+        self.save(due + 5, id=saved["id"], text="每天 21:00 量血压")
+        self.assertEqual("量血压", self.database.claim_due_alert(due + 6, 30).title)
+        self.assertEqual(due + 12 * 3600, self.database.get_reminder(saved["id"])["next_run_at"])
+
+    def test_single_reminder_that_still_repeats_is_listed_as_open(self) -> None:
+        saved = self.save(text="一小时后 关火", ack_enabled=True, repeat_interval_seconds=60)
+        due = int(saved["next_run_at"])
+        self.deliver(due)
+        self.assertFalse(self.database.get_reminder(saved["id"])["enabled"])
+        waiting = self.database.list_open_occurrences(due + 1)
+        self.assertEqual([("关火", due)], [(item["title"], item["scheduled_for"]) for item in waiting])
+        self.database.acknowledge_reminder_occurrence(waiting[0]["id"], "tester", due + 2)
+        self.assertEqual([], self.database.list_open_occurrences(due + 3))
+        self.assertEqual("confirmed", self.database.get_reminder_occurrence(waiting[0]["id"])["closed_reason"])
+
+    def test_directory_of_time_zones_is_no_time_zone(self) -> None:
+        for name in ("Asia", "../etc/passwd", "Not/AZone", "", None):
+            with self.subTest(name=name), self.assertRaises(ReminderError):
+                parse_reminder(reminder_payload(timezone=name), NOW)
+
+    def test_title_comes_from_the_text(self) -> None:
+        for title in (None, "", "定时提醒"):
+            spec = parse_reminder(reminder_payload(title=title, message="杀虫剂，喷完开窗。十分钟后回来"), NOW)
+            self.assertEqual("杀虫剂，喷完开窗", spec.title)
+        # Saved by an older version with the title nobody changed.
+        self.save(**{**reminder_payload(), "message": "选课"})
+        self.database.connection.execute("UPDATE reminders SET title='定时提醒'")
+        self.database.connection.commit()
+        self.assertEqual("选课", self.deliver(NOW + 60)[0].title)
+
+    def test_advance_reminder_names_the_day(self) -> None:
+        saved = self.save(text="农历八月十五 妈妈生日 提前三天")
+        message = self.deliver(int(saved["next_run_at"]))[0].message
+        self.assertIn("还有 3 天：9月25日 周五（农历八月十五）", message)
+
+    def test_list_shows_rule_words_and_next_times(self) -> None:
+        saved = self.save(rule={"kind": "weekly", "time": "19:30", "days": [3, 5]}, title="瑜伽")
+        self.assertEqual({"kind": "weekly", "time": "19:30", "days": [3, 5]}, saved["rule"])
+        self.assertEqual(("weekly", "每周三、周五 19:30", 3), (saved["schedule_kind"], saved["schedule"], len(saved["next_times"])))
+        self.assertEqual(saved["next_run_at"], saved["next_times"][0])
+        self.assertIsNone(saved["run_at"])
+
+    def token(self, alert, label: str) -> str:  # type: ignore[no-untyped-def]
+        button = next(item for item in alert.actions if item["label"] == label)
+        self.assertEqual("POST", button["method"])
+        address = {"已收到": r"ack/([\w-]+)", "10 分钟后": r"snooze/([\w-]+)\?minutes=10", "1 小时后": r"snooze/([\w-]+)\?minutes=60"}[label]
+        found = re.fullmatch(rf"https://eos\.example\.test/api/reminders/{address}", button["url"])
+        assert found is not None, button["url"]
+        return found.group(1)
+
+    def test_button_confirms_once_and_only_its_hash_is_stored(self) -> None:
+        saved = self.save(text="一小时后 关火", ack_enabled=True, repeat_interval_seconds=60)
+        due = int(saved["next_run_at"])
+        alert = self.deliver(due)[0]
+        self.assertEqual(["已收到", "10 分钟后", "1 小时后"], [item["label"] for item in alert.actions])
+        token = self.token(alert, "已收到")
+        self.assertNotIn(token, "\n".join(self.database.connection.iterdump()))
+        self.assertFalse(self.database.acknowledge_by_token("x" * 32, due + 1))
+        self.assertTrue(self.database.acknowledge_by_token(token, due + 10))
+        self.assertFalse(self.database.acknowledge_by_token(token, due + 11))
+        self.assertFalse(self.database.snooze_by_token(token, 10, due + 11))
+        self.assertEqual([], self.deliver(due + 3600))
+
+    def test_button_puts_off_and_the_next_message_has_its_own(self) -> None:
+        for confirmed in (False, True):
+            with self.subTest(needs_confirmation=confirmed):
+                extra = {"ack_enabled": True, "repeat_interval_seconds": 120} if confirmed else {}
+                due = int(self.save(text="一小时后 关火", **extra)["next_run_at"])
+                first = self.deliver(due)[0]
+                token = self.token(first, "10 分钟后")
+                for minutes in (0, -5, 1441, True):
+                    self.assertFalse(self.database.snooze_by_token(token, minutes, due + 5))
+                self.assertTrue(self.database.snooze_by_token(token, 10, due + 5))
+                self.assertFalse(self.database.snooze_by_token(token, 10, due + 6))
+                self.assertEqual(1, len(self.database.list_open_occurrences(due + 6)))
+                self.assertEqual([], self.deliver(due + 604))
+                again = self.deliver(due + 605)
+                self.assertEqual(["关火"], [alert.title for alert in again])
+                self.assertTrue(self.database.acknowledge_by_token(self.token(again[0], "已收到"), due + 610))
+                self.assertEqual([], self.deliver(due + 7200))
+
+    def test_button_expires_and_works_for_nothing_but_its_occurrence(self) -> None:
+        due = int(self.save(text="每天 9:00 量血压")["next_run_at"])
+        old = self.token(self.deliver(due)[0], "已收到")
+        new = self.token(self.deliver(due + 86400)[0], "1 小时后")
+        self.assertFalse(self.database.snooze_by_token(old, 60, due + 86401))  # settled by the newer one
+        self.assertFalse(self.database.acknowledge_by_token(new, due + 9 * 86400))
+        self.assertTrue(self.database.snooze_by_token(new, 60, due + 86401))
+
+    def test_message_without_a_public_address_has_no_buttons(self) -> None:
+        due = int(self.save(text="一小时后 关火")["next_run_at"])
+        self.database.enqueue_due_reminders(due, "eos")
+        self.assertEqual((), self.database.claim_due_alert(due, 30).actions)
+        self.database.enqueue_test_alert("eos", due)
+        self.assertEqual((), self.database.claim_due_alert(due, 30).actions)
 
 
 if __name__ == "__main__":

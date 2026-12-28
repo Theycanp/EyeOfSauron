@@ -53,15 +53,8 @@ usage and configuration availability, never credentials; mutations require
 `settings:write`, origin and CSRF checks. Disabled, unconfigured and exhausted-budget
 states are not upstream outages.
 
-The event workspace provides version-scoped fact diagnostics, bounded active-
-version retry/backfill and audited human quality labels. Historical versions are
-read-only because the worker runs the active extractor only. See `EVENT_FACTS.md`
-for the denominator and manual correction preview/apply contract. Content parser
-repair is available through the authenticated API documented in `CONTENT.md`;
-it does not revive blocked or dead upstream URLs. Manual fact correction requires
-primary proof, explicit reading confirmation and a revision-bound preview. It
-is not automatic semantic correction. These two repair operations currently use
-the API rather than a dedicated browser editor.
+Fact diagnostics, fact correction, parser repair, quality labels and prompt
+editing no longer have an HTTP endpoint; the recorded data shows no use of them.
 
 Install the unit from `deploy/argus-admin.service`, then check that `[admin]` is
 enabled in `/etc/argus/config.toml`. Keep the application listener on loopback:
@@ -72,9 +65,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now argus-admin
 ```
 
-Create or reset the initial administrator from a local root shell. The helper
-reads the password interactively or from a protected file; never place it in
-the command line:
+Create the initial administrator, or get back in after losing access, from a
+local root shell. The helper reads the password interactively or from a protected
+file; never place it in the command line. A reset also re-enables the account and
+restores the admin role. The helper refuses a path without a database; add
+`--create-database` only on a new installation whose service never started:
 
 ```bash
 sudo -u argus env PYTHONPATH=/opt/eyeofsauron/current/src \
@@ -83,7 +78,10 @@ sudo -u argus env PYTHONPATH=/opt/eyeofsauron/current/src \
 
 Install `deploy/nginx/eos-rate-limits.conf` under `/etc/nginx/conf.d/` and the
 dedicated `deploy/nginx/eos.juggler.cc.conf` virtual host under
-`/etc/nginx/sites-available/`, enable it, test Nginx, then reload. The public
+`/etc/nginx/sites-available/`, enable it, test Nginx, then reload. Install both
+together: the site uses the zones and the caller key of the limits file. The site
+compresses text (a first visit falls from about 1.1 MB to 0.27 MB) and keeps the
+one-time keys of reminder buttons out of the access log. The public
 origin is `https://eos.juggler.cc:10008`; it reuses the existing TLS port through
 SNI while ntfy retains its own hostname. No firewall rule is added, and
 `127.0.0.1:18080` remains unreachable from the network.
@@ -103,21 +101,33 @@ disabling a user, resetting a password, or
 using “force logout” revokes applicable sessions immediately. `admin` can manage
 users and every setting, `operator` can manage sources, reminders, events, source
 quality, and queue operations, and `viewer` is read-only. The final enabled
-administrator cannot be disabled or demoted.
+administrator cannot be disabled or demoted. The user page lists logins and failed
+attempts with address and browser.
+
+Every route is registered in `admin_pages.py` (reading) or `admin_actions.py`
+(changing) with its permission beside it; a path without a route has no access.
+The process answers with eight threads that take turns on one database
+connection and release it during place lookups and password checks. A busy
+database is answered with 503 and `Retry-After`, any unexpected failure with 500
+and the request number that is also in the log.
 
 The API supports `GET /api/config`, `POST /api/source-bundles` (a source plus its
 notification rule in one revision), the individual `POST /api/sources` and
-`POST /api/rules` compatibility routes, and DELETE on the corresponding ID
-paths. POST bodies are validated against the same configuration parser as the
+`POST /api/rules`, and DELETE on source bundles and rules. Deleting a source takes
+it out of rules that watch others too and deletes only rules left without a
+source. Every change of the configuration must name the revision it was made on
+in `If-Match`. POST bodies are validated against the same configuration parser as the
 service. SQLite stores the authoritative immutable revision; the old JSON file
 is a one-time migration input, not a live export. Argus notices a desired
-revision change, exits with status 75, and systemd starts a fresh process that
-loads it. The UI may briefly show “waiting for Argus” until the new process
+revision change, waits until no further change has come for 20 seconds (at most
+three minutes), exits with status 75, and systemd starts a fresh process that
+loads it, so several changes in a row cost one restart. The UI may briefly show “waiting for Argus” until the new process
 reports the revision as applied. The listener stays loopback-only. Cookie-backed
 state changes require both a session-bound CSRF token and an exact same-origin
 request. Login attempts are limited at both the reverse proxy and application;
-the application tracks account/address and address-wide failures without storing
-raw addresses. The legacy bearer credential works only on a direct loopback
+the application tracks account/address and address-wide failures, counting an IPv6
+/64 as one address. Five failures lock for five minutes, every further one twice
+as long up to an hour, until a day without failures. The legacy bearer credential works only on a direct loopback
 request and the public reverse proxy removes incoming Authorization headers.
 
 Security review (2026-09-21, source review and regression tests): these controls
@@ -134,9 +144,13 @@ and must not be claimed as deployed controls. Any future password-cost upgrade
 should use a conditional hash update after successful verification, preserving
 concurrent password resets and existing valid sessions.
 
-The same API also provides `POST /api/validate`, `POST /api/test-source`,
+The same API also provides `POST /api/test-source`,
 `GET /api/revisions`, `POST /api/revisions/<id>/rollback`,
 `POST /api/sources/<id>/enable|disable`, `GET /api/incidents`, and `/metrics`.
+`GET /api/status` is the small answer a page may poll: engine state, revision and
+the problems the owner should act on. `GET /api/today`, `GET /api/messages`,
+`GET /api/alerts/<id>`, `GET /api/news-events/<key>` and
+`GET /api/source-report?days=30` feed the pages of the same names.
 Every accepted change receives a revision and audit record; rollback creates a
 new revision rather than mutating history.
 
@@ -157,10 +171,10 @@ with the unified daily event pool. The read-only pool uses
 more rows remain. Operators must not query or edit the event tables directly.
 Capacity limits, diagnostics, and acceptance tests are maintained in `EVENTS.md`.
 
-Analysis policy uses `POST /api/analysis`; Prompt versions use
-`GET/POST /api/prompts`. Daily publication policy uses
-`POST /api/digest-config`. The authenticated read surface is
-`GET /api/digests` and `GET /api/digests/<digest-key>`; browser routes under
+Analysis policy uses `POST /api/analysis`, daily publication policy
+`POST /api/digest-config`. Both need `enabled` and keep every field that is not
+sent. The authenticated read surface is
+`GET /api/digests?before=<date>` and `GET /api/digests/<digest-key>`; browser routes under
 `/digests` support direct refresh. Configure `[digest].public_base_url` as the
 externally reachable HTTPS origin before enabling notifications.
 
@@ -196,39 +210,46 @@ timeouts, invalid JSON, and invalid digest citations advance to the next model.
 only content already retained under its source rights policy; it never triggers
 an extra crawl or bypasses a paywall.
 
-The runtime-audit rollout is previewed with `activate_news_sources.py` plus
-`--runtime-audit`; add `--apply` only after every new source probe succeeds. It
-also installs the local host check, repairs legacy `general` topics from source
-metadata, and keeps the local-model, heartbeat and hardware adapters disabled.
+The Tibo reset-announcement subscription is an ordinary managed source and rule.
+What it covers and what it does not is in [`TIBO_RESETS.md`](TIBO_RESETS.md).
 
-The reviewed JMA retention policy is previewed with
-`activate_news_sources.py --disaster-signal-policy --expect-revision N`. The
-preview fetches and parses the live feed without writing configuration; `--apply`
-creates the next managed revision. Verify the applied revision, one successful
-twelve-hour JMA poll, zero direct JMA alerts, and continued five-minute USGS coverage after restart.
-An empty retained JMA batch is healthy when the unfiltered Feed is current.
+### Health check, watchdog and release gate
 
-For the optional Tibo reset-announcement subscription, run
-`scripts/operations/activate_tibo_reset_monitor.py --config /etc/argus/config.toml
---expect-revision N` as the instance operator. Preview fetches/replays the feed
-without activating it; add `--apply` only after it passes. Verify the resulting
-revision acknowledgement and first baseline, then use source diagnostics and
-the dedicated rule for routine management. This is an announcement subscription,
-not completion or personal-quota monitoring. Source research, failure behavior,
-rollback and follow-up acceptance criteria are in [`TIBO_RESETS.md`](TIBO_RESETS.md).
+Every recurring part of the engine (delivery, reminders, weather, digest, news
+decisions and so on) runs in one runner (`loops.py`): a pass that fails is logged,
+counted and repeated after 5 s up to a minute, and the other parts go on. The
+heartbeat, on a path of its own, saves the state of every part and the start of
+every poll every 15 s; `argus status --json` shows them as `loops` and
+`sources[].last_poll_started_at`. The process ends by itself only when no part has
+managed a pass for ten minutes, or through systemd when the heartbeat stays away.
 
-`scripts/operations/check_status.py` reports dead-letter outbox rows as warnings.
-Recurring watchdog calls use `--quiet-success`: only a healthy result without
-warnings suppresses the JSON payload. Successful checks with warnings emit
-only status, errors and warnings, avoiding repeated full source dumps. Release
-gates and manual diagnostics keep their detailed output by default. The watchdog holds a shared lock on the
-existing install root `.release.lock` through checking and recovery; release,
-rollback and backups hold an exclusive lock. During maintenance it skips the
-poll without increasing its failure counter or restarting the engine. A missing
-or unreadable release lock is an error, not a silently successful health check.
-The unit preserves its runtime directory between oneshot invocations so the
-consecutive failure counter survives timer polls; reboot resets this transient
-counter. Otherwise systemd would remove the counter at every service stop.
+`argus status` opens the database read-only. It never creates, upgrades or repairs
+anything and refuses a schema other than its own.
+
+`check_status.py` judges that status in two ways:
+
+- **For a release** everything counts: heartbeat, applied settings, schema, every
+  source polling, every part working, the length of the queue. The gate
+  (`health-gate.sh --stable-seconds 60`) wants one and the same process to stay
+  healthy for a minute, so that a release which crashes or restarts is not accepted.
+- **For the watchdog** (`--watchdog`) only what a restart can repair counts: the
+  service is down, the heartbeat is stale, or no source has been asked for anything.
+  A lost network, failing sources, a missing credential and a full queue are
+  warnings. Restarting during an outage used to happen every eight minutes and lost
+  the messages that report the outage. After three bad checks it clears the start
+  limit, restarts, and appends time and reason to
+  `/var/lib/argus/watchdog-restarts.jsonl` (the last 50). A status that cannot be
+  read (exit status 3) is no reason to restart.
+
+The watchdog says nothing while all is well and writes an unchanged report only
+once. Undeliverable messages count as a warning for one day. It holds a shared lock
+on the install root's `.release.lock` while it checks; releases and rollbacks hold
+it exclusively, the daily backup shares it. During a release the watchdog skips its
+turn; a release that meets a running check waits up to five minutes for it. A
+missing or unreadable release lock is an error, not a silently successful check.
+
+When the engine starts more than 30 minutes after its last heartbeat it tells the
+owner from when to when EOS was off, and how often the watchdog had restarted it.
 
 Host collectors use a dedicated collection semaphore and bounded local I/O
 capacity, independent of outbound source and network thread capacity. Inactive
@@ -246,35 +267,42 @@ The browser UI is compiled from `frontend/` with Node/Vite. Node and npm are
 not required on the production host: the running service serves the compiled
 files from `src/argus/admin_web/`. Keep the admin listener loopback-only.
 
-The reminders panel writes directly to SQLite and does not require a service
-restart. It supports a specific future date/time, a relative countdown, and a
-daily time in an IANA timezone such as `Asia/Shanghai`. Reminder messages publish
-to the configured reminder destination (normally `eos-reminders`). API routes are `GET/POST
-/api/reminders`, `GET/DELETE /api/reminders/<id>`, and `POST
-/api/reminders/<id>/enable|disable`. One-time reminders missed while the host is
-offline are sent after recovery; daily downtime is coalesced to one missed
-notification rather than replaying every elapsed day.
+### Reminders
 
-In the reminder editor, enable **require acknowledgement** to make the ntfy
-notification open its occurrence in the EOS admin page. Set the interval in
-minutes (1 to 43,200) and the number of additional sends (0 means unlimited,
-up to 100). Repeats start after actual delivery, never while the previous copy
-is still queued or retrying. New editor drafts default to five minutes and
-three additional sends; acknowledgement remains opt-in. Editing keeps the
-saved interval, including existing one-hour settings. The API still requires an
-explicit interval when acknowledgement is enabled, rather than silently changing
-stored reminders. Click **已收到** on the linked page to stop repeats
-for that occurrence; for daily reminders, tomorrow's occurrence remains
-independent. The read endpoint is `GET /api/reminders/occurrences/<id>` and the
-CSRF-protected write endpoint is `POST
-/api/reminders/occurrences/<id>/acknowledge`. Editing or disabling the parent
-reminder ends outstanding repeat schedules; an in-flight notification cannot
-be recalled. Deleting a reminder also stops future sends, while delivered
-occurrence details remain accessible from earlier ntfy links until normal
-retention cleanup. A dead-letter delivery does not start another repeat timer:
-inspect and retry it from the outbox; do not treat an undelivered reminder as
-already received. Unlimited repeats are per occurrence, so a daily reminder
-left unconfirmed across several days can have several independent schedules.
+Reminders are written directly to SQLite and need no restart. `POST /api/reminders`
+takes one of:
+
+- `{"text": "每周一 9 点 交周报"}`: one line of plain Chinese. `POST
+  /api/reminders/preview` with the same body returns title, rule, the schedule in
+  words and the next three times without saving anything. A line that is not
+  understood is refused with a sentence saying what is missing.
+- `{"title", "message", "rule": {...}}` with one of these rules: `once {at}`,
+  `every {seconds, at}`, `daily {time, every, start}`, `weekly {time, days 1-7}`,
+  `monthly {time, days 1-31, before}`, `yearly {time, month, day, before}`,
+  `lunar {time, month, day, before}`, `workdays {time}`.
+- the older `schedule_kind` forms `once`, `after` and `daily`.
+
+`before` is the number of days ahead. A day a month does not have is its last day.
+A lunar date is kept in the ordinary month, also in a year that has it twice; the
+30th falls on the 29th of a short month. Working days follow the holiday plan of the
+State Council, which is in `calendar_zh.py` for 2026 and 2027; other years are Monday
+to Friday until the plan is added there (it appears every November).
+
+A reminder more than five minutes late says when it was planned. After a gap a
+repeated reminder rings once, not once per missed day; one with an interval of
+minutes or hours simply goes on. A new occurrence ends the older ones of the same
+reminder, so one that nobody confirms rings as often on the tenth day as on the
+first. Changing a repeated reminder keeps the message that is already due.
+
+With `ack_enabled` a reminder repeats every `repeat_interval_seconds` until it is
+confirmed, at most `repeat_max_attempts` times (0: without limit). Repeats start
+after actual delivery. What still waits for an answer is listed separately from the
+reminders themselves.
+
+Each notification has the buttons 已收到, 10 分钟后 and 1 小时后. They call `POST
+/api/reminders/ack/<token>` or `/api/reminders/snooze/<token>?minutes=10` without a sign-in. A token
+is made when the message is sent, is stored only as a hash, works once, for seven
+days, and can do nothing but settle or put off that one occurrence.
 
 The emergency bearer credential is for local recovery only. Retrieve it only
 when performing a direct loopback API repair; do not send it through chat or
@@ -289,7 +317,10 @@ For a stock source, use `kind = "market"` and put symbols and thresholds in
 `volume_multiplier`, and `cooldown_seconds`. Keep provider secrets in a root
 owned environment file and reference only its variable names. X sources must
 use the platform numeric `user_id`; YouTube sources use `channel_id`; IMAP
-sources use `username_env` and `password_env`.
+sources use `username_env` and `password_env`. The names must start with `X_` or
+`TWITTER_`, `ALPACA_` or `APCA_`, and `IMAP_` or `MAIL_` respectively, and X and
+Alpaca requests go only to their own API hosts: a source cannot send the
+credentials of another service, or its own, anywhere else.
 
 Host checks can be enabled with `kind = "host"` and a `settings` table containing
 `paths`, `units`, `disk_used_percent`, `inode_used_percent`,
@@ -378,15 +409,32 @@ sudo systemctl start argus-backup.service
 sudo systemctl enable --now argus-backup.timer
 ```
 
-Each run verifies its new online snapshot before retaining the latest 14 verified
-bundles under `/var/backups/eyeofsauron/daily`. Only matching daily bundle names
-inside that private directory are eligible for retention deletion. Symlinks,
-unverifiable bundles, manual backups and pre-release recovery points are preserved.
-The daily job shares the release lock, preventing a snapshot from overlapping a
-code/database replacement. A collision fails visibly instead of racing the upgrade.
-The service journal records verification failures; inspect timer and unit status
-alongside the latest backup timestamp. These local backups protect against bad
-changes, not complete loss of the host's storage.
+The copy is made inside one read transaction, so it finishes however often the
+engine writes. Each run first removes what an interrupted run left behind and checks
+the free space, verifies the new bundle, keeps the newest 14 under
+`/var/backups/eyeofsauron/daily`, and reads one older bundle again, so that each is
+checked once more in the middle of its life. Only daily bundle names inside that
+private directory are ever removed. The result is written to
+`/var/lib/argus/backup-status.json` (`verified_at`, `path`, `bytes`, and `damaged`
+with the name of an older bundle that no longer verifies), which the engine reads to
+warn the owner when the last good backup is too old. A run that fails, for example
+because a release is being installed, is repeated after 20 minutes, up to four times.
+
+A bundle holds the database, the base configuration `config.toml` (it names secrets
+but contains none) and `NOT-INCLUDED.txt`, the list of what a new machine needs
+besides: credentials, nginx and certificates, the ntfy server with its accounts, and
+the program itself. These local backups protect against bad changes, not against the
+loss of the host's storage.
+
+Releases and rollbacks each leave a full copy of the database under
+`/var/backups/eyeofsauron`. `prune_backups.py` lists what may go: of each kind the
+newest five stay, and everything younger than 14 days. It changes nothing without
+`--apply`, and refuses to run while a release is being installed.
+
+```bash
+sudo env PYTHONPATH=/opt/eyeofsauron/current/src /usr/bin/python3 \
+  /opt/eyeofsauron/current/scripts/operations/prune_backups.py          # lists only
+```
 
 Restore only during a maintenance window:
 
@@ -435,13 +483,9 @@ Release operations hold a host-local lock to prevent simultaneous activation or
 rollback. The backup includes the exact installed service and timer unit files,
 so recovery retains local changes to those files. If database or unit restoration
 fails, recovery leaves both writers stopped and reports the recoverable backup
-path. The health gate requires a fresh engine heartbeat, the applied SQLite
-revision, active source workers and a bounded delivery backlog. Upstream outages
-and old successful polls remain visible as warnings: restarting healthy workers
-cannot repair an unavailable publisher.
-An active worker that has not attempted a poll for three configured intervals
-(at least 90 seconds) fails readiness even if the engine heartbeat is fresh.
-Newly registered workers receive the same grace period before their first poll.
+path. The health gate is described above. A source counts as stuck when it has
+started no poll for three intervals plus the time it may wait behind the timeouts
+of all other sources; newly registered ones have the same grace period.
 
 Production uses `/opt/eyeofsauron/current` as a symlink to a read-only release.
 The one-time migration instructions in `RELEASES.md` apply only to older

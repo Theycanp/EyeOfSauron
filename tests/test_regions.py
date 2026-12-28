@@ -3,7 +3,6 @@ from __future__ import annotations
 import unittest
 
 from argus.config import ConfigError, parse_source_config
-from argus.digest import _observation_score
 from argus.regions import normalize_region, region_family, region_weight
 
 
@@ -60,19 +59,6 @@ class RegionTaxonomyTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ConfigError, "region is invalid"):
             parse_source_config(raw)
-
-    def test_digest_score_uses_macro_family_for_legacy_country(self) -> None:
-        item = {
-            "importance": 3,
-            "urgency": 2,
-            "relevance": 3,
-            "confidence": 0.5,
-            "region": "JP",
-            "source_tier": "secondary",
-        }
-        east_asia = _observation_score(item, {"EAST_ASIA": 5})
-        europe = _observation_score({**item, "region": "EUROPE"}, {"EUROPE": 4})
-        self.assertGreater(east_asia, europe)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ _TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # attachment; leave room below that boundary for UTF-8 truncation.
 _NTFY_MESSAGE_BYTES = 4000
 _NTFY_TITLE_BYTES = 256
-_TRUNCATED_NOTICE = "\n\n[内容较长，完整内容请点击通知查看]"
+_TRUNCATED_NOTICE = "…\n（点开看全文）"
 
 
 def _truncate_utf8(value: str, limit: int, suffix: str = "") -> str:
@@ -183,15 +183,16 @@ class NtfyNotifier:
         target_url = detail_url or alert.click_url
         if target_url:
             payload["click"] = target_url
+        actions: list[dict[str, object]] = [
+            {"action": "http", "label": item["label"], "url": item["url"], "method": item["method"], "clear": True}
+            if item.get("method") else {"action": "view", "label": item["label"], "url": item["url"], "clear": False}
+            for item in alert.actions if item.get("label") and item.get("url")
+        ]
         if detail_url and alert.click_url and alert.click_url != detail_url:
-            payload["actions"] = [
-                {
-                    "action": "view",
-                    "label": "天气主页" if is_weather else "查看原文",
-                    "url": alert.click_url,
-                    "clear": False,
-                }
-            ]
+            actions.append({"action": "view", "label": "天气主页" if is_weather else "查看原文",
+                            "url": alert.click_url, "clear": False})
+        if actions:
+            payload["actions"] = actions[:3]  # ntfy shows no more
         request = urllib.request.Request(
             self.base_url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -216,11 +217,13 @@ class NtfyNotifier:
                         ),
                     )
         except urllib.error.HTTPError as exc:
-            retryable = exc.code in {408, 425, 429} or exc.code >= 500
+            # A refused token concerns every message: keep them until it is put right.
+            refused = exc.code in {401, 403}
+            retryable = refused or exc.code in {408, 425, 429} or exc.code >= 500
             raise NotifyError(
                 f"ntfy returned HTTP {exc.code}",
                 retryable=retryable,
-                failure_kind="remote_transient" if retryable else "remote_rejected",
+                failure_kind="channel_rejected" if refused else "remote_transient" if retryable else "remote_rejected",
             ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise NotifyError(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Mapping
 
 from .content import ContentDocumentDraft, ContentFetchRequest
 
@@ -60,6 +60,12 @@ class AlertCandidate:
     recovery: bool = False
     category: str = "news"
     topic_override: bool = False
+    # The event a news message is about, and buttons shown under the message:
+    # {"label", "url"} opens a page, with "method" it is sent in the background.
+    event_key: str | None = None
+    actions: tuple[Mapping[str, str], ...] = ()
+    # Grave enough to ring during the quiet hours.
+    wakes: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,18 +129,5 @@ class OutboxMessage:
     rule_id: str = ""
     category: str = "news"
     routing_revision: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Incident:
-    id: int
-    incident_key: str
-    kind: str
-    status: str
-    first_seen_at: int
-    last_seen_at: int
-    recovered_at: int | None
-    confidence: float
-    evidence: tuple[str, ...]
-    source_ids: tuple[str, ...]
-    observation_count: int
+    event_key: str | None = None
+    actions: tuple[Mapping[str, str], ...] = ()

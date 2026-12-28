@@ -1,10 +1,9 @@
-"""Deterministic, order-independent event clustering.
+"""Reviewed facts that keep reports apart, and the stable name of a new event.
 
-This module is deliberately storage agnostic.  It turns raw observation-like
-mappings into stable event projections while retaining each source report as
-parallel evidence.  The implementation is conservative: a report is only
-attached when there is enough shared signal, and complete-linkage guards avoid
-the classic A~B~C chain merge.
+Which reports belong together is decided by weighted wording in
+``event_similarity`` and, for doubtful pairs, by a model in ``event_linker``.
+What stands here is what neither may override: two official decisions, two
+ministries or two earthquakes are different events however alike they read.
 """
 
 from __future__ import annotations
@@ -13,16 +12,13 @@ import hashlib
 import math
 import re
 import unicodedata
-from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from difflib import SequenceMatcher
 from functools import lru_cache
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping
 
 from .event_identity import (
     event_occurrences_compatible, identify_event_occurrence, identify_semantic_event,
 )
-from .event_similarity import CorpusWeights, ReportVector, report_issuer, report_similarity, vectorize
 
 
 _SPACE_RE = re.compile(r"\s+")
@@ -229,82 +225,9 @@ def generic_event_title(title: str) -> bool:
     return _text(title) in _GENERIC_TITLES
 
 
-@dataclass(frozen=True, slots=True)
-class EventReport:
-    """One source's report, retained as a first-class event member."""
-
-    report_id: str
-    observation_id: int | None
-    source_id: str
-    publisher: str
-    source_tier: str
-    title: str
-    summary: str
-    url: str
-    published_at: int
-    score: float
-    relation: str = "primary"
-    match_score: float = 1.0
-    contradicts: bool = False
-
-    def __post_init__(self) -> None:
-        if not self.report_id or len(self.report_id) > 128:
-            raise ValueError("event report ID is invalid")
-        if self.source_tier not in {"primary", "secondary", "social"}:
-            raise ValueError("event report source tier is invalid")
-        if self.relation not in {"primary", "secondary", "social", "corroborates", "updates", "context", "contradicts"}:
-            raise ValueError("event report relation is invalid")
-        if not 0.0 <= self.match_score <= 1.0:
-            raise ValueError("event report match score is invalid")
-
-
-@dataclass(frozen=True, slots=True)
-class ClusteredEvent:
-    """An event and its parallel reports."""
-
-    event_id: str
-    title: str
-    summary: str
-    reports: tuple[EventReport, ...]
-    topics: tuple[str, ...]
-    regions: tuple[str, ...]
-    score: float
-    importance: int
-    urgency: int
-    relevance: int
-    confidence: float
-    published_at: int
-    independent_source_count: int
-    has_contradictions: bool
-
-
-@dataclass(frozen=True, slots=True)
-class EventClaim:
-    """A normalized fact claim; evidence remains attached to reports."""
-
-    claim_id: str
-    text: str
-    status: str = "unverified"
-    report_ids: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class EventTimelineItem:
-    """A point in an event timeline, retaining its originating report."""
-
-    timeline_id: str
-    occurred_at: int
-    text: str
-    report_id: str
-    kind: str = "update"
-
-
 # Public vocabulary used by the persistence and presentation layers.  The
 # implementation name remains explicit for callers that need to distinguish a
 # clustered projection from a future persisted Event aggregate.
-Event = ClusteredEvent
-Claim = EventClaim
-TimelineItem = EventTimelineItem
 
 
 def _text(value: Any) -> str:
@@ -372,20 +295,6 @@ def _entities(item: Mapping[str, Any]) -> frozenset[str]:
     )
 
 
-def _title_similarity(left: Mapping[str, Any], right: Mapping[str, Any]) -> float:
-    a = _canonicalize(left.get("title", ""), _finance_region(left))
-    b = _canonicalize(right.get("title", ""), _finance_region(right))
-    if not a or not b:
-        return 0.0
-    if a == b:
-        return 1.0
-    ta, tb = _tokens(a), _tokens(b)
-    union = ta | tb
-    jaccard = len(ta & tb) / len(union) if union else 0.0
-    sequence = SequenceMatcher(None, a, b, autojunk=False).ratio()
-    return max(jaccard, sequence * 0.9)
-
-
 def _canonical_actions(item: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(
         term for term in _canonical_terms(
@@ -394,45 +303,6 @@ def _canonical_actions(item: Mapping[str, Any]) -> frozenset[str]:
     )
 
 
-def event_report_is_context(item: Mapping[str, Any]) -> bool:
-    text = _text(f"{item.get('title', '')} {item.get('summary', '')}")
-    markers = (
-        " after ", " following ", " reaction", " reacts ", " market ",
-        "上涨", "下跌", "反应", "之后", "受影响",
-    )
-    return str(item.get("source_tier", "")).lower() == "social" or any(
-        marker in f" {text} " for marker in markers
-    )
-
-
-def _region_compatible(left: str, right: str) -> bool:
-    if not left or not right or left == right or "GLOBAL" in {left, right}:
-        return True
-    families = {"CN": "EAST_ASIA", "JP": "EAST_ASIA", "US": "NORTH_AMERICA"}
-    return families.get(left, left) == families.get(right, right)
-
-
-_STATIC_WEIGHTS = CorpusWeights()
-# A similarity of 0.30 between two isolated reports is the point where the
-# development labels stop describing the same event.
-_SIMILARITY_MIDPOINT = 0.30
-
-
-@lru_cache(maxsize=4096)
-def _static_vector(title: str, summary: str, issuer: str) -> ReportVector:
-    return vectorize(title, summary, _STATIC_WEIGHTS, issuer=issuer)
-
-
-def _vector(item: Mapping[str, Any]) -> ReportVector:
-    return _static_vector(str(item.get("title", "")), str(item.get("summary", ""))[:600], report_issuer(item))
-
-
-def content_match(left: Mapping[str, Any], right: Mapping[str, Any]) -> float:
-    """Rarity-weighted word, name and figure overlap mapped onto the match scale."""
-    similarity = report_similarity(_vector(left), _vector(right))
-    if similarity <= _SIMILARITY_MIDPOINT:
-        return 0.57 * similarity / _SIMILARITY_MIDPOINT
-    return 0.57 + 0.43 * (similarity - _SIMILARITY_MIDPOINT) / (1.0 - _SIMILARITY_MIDPOINT)
 
 
 def _explicit_entities(item: Mapping[str, Any]) -> frozenset[str]:
@@ -446,23 +316,19 @@ def _explicit_entities(item: Mapping[str, Any]) -> frozenset[str]:
 
 def reports_conflict(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     """Reviewed facts that make two reports different events however similar they read."""
-    if event_occurrences_compatible(identify_event_occurrence(left), identify_event_occurrence(right)) is False:
+    left_at, right_at = int(left.get("published_at", 0) or 0), int(right.get("published_at", 0) or 0)
+    if event_occurrences_compatible(identify_event_occurrence(left), identify_event_occurrence(right), apart=abs(left_at - right_at)) is False:
         return True
     # Section headings and recurring columns identify a format, not an event.
     if generic_event_title(str(left.get("title", ""))) or generic_event_title(str(right.get("title", ""))):
         return True
     finance_left, countries_left = _finance_ministry_scope(left)
     finance_right, countries_right = _finance_ministry_scope(right)
-    if len(countries_left) > 1 or len(countries_right) > 1:
-        return True
-    if finance_left and finance_right and (
-        not countries_left or not countries_right or countries_left != countries_right
-    ):
+    if finance_left and finance_right and countries_left and countries_right and countries_left != countries_right:
         return True
     entities_left, entities_right = _explicit_entities(left), _explicit_entities(right)
     if entities_left and entities_right and 3 * len(entities_left & entities_right) < len(entities_left | entities_right):
         return True
-    left_at, right_at = int(left.get("published_at", 0) or 0), int(right.get("published_at", 0) or 0)
     semantic_left = identify_semantic_event(str(left.get("title", "")), str(left.get("summary", "")))
     semantic_right = identify_semantic_event(str(right.get("title", "")), str(right.get("summary", "")))
     if semantic_left is not None and semantic_right is not None:
@@ -474,99 +340,6 @@ def reports_conflict(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
 
 def _title_actions(item: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(term for term in _canonical_terms(str(item.get("title", ""))) if term.startswith("action_"))
-
-
-def _pair_score(left: Mapping[str, Any], right: Mapping[str, Any], *, window: int) -> tuple[float, bool]:
-    occurrence_match = event_occurrences_compatible(
-        identify_event_occurrence(left), identify_event_occurrence(right),
-    )
-    if occurrence_match is False:
-        return 0.0, False
-    if occurrence_match is True:
-        return 1.0, False
-    if abs(int(left.get("published_at", 0) or 0) - int(right.get("published_at", 0) or 0)) > window:
-        return 0.0, False
-    if reports_conflict(left, right):
-        return 0.0, False
-    topic_left = _text(left.get("topic", "general"))
-    topic_right = _text(right.get("topic", "general"))
-    region_left = _finance_region(left) or _text(left.get("region", "GLOBAL")).upper()
-    region_right = _finance_region(right) or _text(right.get("region", "GLOBAL")).upper()
-    title = _title_similarity(left, right)
-    entities_left, entities_right = _entities(left), _entities(right)
-    entity_score = len(entities_left & entities_right) / max(1, len(entities_left | entities_right))
-    left_ts, right_ts = int(left.get("published_at", 0) or 0), int(right.get("published_at", 0) or 0)
-    time_score = max(0.0, 1.0 - abs(left_ts - right_ts) / max(1, window))
-    nums_left, nums_right = _numbers(left), _numbers(right)
-    number_overlap = len(nums_left & nums_right) / max(1, len(nums_left | nums_right))
-    if not nums_left and not nums_right:
-        number_overlap = 0.5
-    region_score = 1.0 if _region_compatible(region_left, region_right) else 0.0
-    # Elapsed time and a compatible region never create a match; they only
-    # weaken one. The former additive credit merged unrelated reports that
-    # were merely recent and shared one institution or the word "decision".
-    score = content_match(left, right) * (0.88 + 0.12 * time_score)
-    # A reviewed decisive action is a hard semantic boundary. Reports that
-    # share an institution but describe opposite policy directions remain
-    # sibling reports under separate events (for example, hike vs cut).
-    actions_left, actions_right = _canonical_actions(left), _canonical_actions(right)
-    decisive_left = {term for term in actions_left if term.startswith("action_rate_")}
-    decisive_right = {term for term in actions_right if term.startswith("action_rate_")}
-    if decisive_left and decisive_right and decisive_left.isdisjoint(decisive_right):
-        return 0.0, False
-    # A shared ministry or company is insufficient to merge unrelated action
-    # types.  In particular, a budget announcement must not absorb a capital
-    # injection merely because both mention the finance ministry.  Keep the
-    # guard narrow so an official announcement and a later detailed report can
-    # still be joined when their titles are clearly about the same decision.
-    capital_left = "action_capital_injection" in actions_left
-    capital_right = "action_capital_injection" in actions_right
-    if capital_left != capital_right and title < 0.72:
-        return 0.0, False
-    canonical_left = _canonical_terms(f"{left.get('title', '')} {left.get('summary', '')}", _finance_region(left))
-    canonical_right = _canonical_terms(f"{right.get('title', '')} {right.get('summary', '')}", _finance_region(right))
-    shared_canonical = canonical_left & canonical_right
-    shared_entities = _entities(left) & _entities(right)
-    if shared_canonical and (actions_left & actions_right or event_report_is_context(left) or event_report_is_context(right)):
-        score = max(
-            score,
-            min(
-                0.92,
-                0.42
-                + 0.28 * (len(shared_entities) / max(1, len(_entities(left) | _entities(right))))
-                + 0.12 * time_score
-                + 0.10 * region_score
-                + 0.10 * number_overlap,
-            ),
-        )
-    semantic_left = identify_semantic_event(
-        str(left.get("title", "")), str(left.get("summary", ""))
-    )
-    semantic_right = identify_semantic_event(
-        str(right.get("title", "")), str(right.get("summary", ""))
-    )
-    shared_semantic = (
-        semantic_left is not None
-        and semantic_right is not None
-        and semantic_left.compatible(semantic_right, left_ts, right_ts)
-        and abs(left_ts - right_ts) <= window
-    )
-    if shared_semantic:
-        score = max(score, 0.96)
-    elif semantic_left is not None and semantic_right is not None:
-        return 0.0, False
-    elif topic_left != topic_right and "general" not in {topic_left, topic_right}:
-        if not shared_entities or not (event_report_is_context(left) or event_report_is_context(right)):
-            return 0.0, False
-    # Distinct figures in otherwise similar reports are retained as one event
-    # with a contradiction marker, rather than silently replacing either fact.
-    contradictory = bool(
-        nums_left and nums_right and not (nums_left & nums_right)
-        and title >= 0.55 and entity_score >= 0.2
-    )
-    if not shared_semantic and not _region_compatible(region_left, region_right) and title < 0.88:
-        return 0.0, contradictory
-    return min(1.0, score), contradictory
 
 
 def _report_id(item: Mapping[str, Any]) -> str:
@@ -613,248 +386,6 @@ def _score(item: Mapping[str, Any]) -> float:
     )
 
 
-def _component_guard(component: Sequence[int], items: Sequence[Mapping[str, Any]], edges: Mapping[tuple[int, int], float], threshold: float) -> bool:
-    # Complete-linkage with a small tolerance prevents transitive chain merges.
-    floor = max(0.5, threshold - 0.15)
-    for pos, left in enumerate(component):
-        for right in component[pos + 1 :]:
-            if edges.get((min(left, right), max(left, right)), 0.0) < floor:
-                return False
-    return True
-
-
-def cluster_events(
-    observations: Sequence[Mapping[str, Any]],
-    *,
-    similarity_threshold: float = 0.62,
-    time_window: int = 72 * 3600,
-) -> tuple[ClusteredEvent, ...]:
-    """Cluster observations deterministically, independent of input order."""
-    if not 0.5 <= similarity_threshold <= 1.0:
-        raise ValueError("similarity threshold is out of range")
-    if time_window < 1:
-        raise ValueError("time window must be positive")
-    items = sorted(
-        (item for item in observations if str(item.get("title", "")).strip()),
-        key=lambda item: (_report_id(item), int(item.get("id", 0) or 0)),
-    )
-    edges: dict[tuple[int, int], float] = {}
-    contradictions: set[tuple[int, int]] = set()
-    for left in range(len(items)):
-        for right in range(left + 1, len(items)):
-            score, contradictory = _pair_score(items[left], items[right], window=time_window)
-            if score >= similarity_threshold:
-                edges[(left, right)] = score
-                if contradictory:
-                    contradictions.add((left, right))
-
-    # Process edges in a fixed order and accept only complete-linkage merges.
-    # This keeps A~B and B~C from swallowing an unrelated A/C pair.
-    components: list[list[int]] = [[index] for index in range(len(items))]
-    membership = {index: index for index in range(len(items))}
-    for (left, right), _ in sorted(edges.items(), key=lambda entry: (-entry[1], entry[0])):
-        li, ri = membership[left], membership[right]
-        if li == ri:
-            continue
-        merged = components[li] + components[ri]
-        if not _component_guard(merged, items, edges, similarity_threshold):
-            continue
-        components[li] = sorted(merged)
-        for member in merged:
-            membership[member] = li
-        components[ri] = []
-
-    result: list[ClusteredEvent] = []
-    for component in (value for value in components if value):
-        members = [items[index] for index in component]
-        representative = min(
-            members,
-            key=lambda item: (-_score(item), _text(item.get("title", "")), _report_id(item)),
-        )
-        title = str(representative.get("title", "")).strip()[:500]
-        topics = tuple(sorted({_text(item.get("topic", "general")) for item in members}))
-        regions = tuple(sorted({_text(item.get("region", "GLOBAL")).upper() for item in members}))
-        entity_union = sorted(set().union(*(_entities(item) for item in members)))
-        occurrence_keys = {
-            occurrence_identity.key for item in members
-            if (occurrence_identity := identify_event_occurrence(item)) is not None
-        }
-        semantic_keys = {
-            semantic_identity.dated_key(int(item.get("published_at", 0) or 0))
-            for item in members
-            if (semantic_identity := identify_semantic_event(
-                str(item.get("title", "")), str(item.get("summary", ""))
-            )) is not None
-        }
-        actions = {
-            action_identity.action for item in members
-            if (action_identity := identify_semantic_event(str(item.get("title", "")))) is not None
-            and action_identity.action != "announcement"
-        }
-        if len(occurrence_keys) == 1:
-            fingerprint = next(iter(occurrence_keys))
-        elif len(semantic_keys) == 1:
-            fingerprint = ":".join((
-                next(iter(semantic_keys)),
-                next(iter(actions)) if len(actions) == 1 else "announcement",
-                str(min(int(item.get("published_at", 0) or 0) for item in members) // 21600),
-            ))
-        else:
-            signal_sets = [
-                _tokens(f"{item.get('title', '')} {item.get('summary', '')}")
-                for item in members
-            ]
-            common_signals = (
-                set(signal_sets[0]).intersection(*signal_sets[1:])
-                if signal_sets
-                else set()
-            )
-            number_sets = [_numbers(item) for item in members]
-            common_numbers = (
-                set(number_sets[0]).intersection(*number_sets[1:])
-                if number_sets
-                else set()
-            )
-            canonical_sets = [
-                _canonical_terms(f"{item.get('title', '')} {item.get('summary', '')}", _finance_region(item))
-                for item in members
-            ]
-            common_canonical = (
-                set(canonical_sets[0]).intersection(*canonical_sets[1:])
-                if canonical_sets
-                else set()
-            )
-            stable_signals = sorted(
-                common_signals | common_canonical | common_numbers | set(entity_union)
-            )
-            if not stable_signals:
-                stable_signals = sorted(_tokens(title))[:24]
-            fingerprint = "|".join([
-                ",".join(stable_signals), ",".join(topics), ",".join(regions),
-            ])
-            # Repeated headlines outside the time gate are separate events.
-            # Persistent projection still reuses an already matched stable key.
-            fingerprint += f"|{min(int(item.get('published_at', 0) or 0) for item in members) // 86400}"
-            if generic_event_title(title):
-                fingerprint += f"|{_report_id(representative)}"
-        event_id = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:24]
-        primary_present = any(_tier(item.get("source_tier")) == "primary" for item in members)
-        # Classify updates chronologically, then present reports newest first.
-        relation_by_id: dict[str, str] = {}
-        source_seen: set[str] = set()
-        for index in sorted(component, key=lambda value: (int(items[value].get("published_at", 0) or 0), _report_id(items[value]))):
-            item = items[index]
-            tier = _tier(item.get("source_tier"))
-            source_id = str(item.get("source_id", ""))
-            semantic = identify_semantic_event(
-                str(item.get("title", "")), str(item.get("summary", ""))
-            )
-            if ((semantic is not None and semantic.relation_hint == "context")
-                    or (tier == "secondary" and event_report_is_context(item))):
-                relation_by_id[_report_id(item)] = "context"
-            elif tier == "primary":
-                relation_by_id[_report_id(item)] = "primary"
-            elif source_id in source_seen:
-                relation_by_id[_report_id(item)] = "updates"
-            elif tier == "secondary" and primary_present:
-                relation_by_id[_report_id(item)] = "corroborates"
-            elif tier == "social":
-                relation_by_id[_report_id(item)] = "context" if primary_present else "social"
-            else:
-                relation_by_id[_report_id(item)] = "context" if tier == "secondary" else tier
-            source_seen.add(source_id)
-        report_rows: list[EventReport] = []
-        for index in sorted(component, key=lambda value: (-int(items[value].get("published_at", 0) or 0), _report_id(items[value]))):
-            item = items[index]
-            tier = _tier(item.get("source_tier"))
-            source_id = str(item.get("source_id", ""))
-            relation = relation_by_id[_report_id(item)]
-            pair_scores = [edges.get((min(index, other), max(index, other)), 0.0) for other in component if other != index]
-            report_rows.append(
-                EventReport(
-                    report_id=_report_id(item),
-                    observation_id=int(item["id"]) if item.get("id") is not None else None,
-                    source_id=source_id,
-                    publisher=str(item.get("publisher", source_id)),
-                    source_tier=tier,
-                    title=str(item.get("title", "")).strip()[:500],
-                    summary=str(item.get("summary", "")).strip()[:4000],
-                    url=str(item.get("url", "")),
-                    published_at=int(item.get("published_at", 0) or 0),
-                    score=_score(item),
-                    relation=relation,
-                    match_score=min(1.0, max(pair_scores, default=1.0)),
-                    contradicts=any((min(index, other), max(index, other)) in contradictions for other in component if other != index),
-                )
-            )
-        summary = next((report.summary for report in report_rows if report.summary), title)
-        importance = max(_bounded_score(item.get("importance"), 3) for item in members)
-        urgency = max(_bounded_score(item.get("urgency"), 2) for item in members)
-        relevance = max(_bounded_score(item.get("relevance"), 3) for item in members)
-        confidence = max(_bounded_float(item.get("confidence"), 0.5) for item in members)
-        independent = len({
-            report.publisher.strip().lower() or report.source_id
-            for report in report_rows if report.publisher.strip() or report.source_id
-        })
-        score = event_aggregate_score(max(report.score for report in report_rows), independent)
-        result.append(
-            ClusteredEvent(
-                event_id=event_id,
-                title=title,
-                summary=summary[:4000],
-                reports=tuple(report_rows),
-                topics=topics,
-                regions=regions,
-                score=round(score, 4),
-                importance=importance,
-                urgency=urgency,
-                relevance=relevance,
-                confidence=confidence,
-                published_at=max(report.published_at for report in report_rows),
-                independent_source_count=independent,
-                has_contradictions=any(report.contradicts for report in report_rows),
-            )
-        )
-    return tuple(sorted(result, key=lambda event: (-event.score, -event.published_at, event.event_id)))
-
-
-def event_match_score(left: Mapping[str, Any], right: Mapping[str, Any]) -> float:
-    """Score a new event projection against a persisted event candidate."""
-    score, _ = _pair_score(left, right, window=72 * 3600)
-    return score
-
-
-def explain_event_match(left: Mapping[str, Any], right: Mapping[str, Any]) -> dict[str, Any]:
-    """Explain the current deterministic scorer; never present it as a probability."""
-    score, conflict = _pair_score(left, right, window=72 * 3600)
-    first = identify_semantic_event(str(left.get("title", "")), str(left.get("summary", "")))
-    second = identify_semantic_event(str(right.get("title", "")), str(right.get("summary", "")))
-    a, b = int(left.get("published_at", 0) or 0), int(right.get("published_at", 0) or 0)
-    return {
-        "score": round(score, 4), "threshold": 0.57,
-        "title_similarity": round(_title_similarity(left, right), 4),
-        "shared_entities": sorted(_entities(left) & _entities(right))[:20],
-        "shared_canonical_signals": sorted(
-            _canonical_terms(f"{left.get('title', '')} {left.get('summary', '')}", _finance_region(left))
-            & _canonical_terms(f"{right.get('title', '')} {right.get('summary', '')}", _finance_region(right))
-        )[:20],
-        "left_canonical_actions": sorted(
-            term for term in _canonical_terms(f"{left.get('title', '')} {left.get('summary', '')}")
-            if term.startswith("action_rate_")
-        ),
-        "right_canonical_actions": sorted(
-            term for term in _canonical_terms(f"{right.get('title', '')} {right.get('summary', '')}")
-            if term.startswith("action_rate_")
-        ),
-        "shared_numbers": sorted(_numbers(left) & _numbers(right))[:20],
-        "time_distance_hours": round(abs(a - b) / 3600, 2),
-        "semantic_identity": bool(first and second and first.compatible(second, a, b)),
-        "generic_title": generic_event_title(str(left.get("title", ""))) or generic_event_title(str(right.get("title", ""))),
-        "possible_numeric_conflict": conflict,
-        "scope": "current_rule_replay_not_historical_decision",
-    }
-
-
 def _bounded_score(value: Any, default: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         return default
@@ -865,3 +396,34 @@ def _bounded_float(value: Any, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
     return max(0.0, min(1.0, float(value)))
+
+
+def event_fingerprint(item: Mapping[str, Any]) -> str:
+    """The name under which a report opens an event. Reports are grouped by
+    ``event_similarity``; this only has to be stable for the same headline."""
+    title, summary = str(item.get("title", "")).strip(), str(item.get("summary", ""))
+    published_at = int(item.get("published_at", 0) or 0)
+    occurrence = identify_event_occurrence(item)
+    semantic = identify_semantic_event(title, summary)
+    if occurrence is not None:
+        value = occurrence.key
+    elif semantic is not None:
+        value = f"{semantic.dated_key(published_at)}:{semantic.action}:{published_at // 21600}"
+    else:
+        region = _finance_region(item)
+        signals = sorted(_tokens(f"{title} {summary}") | _canonical_terms(f"{title} {summary}", region) | _numbers(item) | _entities(item))
+        value = "|".join([",".join(signals or sorted(_tokens(title))[:24]), _text(item.get("topic", "general")),
+                          _text(item.get("region", "GLOBAL")).upper(), str(published_at // 86400)])
+        if generic_event_title(title[:500]):
+            value += f"|{_report_id(item)}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+
+
+def report_relation(item: Mapping[str, Any], known_sources: Iterable[str]) -> str:
+    """How a report stands to its event: official word, another newsroom, or one we had already."""
+    tier = _tier(item.get("source_tier"))
+    if tier == "primary":
+        return "primary"
+    if str(item.get("source_id", "")) in set(known_sources):
+        return "updates"
+    return "social" if tier == "social" else "corroborates"
