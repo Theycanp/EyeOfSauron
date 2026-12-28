@@ -1,21 +1,21 @@
+"""Reminders as the owner enters them: checked, with a title that says what it is about."""
+
 from __future__ import annotations
 
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time as datetime_time, timedelta
 from typing import Any, Mapping
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
+from .reminder_rules import MAX_FUTURE_SECONDS, ReminderError, ReminderRule, describe_rule, next_time, parse_rule
+from .reminder_text import TITLE_LENGTH, parse_reminder_text
 
+DEFAULT_TIMEZONE = "Asia/Shanghai"
+# What older pages sent when the owner left the title alone. It says nothing.
+EMPTY_TITLE = "定时提醒"
 _REMINDER_ID_RE = re.compile(r"^rem_[a-f0-9]{16}$")
-_DAILY_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_+-]{1,64}$")
-_MAX_FUTURE_SECONDS = 20 * 366 * 86400
-
-
-class ReminderError(ValueError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,9 +23,7 @@ class ReminderSpec:
     id: str
     title: str
     message: str
-    schedule_kind: str
-    run_at: int | None
-    daily_time: str | None
+    rule: ReminderRule
     timezone: str
     enabled: bool
     priority: int
@@ -34,117 +32,152 @@ class ReminderSpec:
     repeat_interval_seconds: int | None = None
     repeat_max_attempts: int = 0
 
+    @property
+    def schedule_kind(self) -> str:
+        return self.rule.kind
+
+    @property
+    def run_at(self) -> int | None:
+        return self.rule.at if self.rule.kind == "once" else None
+
 
 def new_reminder_id() -> str:
     return f"rem_{secrets.token_hex(8)}"
 
 
-def _text(data: Mapping[str, Any], key: str, maximum: int) -> str:
+def _text(data: Mapping[str, Any], key: str, name: str, maximum: int) -> str:
     value = data.get(key)
+    if value is None:
+        return ""
     if not isinstance(value, str):
-        raise ReminderError(f"{key} must be a string")
+        raise ReminderError(f"{name}必须是文字")
     value = value.strip()
-    if not value:
-        raise ReminderError(f"{key} cannot be empty")
     if len(value) > maximum:
-        raise ReminderError(f"{key} is too long (maximum {maximum} characters)")
+        raise ReminderError(f"{name}太长了，最多 {maximum} 个字")
     return value
 
 
-def _timezone(name: Any) -> str:
+def reminder_zone(name: Any) -> ZoneInfo:
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 128:
-        raise ReminderError("timezone must be a valid IANA timezone name")
-    name = name.strip()
+        raise ReminderError("请选一个时区，例如 Asia/Shanghai")
     try:
-        ZoneInfo(name)
-    except ZoneInfoNotFoundError as exc:
-        raise ReminderError(f"unknown timezone: {name}") from exc
-    return name
+        return ZoneInfo(name.strip())
+    except (OSError, ValueError, KeyError) as exc:  # "Asia" is a directory, "../x" is refused
+        raise ReminderError(f"没有这个时区：{name.strip()}") from exc
+
+
+def next_daily_occurrence(daily_time: str, timezone_name: str, after: int) -> int:
+    """The next time a daily clock shows ``daily_time``; the digest uses it too."""
+    moment = next_time(parse_rule({"kind": "daily", "time": daily_time}), reminder_zone(timezone_name), after)
+    assert moment is not None
+    return moment
+
+
+def title_from(message: str) -> str:
+    """The first words of the text, for a reminder without a title of its own."""
+    first = re.split(r"[\n。！？!?；;]", message.strip(), maxsplit=1)[0].strip() or message.strip()
+    if len(first) > 30:
+        first = re.split(r"[，,]", first, maxsplit=1)[0]
+    return first if len(first) <= TITLE_LENGTH else first[:TITLE_LENGTH - 1] + "…"
+
+
+def preview_reminder(data: Mapping[str, Any], now: int) -> dict[str, Any]:
+    """What one line of text would become, for the page to show before saving."""
+    return parse_reminder_text(str(data.get("text") or ""), now, reminder_zone(data.get("timezone", DEFAULT_TIMEZONE))).payload()
+
+
+def _legacy_rule(data: Mapping[str, Any], now: int) -> ReminderRule:
+    """The three fixed kinds the page offered before there were rules."""
+    kind = data.get("schedule_kind")
+    if kind == "after":
+        delay = data.get("delay_seconds")
+        if not isinstance(delay, int) or isinstance(delay, bool) or not 1 <= delay <= MAX_FUTURE_SECONDS:
+            raise ReminderError("请写清楚多久以后提醒，最多 20 年")
+        return ReminderRule("once", at=now + delay)
+    if kind == "once":
+        return parse_rule({"kind": "once", "at": data.get("run_at")})
+    if kind == "daily":
+        return parse_rule({"kind": "daily", "time": data.get("daily_time")})
+    raise ReminderError("请选什么时候提醒")
 
 
 def parse_reminder(data: Mapping[str, Any], now: int) -> ReminderSpec:
     allowed = {
         "id", "title", "message", "schedule_kind", "run_at", "delay_seconds",
         "daily_time", "timezone", "enabled", "priority", "tags",
-        "ack_enabled", "repeat_interval_seconds", "repeat_max_attempts",
+        "ack_enabled", "repeat_interval_seconds", "repeat_max_attempts", "text", "rule",
     }
     unknown = sorted(set(data) - allowed)
     if unknown:
-        raise ReminderError(f"unknown reminder fields: {', '.join(unknown)}")
+        raise ReminderError(f"提醒里有不认识的内容：{'、'.join(unknown)}")
 
     identifier = data.get("id") or new_reminder_id()
     if not isinstance(identifier, str) or not _REMINDER_ID_RE.fullmatch(identifier):
-        raise ReminderError("reminder id is invalid")
-    title = _text(data, "title", 128)
-    message = _text(data, "message", 4096)
-    kind = data.get("schedule_kind")
-    if kind not in {"once", "after", "daily"}:
-        raise ReminderError("schedule_kind must be once, after, or daily")
+        raise ReminderError("提醒的编号不对")
+    timezone = reminder_zone(data.get("timezone", DEFAULT_TIMEZONE))
+    title = _text(data, "title", "标题", 128)
+    message = _text(data, "message", "内容", 4096)
+    if data.get("text") is not None:
+        text = _text(data, "text", "提醒", 500)
+        parsed = parse_reminder_text(text, now, timezone)
+        rule = parsed.rule
+        title = parsed.title if title in ("", EMPTY_TITLE) else title
+        message = message or text
+    else:
+        raw_rule = data.get("rule")
+        if raw_rule is not None and not isinstance(raw_rule, Mapping):
+            raise ReminderError("请选什么时候提醒")
+        rule = _legacy_rule(data, now) if raw_rule is None else parse_rule(raw_rule)
+    if rule.kind == "once" and rule.at <= now:
+        raise ReminderError("这个时间已经过去了")
+    if rule.kind in ("once", "every") and rule.at > now + MAX_FUTURE_SECONDS:
+        raise ReminderError("最多提前 20 年设置提醒")
+    if next_time(rule, timezone, now) is None:
+        raise ReminderError("按这个规则找不到下一次提醒的时间")
+    if not title and not message:
+        raise ReminderError("还没写要提醒什么事")
+    if message and title in ("", EMPTY_TITLE):
+        title = title_from(message)
+    message = message or describe_rule(rule, timezone, now)
     enabled = data.get("enabled", True)
     if not isinstance(enabled, bool):
-        raise ReminderError("enabled must be boolean")
+        raise ReminderError("启用只能是开或关")
     priority = data.get("priority", 3)
     if not isinstance(priority, int) or isinstance(priority, bool) or not 1 <= priority <= 5:
-        raise ReminderError("priority must be an integer between 1 and 5")
+        raise ReminderError("提醒的响铃程度是 1 到 5")
     raw_tags = data.get("tags", ["alarm_clock"])
     if (
         not isinstance(raw_tags, list)
         or not 1 <= len(raw_tags) <= 5
         or not all(isinstance(tag, str) and _TAG_RE.fullmatch(tag) for tag in raw_tags)
     ):
-        raise ReminderError("tags must contain one to five valid ntfy tags")
-    timezone = _timezone(data.get("timezone", "UTC"))
+        raise ReminderError("图标标签要有一到五个")
 
     ack_enabled = data.get("ack_enabled", False)
     if not isinstance(ack_enabled, bool):
-        raise ReminderError("ack_enabled must be boolean")
+        raise ReminderError("需要确认只能是开或关")
     raw_interval = data.get("repeat_interval_seconds")
     if raw_interval is not None and (
         not isinstance(raw_interval, int) or isinstance(raw_interval, bool)
         or not 60 <= raw_interval <= 30 * 86400
     ):
-        raise ReminderError("repeat_interval_seconds must be between 60 seconds and 30 days")
+        raise ReminderError("没确认时再提醒的间隔是 1 分钟到 30 天")
     repeat_max_attempts = data.get("repeat_max_attempts", 0)
     if (
         not isinstance(repeat_max_attempts, int)
         or isinstance(repeat_max_attempts, bool)
         or not 0 <= repeat_max_attempts <= 100
     ):
-        raise ReminderError("repeat_max_attempts must be between 0 (unlimited) and 100")
+        raise ReminderError("再提醒的次数是 0 到 100，0 表示一直提醒")
     if ack_enabled and raw_interval is None:
-        raise ReminderError("repeat_interval_seconds is required when acknowledgement is enabled")
-
-    run_at: int | None = None
-    daily_time: str | None = None
-    if kind == "after":
-        delay = data.get("delay_seconds")
-        if not isinstance(delay, int) or isinstance(delay, bool) or not 1 <= delay <= _MAX_FUTURE_SECONDS:
-            raise ReminderError("delay_seconds must be between 1 second and 20 years")
-        run_at = now + delay
-        kind = "once"
-    elif kind == "once":
-        value = data.get("run_at")
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise ReminderError("run_at must be an epoch timestamp in seconds")
-        if value <= now:
-            raise ReminderError("one-time reminder must be scheduled in the future")
-        if value > now + _MAX_FUTURE_SECONDS:
-            raise ReminderError("one-time reminder cannot be more than 20 years in the future")
-        run_at = value
-    else:
-        value = data.get("daily_time")
-        if not isinstance(value, str) or not _DAILY_TIME_RE.fullmatch(value):
-            raise ReminderError("daily_time must use HH:MM in 24-hour time")
-        daily_time = value
+        raise ReminderError("需要确认的提醒要写隔多久再提醒")
 
     return ReminderSpec(
         id=identifier,
         title=title,
         message=message,
-        schedule_kind=kind,
-        run_at=run_at,
-        daily_time=daily_time,
-        timezone=timezone,
+        rule=rule,
+        timezone=timezone.key,
         enabled=enabled,
         priority=priority,
         tags=tuple(raw_tags),
@@ -152,39 +185,3 @@ def parse_reminder(data: Mapping[str, Any], now: int) -> ReminderSpec:
         repeat_interval_seconds=raw_interval,
         repeat_max_attempts=repeat_max_attempts,
     )
-
-
-def _resolved_local(day: date, wall_time: datetime_time, timezone: ZoneInfo) -> datetime:
-    """Resolve a local wall time, choosing the first occurrence across DST changes.
-
-    Ambiguous fall-back times use ``fold=0`` and therefore fire once at the first
-    occurrence. Nonexistent spring-forward times move to the first valid minute
-    after the gap.
-    """
-
-    naive = datetime.combine(day, wall_time)
-    for offset in range(181):
-        candidate_naive = naive + timedelta(minutes=offset)
-        candidate = candidate_naive.replace(tzinfo=timezone, fold=0)
-        round_trip = candidate.astimezone(UTC).astimezone(timezone).replace(tzinfo=None)
-        if round_trip == candidate_naive:
-            return candidate
-    raise ReminderError("could not resolve daily reminder time in timezone")
-
-
-def next_daily_occurrence(daily_time: str, timezone_name: str, after: int) -> int:
-    if not _DAILY_TIME_RE.fullmatch(daily_time):
-        raise ReminderError("daily_time must use HH:MM in 24-hour time")
-    try:
-        timezone = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError as exc:
-        raise ReminderError(f"unknown timezone: {timezone_name}") from exc
-    hour, minute = (int(part) for part in daily_time.split(":"))
-    wall_time = datetime_time(hour=hour, minute=minute)
-    local_after = datetime.fromtimestamp(after, timezone)
-    for offset in range(3):
-        candidate = _resolved_local(local_after.date() + timedelta(days=offset), wall_time, timezone)
-        epoch = int(candidate.timestamp())
-        if epoch > after:
-            return epoch
-    raise ReminderError("could not calculate next daily reminder")

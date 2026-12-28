@@ -41,8 +41,10 @@ from .sqlite_attention import SQLiteAttention, assessment_json, migrate_attentio
 from .social_topics import DigestTopic
 from .sqlite_briefs import EventBriefs
 from .sqlite_ingest import IngestStore
+from .sqlite_operations import OperationsStore
 from .sqlite_outbox import OutboxStore
 from .sqlite_preferences import SQLitePreferences
+from .sqlite_reminders import ReminderStore
 from .sqlite_social import SQLiteSocial, migrate_social
 from .sqlite_upgrade import upgrade_34
 from .sqlite_weather import SQLiteWeather, migrate_weather
@@ -67,7 +69,6 @@ from .models import (
     Observation,
 )
 from .notifications import NotificationRouter, notification_test_candidate
-from .reminders import ReminderError, ReminderSpec, next_daily_occurrence
 from .source_quality import SourceQualityPolicy, calculate_quality
 from .sqlite_event_workspace import SQLiteEventWorkspace, migrate_event_workspace
 from .util import sanitize_error
@@ -148,15 +149,18 @@ def _digest_message(digest: DigestDocument) -> str:
     return summary + topics
 
 
-class Database(OutboxStore, IngestStore):
-    def __init__(self, path: Path) -> None:
+class Database(ReminderStore, OutboxStore, IngestStore, OperationsStore):
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.notification_router: NotificationRouter | None = None
         self.coverage_model: CoverageModel | None = None
         # Broad headline rules that only advise the attention engine. Empty
         # unless the running service has an engine to take that advice.
         self.gated_rules: frozenset[str] = frozenset()
-        path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
+        if read_only:
+            self._look_only()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
         # Serialize the version read and the complete migration sequence. SQLite
         # serializes individual DDL writes, but without this lock two processes
         # can both observe user_version=0 and race the initial CREATE TABLE script.
@@ -192,6 +196,17 @@ class Database(OutboxStore, IngestStore):
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
+
+    def _look_only(self) -> None:
+        """See the data as it is: nothing is created, upgraded or written."""
+        if not self.path.exists():
+            raise RuntimeError(f"database does not exist: {self.path}")
+        self.connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        self.connection.row_factory = sqlite3.Row
+        version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
+        if version != SCHEMA_VERSION:
+            self.connection.close()
+            raise RuntimeError(f"database schema is {version}, this program reads {SCHEMA_VERSION}; only the engine upgrades it")
 
     def _migrate(self) -> None:
         version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
@@ -2428,453 +2443,6 @@ class Database(OutboxStore, IngestStore):
         except (TypeError, ValueError):
             item["result"] = None
         return item
-
-    def _record_reminder_audit(
-        self,
-        reminder_id: str,
-        action: str,
-        actor: str,
-        now: int,
-        details: Mapping[str, Any] | None = None,
-    ) -> None:
-        self.connection.execute(
-            """
-            INSERT INTO reminder_audit(reminder_id, action, actor, details_json, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                reminder_id,
-                action[:64],
-                actor[:128],
-                json.dumps(dict(details or {}), ensure_ascii=False, sort_keys=True),
-                now,
-            ),
-        )
-
-    @staticmethod
-    def _decode_reminder(row: sqlite3.Row) -> dict[str, Any]:
-        item = dict(row)
-        try:
-            item["tags"] = json.loads(item.pop("tags_json"))
-        except (TypeError, ValueError):
-            item["tags"] = []
-        item["enabled"] = bool(item["enabled"])
-        item["ack_enabled"] = bool(item.get("ack_enabled", 0))
-        item["repeat_interval_seconds"] = (
-            int(item["repeat_interval_seconds"])
-            if item.get("repeat_interval_seconds") is not None else None
-        )
-        item["repeat_max_attempts"] = int(item.get("repeat_max_attempts", 0) or 0)
-        return item
-
-    def get_reminder(self, reminder_id: str) -> dict[str, Any] | None:
-        row = self.connection.execute(
-            """
-            SELECT r.*,
-                (SELECT status FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_status,
-                (SELECT last_error FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_error
-            FROM reminders r WHERE r.id = ?
-            """,
-            (reminder_id,),
-        ).fetchone()
-        return self._decode_reminder(row) if row is not None else None
-
-    def list_reminders(self, limit: int = 500) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
-        rows = self.connection.execute(
-            """
-            SELECT r.*,
-                (SELECT status FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_status,
-                (SELECT last_error FROM alerts a WHERE a.reminder_id = r.id ORDER BY a.id DESC LIMIT 1)
-                    AS last_delivery_error
-            FROM reminders r
-            ORDER BY (r.next_run_at IS NULL), r.next_run_at, r.updated_at DESC, r.id
-            LIMIT ?
-            """,
-            (limit,),
-        )
-        return [self._decode_reminder(row) for row in rows]
-
-    def upsert_reminder(self, reminder: ReminderSpec, actor: str, now: int) -> dict[str, Any]:
-        next_run_at: int | None = None
-        if reminder.enabled:
-            if reminder.schedule_kind == "once":
-                next_run_at = reminder.run_at
-            else:
-                assert reminder.daily_time is not None
-                next_run_at = next_daily_occurrence(reminder.daily_time, reminder.timezone, now)
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            existing = self.connection.execute(
-                "SELECT id FROM reminders WHERE id = ?", (reminder.id,)
-            ).fetchone()
-            cancelled = 0
-            if existing is not None:
-                cancelled = self.connection.execute(
-                    "DELETE FROM alerts WHERE reminder_id = ? AND status = 'pending'",
-                    (reminder.id,),
-                ).rowcount
-                self.connection.execute(
-                    "UPDATE reminder_occurrences SET acknowledged_at = COALESCE(acknowledged_at, ?), next_repeat_at = NULL "
-                    "WHERE reminder_id = ? AND acknowledged_at IS NULL",
-                    (now, reminder.id),
-                )
-                self.connection.execute(
-                    """
-                    UPDATE reminders SET title = ?, message = ?, schedule_kind = ?,
-                        run_at = ?, daily_time = ?, timezone = ?, next_run_at = ?, enabled = ?,
-                        priority = ?, tags_json = ?, ack_enabled = ?, repeat_interval_seconds = ?,
-                        repeat_max_attempts = ?, updated_at = ?, completed_at = NULL
-                    WHERE id = ?
-                    """,
-                    (
-                        reminder.title,
-                        reminder.message,
-                        reminder.schedule_kind,
-                        reminder.run_at,
-                        reminder.daily_time,
-                        reminder.timezone,
-                        next_run_at,
-                        int(reminder.enabled),
-                        reminder.priority,
-                        json.dumps(reminder.tags, ensure_ascii=False),
-                        int(reminder.ack_enabled),
-                        reminder.repeat_interval_seconds,
-                        reminder.repeat_max_attempts,
-                        now,
-                        reminder.id,
-                    ),
-                )
-                action = "update"
-            else:
-                self.connection.execute(
-                    """
-                    INSERT INTO reminders(
-                        id, title, message, schedule_kind, run_at, daily_time, timezone,
-                        next_run_at, enabled, priority, tags_json, created_at, updated_at
-                        , ack_enabled, repeat_interval_seconds, repeat_max_attempts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        reminder.id,
-                        reminder.title,
-                        reminder.message,
-                        reminder.schedule_kind,
-                        reminder.run_at,
-                        reminder.daily_time,
-                        reminder.timezone,
-                        next_run_at,
-                        int(reminder.enabled),
-                        reminder.priority,
-                        json.dumps(reminder.tags, ensure_ascii=False),
-                        now,
-                        now,
-                        int(reminder.ack_enabled),
-                        reminder.repeat_interval_seconds,
-                        reminder.repeat_max_attempts,
-                    ),
-                )
-                action = "create"
-            self._record_reminder_audit(
-                reminder.id,
-                action,
-                actor,
-                now,
-                {"cancelled_pending": int(cancelled)},
-            )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        result = self.get_reminder(reminder.id)
-        assert result is not None
-        return result
-
-    def set_reminder_enabled(
-        self,
-        reminder_id: str,
-        enabled: bool,
-        actor: str,
-        now: int,
-    ) -> dict[str, Any]:
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            row = self.connection.execute(
-                "SELECT * FROM reminders WHERE id = ?", (reminder_id,)
-            ).fetchone()
-            if row is None:
-                raise ReminderError("reminder not found")
-            next_run_at: int | None = None
-            if enabled:
-                if row["schedule_kind"] == "once":
-                    if int(row["run_at"]) <= now:
-                        raise ReminderError("one-time reminder time has passed; edit it before enabling")
-                    next_run_at = int(row["run_at"])
-                else:
-                    next_run_at = next_daily_occurrence(
-                        str(row["daily_time"]), str(row["timezone"]), now
-                    )
-            cancelled = 0
-            if not enabled:
-                cancelled = self.connection.execute(
-                    "DELETE FROM alerts WHERE reminder_id = ? AND status = 'pending'",
-                    (reminder_id,),
-                ).rowcount
-                self.connection.execute(
-                    "UPDATE reminder_occurrences SET acknowledged_at = COALESCE(acknowledged_at, ?), next_repeat_at = NULL "
-                    "WHERE reminder_id = ? AND acknowledged_at IS NULL",
-                    (now, reminder_id),
-                )
-            self.connection.execute(
-                """
-                UPDATE reminders SET enabled = ?, next_run_at = ?, updated_at = ?,
-                    completed_at = CASE WHEN ? THEN NULL ELSE completed_at END
-                WHERE id = ?
-                """,
-                (int(enabled), next_run_at, now, int(enabled), reminder_id),
-            )
-            self._record_reminder_audit(
-                reminder_id,
-                "enable" if enabled else "disable",
-                actor,
-                now,
-                {"cancelled_pending": int(cancelled)},
-            )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        result = self.get_reminder(reminder_id)
-        assert result is not None
-        return result
-
-    def delete_reminder(self, reminder_id: str, actor: str, now: int) -> bool:
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            exists = self.connection.execute(
-                "SELECT 1 FROM reminders WHERE id = ?", (reminder_id,)
-            ).fetchone()
-            if exists is None:
-                self.connection.commit()
-                return False
-            cancelled = self.connection.execute(
-                "DELETE FROM alerts WHERE reminder_id = ? AND status = 'pending'",
-                (reminder_id,),
-            ).rowcount
-            self.connection.execute(
-                "UPDATE reminder_occurrences SET acknowledged_at = COALESCE(acknowledged_at, ?), "
-                "next_repeat_at = NULL WHERE reminder_id = ?",
-                (now, reminder_id),
-            )
-            self._record_reminder_audit(
-                reminder_id,
-                "delete",
-                actor,
-                now,
-                {"cancelled_pending": int(cancelled)},
-            )
-            self.connection.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
-            self.connection.commit()
-            return True
-        except Exception:
-            self.connection.rollback()
-            raise
-
-    def acknowledge_reminder_occurrence(
-        self, occurrence_id: int, actor: str, now: int
-    ) -> dict[str, Any] | None:
-        """Stop durable repeats for one reminder occurrence and audit the action."""
-        if occurrence_id < 1:
-            return None
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            row = self.connection.execute(
-                "SELECT * FROM reminder_occurrences WHERE id = ?", (occurrence_id,)
-            ).fetchone()
-            if row is None:
-                self.connection.commit()
-                return None
-            if row["acknowledged_at"] is None:
-                self.connection.execute(
-                    "UPDATE reminder_occurrences SET acknowledged_at = ?, next_repeat_at = NULL WHERE id = ?",
-                    (now, occurrence_id),
-                )
-                self.connection.execute(
-                    "DELETE FROM alerts WHERE reminder_occurrence_id = ? AND status = 'pending'",
-                    (occurrence_id,),
-                )
-                self._record_reminder_audit(
-                    str(row["reminder_id"]), "acknowledge", actor, now,
-                    {"occurrence_id": occurrence_id},
-                )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        result = self.connection.execute(
-            "SELECT * FROM reminder_occurrences WHERE id = ?", (occurrence_id,)
-        ).fetchone()
-        return dict(result) if result is not None else None
-
-    def get_reminder_occurrence(self, occurrence_id: int) -> dict[str, Any] | None:
-        if occurrence_id < 1:
-            return None
-        row = self.connection.execute(
-            """
-            SELECT o.id, o.reminder_id, o.scheduled_for, o.acknowledged_at,
-                   o.repeat_count, o.next_repeat_at,
-                   o.title, o.message, o.ack_enabled
-            FROM reminder_occurrences AS o
-            WHERE o.id = ?
-            """,
-            (occurrence_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        item = dict(row)
-        item["ack_enabled"] = bool(item["ack_enabled"])
-        return item
-
-    def enqueue_due_reminders(
-        self, now: int, topic: str, limit: int = 100, click_base_url: str = ""
-    ) -> int:
-        limit = max(1, min(int(limit), 1000))
-        queued = 0
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            rows = list(self.connection.execute(
-                """
-                SELECT * FROM reminders
-                WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
-                ORDER BY next_run_at, id
-                LIMIT ?
-                """,
-                (now, limit),
-            ))
-            for row in rows:
-                scheduled_for = int(row["next_run_at"])
-                self.connection.execute(
-                    """
-                    INSERT OR IGNORE INTO reminder_occurrences(
-                        reminder_id, title, message, ack_enabled,
-                        scheduled_for, next_repeat_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        row["id"],
-                        row["title"],
-                        row["message"],
-                        row["ack_enabled"],
-                        scheduled_for,
-                        None,
-                        now,
-                    ),
-                )
-                occurrence = self.connection.execute(
-                    "SELECT id FROM reminder_occurrences WHERE reminder_id = ? AND scheduled_for = ?",
-                    (row["id"], scheduled_for),
-                ).fetchone()
-                assert occurrence is not None
-                occurrence_id = int(occurrence["id"])
-                candidate = AlertCandidate(
-                    rule_id="reminder.manual", category="reminders",
-                    dedupe_key=f"reminder:{row['id']}:{scheduled_for}",
-                    title=str(row["title"]),
-                    message=str(row["message"]),
-                    priority=int(row["priority"]),
-                    tags=tuple(json.loads(row["tags_json"])),
-                    click_url=(
-                        f"{click_base_url.rstrip('/')}/#/reminders?occurrence={occurrence_id}"
-                        if click_base_url else ""
-                    ),
-                    topic=topic,
-                    confidence=1.0,
-                    evidence=(f"scheduled_for:{scheduled_for}",),
-                )
-                queued += int(self._insert_alert(
-                    candidate, None, now, reminder_id=str(row["id"]),
-                    reminder_occurrence_id=occurrence_id,
-                ))
-                if row["schedule_kind"] == "once":
-                    self.connection.execute(
-                        """
-                        UPDATE reminders SET enabled = 0, next_run_at = NULL,
-                            last_enqueued_at = ?, completed_at = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (now, now, now, row["id"]),
-                    )
-                else:
-                    next_run_at = next_daily_occurrence(
-                        str(row["daily_time"]), str(row["timezone"]), now
-                    )
-                    self.connection.execute(
-                        """
-                        UPDATE reminders SET next_run_at = ?, last_enqueued_at = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (next_run_at, now, now, row["id"]),
-                    )
-            repeat_rows = list(self.connection.execute(
-                """
-                SELECT o.*, r.title, r.message, r.priority, r.tags_json,
-                       r.repeat_interval_seconds, r.repeat_max_attempts, r.ack_enabled
-                FROM reminder_occurrences AS o
-                JOIN reminders AS r ON r.id = o.reminder_id
-                WHERE r.ack_enabled = 1 AND o.acknowledged_at IS NULL
-                  AND o.next_repeat_at IS NOT NULL AND o.next_repeat_at <= ?
-                ORDER BY o.next_repeat_at, o.id
-                LIMIT ?
-                """,
-                (now, limit),
-            ))
-            for occurrence in repeat_rows:
-                repeat_count = int(occurrence["repeat_count"]) + 1
-                maximum = int(occurrence["repeat_max_attempts"] or 0)
-                if maximum and repeat_count > maximum:
-                    self.connection.execute(
-                        "UPDATE reminder_occurrences SET next_repeat_at = NULL WHERE id = ?",
-                        (occurrence["id"],),
-                    )
-                    continue
-                scheduled_for = int(occurrence["scheduled_for"])
-                candidate = AlertCandidate(
-                    rule_id="reminder.manual.repeat", category="reminders",
-                    dedupe_key=f"reminder:{occurrence['reminder_id']}:{scheduled_for}:r{repeat_count}",
-                    title=str(occurrence["title"]),
-                    message=str(occurrence["message"]),
-                    priority=int(occurrence["priority"]),
-                    tags=tuple(json.loads(occurrence["tags_json"])),
-                    click_url=(
-                        f"{click_base_url.rstrip('/')}/#/reminders?occurrence={occurrence['id']}"
-                        if click_base_url else ""
-                    ),
-                    topic=topic,
-                    confidence=1.0,
-                    evidence=(f"scheduled_for:{scheduled_for}", f"repeat:{repeat_count}"),
-                )
-                inserted = self._insert_alert(
-                    candidate, None, now,
-                    reminder_id=str(occurrence["reminder_id"]),
-                    reminder_occurrence_id=int(occurrence["id"]),
-                )
-                queued += int(inserted)
-                self.connection.execute(
-                    """
-                    UPDATE reminder_occurrences
-                    SET repeat_count = ?, next_repeat_at = NULL
-                    WHERE id = ? AND acknowledged_at IS NULL
-                    """,
-                    (repeat_count, occurrence["id"]),
-                )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        return queued
 
     def list_incidents(self, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 500))
@@ -5742,9 +5310,11 @@ class Database(OutboxStore, IngestStore):
                    c.last_observation_count, c.last_alert_count, c.last_warning,
                    r.kind, r.configured_enabled, r.runtime_status,
                    r.expected_interval_seconds, r.config_revision,
-                   r.registered_at, r.heartbeat_at, r.updated_at AS runtime_updated_at
+                   r.registered_at, r.heartbeat_at, r.updated_at AS runtime_updated_at,
+                   p.started_at AS last_poll_started_at
             FROM collector_state AS c
             LEFT JOIN source_runtime AS r ON r.source_id = c.source_id
+            LEFT JOIN source_polls AS p ON p.source_id = c.source_id
             ORDER BY c.source_id
             """
         )]
@@ -5762,6 +5332,9 @@ class Database(OutboxStore, IngestStore):
             "oldest_pending_age_seconds": max(0, now - int(oldest)) if oldest else 0,
             "retrying": int(self.connection.execute(
                 "SELECT COUNT(*) FROM alerts WHERE status = 'pending' AND attempts > 0"
+            ).fetchone()[0]),
+            "dead_last_day": int(self.connection.execute(
+                "SELECT COUNT(*) FROM alerts WHERE status = 'dead' AND dead_at >= ?", (now - 86400,)
             ).fetchone()[0]),
         }
         observations = int(self.connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0])
@@ -5845,6 +5418,7 @@ class Database(OutboxStore, IngestStore):
             "desired_revision": revisions[0]["revision"] if revisions else None,
             "engine": engine,
             "runtime": engine,
+            "loops": self.loop_health(),
             "sources": sources,
         }
 
