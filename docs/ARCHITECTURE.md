@@ -12,7 +12,7 @@ another database at some thousands of reports a day.
 
 ```text
 sources ─► collector ─► ingest ─► reports ─► headline grading (model) ─┐
- 109        bounded      dedupe,    one row     every headline, before  │
+  115       bounded      dedupe,    one row     every headline, before  │
             transport    revisions  per item    anything can drop it    ▼
                                                           events: same thing, one entry
 hot lists ─► why people care ─► topics page, digest       (words, then a model for the unsure)
