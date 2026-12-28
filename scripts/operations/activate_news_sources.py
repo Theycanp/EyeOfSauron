@@ -12,7 +12,7 @@ from argus.admin import ManagedConfigStore
 from argus.config import load_config, parse_source_config
 from argus.database import Database
 from argus.models import SourceState
-from argus.news_rollout import plan_audit, plan_coverage
+from argus.news_rollout import plan_audit, plan_coverage, plan_finance
 
 
 def main() -> None:
@@ -24,6 +24,7 @@ def main() -> None:
     mode.add_argument("--coverage", action="store_true", help="broad coverage reviewed in December 2026")
     mode.add_argument("--audit", action="store_true",
                       help="audit of 2026-12-28: retire JMA, add market moves, watch backup, certificate and failed units")
+    mode.add_argument("--finance", action="store_true", help="sources for the markets, December 2026; drops the load limits of the server check")
     parser.add_argument("--skip-failing", action="store_true",
                         help="leave out additions that cannot be read now instead of refusing the whole rollout")
     args = parser.parse_args()
@@ -42,6 +43,8 @@ def main() -> None:
             planned, changes = plan_audit(
                 current, state_directory=str(base.service.database_path.parent), console_host=console.netloc,
                 taken=frozenset(source.id for source in base.sources))
+        elif args.finance:
+            planned, changes = plan_finance(current, taken=frozenset(source.id for source in base.sources))
         else:
             planned, changes = plan_coverage(current, base.sources)
         additions = changes["added"]
@@ -92,6 +95,7 @@ def main() -> None:
         )
         revision = store.write(planned, actor="operations:news-rollout",
                                reason=("findings of the audit of 2026-12-28: JMA retired, market moves, server checks" if args.audit else
+                                       "sources for rates, bonds, policy and the largest companies" if args.finance else
                                        "broaden news coverage after the December 2026 source review"),
                                expected_revision=args.expect_revision)
         print(f"activated configuration revision {revision}; verify daemon acknowledgement and source baselines")

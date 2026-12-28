@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from argus.config import parse_source_config
 from argus.news_catalog import NEWS_SOURCE_CATALOG
-from argus.news_rollout import AUDIT_ADDITIONS, plan_audit
+from argus.news_rollout import AUDIT_ADDITIONS, FINANCE_ADDITIONS, plan_audit, plan_finance
 from argus.official_list import _READERS, OfficialListCollector
 from argus.provider_validation import INDEX_FORMATS
 from argus.rss import FeedError
@@ -93,6 +93,16 @@ class NewsroomListTests(unittest.TestCase):
         again, changes = plan_audit(planned)
         self.assertEqual([], changes["added"])
         self.assertEqual(planned, again)
+
+    def test_the_finance_rollout_adds_sources_once_and_forgets_the_load_limits(self) -> None:
+        current = {"sources": [{"id": "server", "kind": "host", "settings": {"load1": 6.0, "load_sustain_seconds": 1800, "paths": ["/"]}}], "rules": []}
+        planned, changes = plan_finance(current)
+        self.assertEqual({f"{entry}_{feed}" for entry, feed, _ in FINANCE_ADDITIONS}, {item["id"] for item in changes["added"] if item["kind"] != "agenda"})
+        self.assertEqual({"paths": ["/"]}, planned["sources"][0]["settings"])
+        for source in changes["added"]:
+            self.assertTrue(parse_source_config(source).enabled)
+        again, changes = plan_finance(planned)
+        self.assertEqual((planned, [], []), (again, changes["added"], changes["host"]))
 
 
 if __name__ == "__main__":

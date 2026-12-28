@@ -161,7 +161,7 @@ Europe, The Times of Israel, Al Arabiya, Arab News, IMF, OPEC, NHC and China Cus
 `activate_news_sources.py --audit` applies the configuration part (idempotent, operator
 choices are kept): JMA retired; freshness limits for the feeds that had none; the source
 `market_quotes` with its rule `market_moves`; the server checks for backup, certificate,
-failed units and a half-hour patience for load.
+and failed units.
 
 **One item, one decision.** `sqlite_ingest.py` sorts every listed item before it takes the
 write lock: *new*, *revised*, *seen* or *too old*.
@@ -197,6 +197,26 @@ from five years of daily closes; the table is in the module.
 
 Removed from the catalogue because they never worked for this collector: WHO headquarters
 (stopped in February 2026), the Australian Prime Minister (403) and UN OCHA (406).
+
+## 2026-12-28: the markets
+
+The owner follows the world's markets and wants the most important only: rates, bonds,
+policy and its tools, macro figures, the mood, and companies of the largest size.
+`activate_news_sources.py --finance` adds, idempotently:
+
+| Source | Every | What it is for |
+|---|---|---|
+| 华尔街见闻 重要快讯 (`wscn_flash`) | 2 min | the fastest Chinese desk. Its editors grade each flash; only grades 2 and 3 are kept, about 40 of 280 a day. All figures of one release (same minute, same country) become one report, sent once the minute is 90 seconds old |
+| CNBC Economy; FT Markets, Companies | 5 min | policy and markets from desks that explain |
+| 香港电台 财经; SCMP Business | 5, 10 min | the Hong Kong side |
+| 香港交易所; 香港证监会 | 15 min | first-hand rules of the Hong Kong market |
+
+Looked at and left out: Sina's 7×24 list and 10jqka (ungraded, a thousand lines a day,
+mostly answers of small companies to investors), 财联社 (needs a signed request), Jin10
+(needs a key of its app), the U.S. Bureau of Labor Statistics (refuses automated readers
+after the first request; the flashes carry its figures with the expectation beside them),
+CSRC (its public list has stood still since 2021), Eastmoney quotes (closed by robots.txt),
+Yahoo, Investing.com and MarketBeat (gone, or stock tips).
 
 ## 2026-09-15 additions
 

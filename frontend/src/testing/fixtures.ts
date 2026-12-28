@@ -1,6 +1,6 @@
 import { weatherStatus } from '../features/weather/weatherFixture'
 import type {
-  AlertDetailResponse, ConfigResponse, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
+  AlertDetailResponse, ConfigResponse, DigestDetail, DigestNote, DigestPage, EventDetail, ManagedSource, Message, MessagePage, NewsCatalogEntry, NewsEvent, NewsSection, OpenOccurrence, Reminder, ReminderPreview, SocialSnapshot,
   SourceReport, StatusResponse, TodayResponse,
 } from '../shared/types'
 

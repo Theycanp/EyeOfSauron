@@ -89,7 +89,8 @@ fetched once from the provider's history.
 - An official warning the user was told replaces our own messages about the same kind of
   weather, if it is at least as serious. Lightning does not stand for a rainstorm.
 - Before the morning message only severe weather of the day itself is told.
-- Quiet hours (23:00–07:00) are one setting for all of EOS (`sqlite_preferences.py`): early and same-day messages wait, light rain and blue
+- Messages about tomorrow and later wait for the morning (23:00–07:00); nothing is lost by it. Everything else rings at night as by day.
+- Silent nights are one switch for all of EOS (`sqlite_preferences.py`), **off** until the owner turns it on. Then same-day messages wait, light rain and blue
   warnings arrive without sound, heavy rain, snow and yellow or higher warnings ring.
 - A weak radar echo that fewer than a quarter of the models support is ignored.
 - Disappearance from the list of warnings is not a cancellation.

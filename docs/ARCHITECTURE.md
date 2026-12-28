@@ -40,7 +40,8 @@ weather, reminders, server checks ─────────┐          review
    candidates against what the reader already knows (`event_judge.py`): how grave, proven or
    claimed, what is new, worth waking somebody. The policy has the last word.
 6. **Deliver.** A message waits in the outbox until it is sent or no longer of use
-   (`delivery.py`). News is silent at night unless grave; the morning names it once.
+   (`delivery.py`). Nights ring like days unless the owner switches
+   silent nights on; then only grave news does, and the morning names the rest once.
 7. **Summarise.** At 20:00 the day's events are ranked, one entry per storyline, and a model
    writes the overview (`digest*.py`).
 
