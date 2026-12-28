@@ -39,7 +39,8 @@ refuses a database newer than the running code.
 quiet hours, reminder rules, source records, market prices and the service's own health, and
 empties tables nothing uses any more without dropping them. Going back to schema 33 needs
 `scripts/operations/downgrade_audit_schema.py` with both services stopped; v0.32
-then runs as before, with the emptied tables empty. Older steps, newest first:
+then runs as before, with the emptied tables empty. Roll the configuration back to a
+revision without the `quotes` source first: v0.32 does not know that kind and would not start. Older steps, newest first:
 
 | Schema | Added | Way back |
 |---|---|---|
