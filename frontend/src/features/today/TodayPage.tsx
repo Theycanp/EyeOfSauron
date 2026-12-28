@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { AlertTriangle, BellRing, ChevronRight, CloudSun, FileText, Flame, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, BellRing, ChevronRight, CloudSun, FileText, Flame, LineChart, Newspaper, Plus, Send, type LucideIcon } from 'lucide-react'
 import type { TodayEvent, TodayResponse } from '../../shared/types'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
@@ -51,12 +51,22 @@ function TodayContent({ today }: { today: TodayResponse }) {
     {today.social.length > 0 && <Section area="social" title="社会热点" icon={Flame} href={hrefTo('social')} all="全部热点">
       <ul className="read-list">{today.social.map((topic) => <li key={topic.key}><Link className="read-row" href={hrefTo('social')}><strong>{topic.title}</strong>{topic.reason && <p>{topic.reason}</p>}</Link></li>)}</ul>
     </Section>}
+    {today.markets.length > 0 && <section className="today-section" aria-label="行情">
+      <header><h2><LineChart size={17} />行情</h2></header>
+      <ul className="market-strip">{today.markets.map((item) => <li key={item.name} className={item.unusual ? 'unusual' : undefined}>
+        <span>{item.name}</span><strong>{price(item.price)}</strong><small>{item.change > 0 ? '+' : ''}{item.change.toFixed(2)}%</small></li>)}</ul>
+    </section>}
     <Section area="reminders" title="提醒" icon={BellRing} href={hrefTo('reminders')} all="管理">
       {today.reminders.length > 0 && <ul className="read-list">{today.reminders.map((reminder) => <li key={reminder.id}><Link className="read-row one-line" href={hrefTo('reminders')}><strong>{reminder.title}</strong><time>{shortTime(reminder.next_at)}</time></Link></li>)}</ul>}
       <Link className="button subtle today-new-reminder" href={hrefTo('reminders', null, { new: 1 })}><Plus size={17} />新建提醒</Link>
     </Section>
     </div>
   </div></>
+}
+
+/** Five figures are enough to recognise a price. */
+function price(value: number): string {
+  return value.toLocaleString('zh-CN', { maximumFractionDigits: value >= 1000 ? 0 : value >= 100 ? 1 : value >= 10 ? 2 : 4 })
 }
 
 function EventRow({ event }: { event: TodayEvent }) {

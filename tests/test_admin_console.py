@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from argus.ai_gateway import GATEWAY_SCOPE
 from argus.attention import AttentionReport, AttentionSettings, EventJudgement, decide_attention
 from argus.digest import DigestCluster, DigestDocument
-from argus.models import AlertCandidate, HotEntry
+from argus.models import AlertCandidate, HotEntry, Quote
 from argus.reminders import parse_reminder
 from argus.social_topics import SocialVerdict
 
@@ -197,8 +197,12 @@ class PageTests(ConsoleTestCase):
         for title, delay in (("定时提醒", 600), ("开会", 1200)):
             self.database.upsert_reminder(parse_reminder({
                 "title": title, "message": "选课\n第二行", "schedule_kind": "after", "delay_seconds": delay, "timezone": "UTC"}, self.now), "owner", self.now)
+        self.change("INSERT OR IGNORE INTO source_runtime(source_id,kind,configured_enabled,runtime_status,expected_interval_seconds,registered_at,updated_at) "
+                    "VALUES('quotes','quotes',1,'active',300,0,0)")
+        with self.database.unit_of_work():
+            self.database.markets.record("quotes", [Quote("sh000001", "上证指数", 3300.0, -5.7, self.now, 3.0)], self.now)
         payload = self.get("/api/today")
-        self.assertEqual({"generated_at", "weather", "pushes", "events", "social", "digest", "reminders", "problems"}, set(payload))
+        self.assertEqual({"generated_at", "weather", "pushes", "events", "social", "markets", "digest", "reminders", "problems"}, set(payload))
         event, other = payload["events"]
         self.assertEqual({"event_key", "headline", "original", "reason", "importance", "section", "publishers", "last_at", "pushed"}, set(event))
         self.assertEqual(("rates", "美联储加息 50 个基点", "利率决定影响全球资金", 5, "news", True),
@@ -209,6 +213,7 @@ class PageTests(ConsoleTestCase):
         self.assertEqual((5, "第 1 条"), (len(payload["digest"]["headlines"]), payload["digest"]["headlines"][0]))
         self.assertEqual({"digest_key", "date", "title", "headlines"}, set(payload["digest"]))
         self.assertEqual(["选课", "开会"], [item["title"] for item in payload["reminders"]])
+        self.assertEqual([{"name": "上证指数", "price": 3300.0, "change": -5.7, "unusual": True}], payload["markets"])
         self.assertIsNone(payload["weather"])
 
     def test_today_shows_the_weather_message_only_while_it_is_fresh(self) -> None:

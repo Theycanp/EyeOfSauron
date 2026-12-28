@@ -360,6 +360,9 @@ def today_payload(database: Any, queries: ConsoleQueries, managed: Mapping[str, 
         "pushes": [message_payload(row) for row in queries.recent_pushes(day)],
         "events": today_events(queries.considered_events(day)),
         "social": [{"key": str(item.topic_id), "title": item.title, "reason": item.reason, "heat": item.heat} for item in topics[:3]],
+        # A price that stood still for days is a closed exchange, unless the reading itself is old.
+        "markets": [{"name": item["name"], "price": item["price"], "change": item["change_percent"], "unusual": item["unusual"]}
+                    for item in database.markets.latest() if now - item["fetched_at"] < 6 * 3600],
         "digest": None if latest is None else {name: latest[name] for name in ("digest_key", "date", "title", "headlines")},
         # Every reminder of the quick form has the same title; what it is about is in its text.
         "reminders": [{"id": item["id"], "next_at": item["next_run_at"],

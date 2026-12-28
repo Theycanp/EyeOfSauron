@@ -55,6 +55,7 @@ export function today(now: number, change: Partial<TodayResponse> = {}): TodayRe
       { key: 3, title: '一名外籍厨师下班途中遇害', reason: '个案背后是移民劳动者的安全处境。', heat: 48 },
     ],
     digest: { digest_key: 'daily:2026-12-27', date: '2026-12-27', title: '每日情报摘要', headlines: ['利雅得遭导弹袭击', '规模以上工业企业利润增长 14.8%', 'SK 海力士提前量产 HBM4E', '欧盟通过新的移民规则', '黎巴嫩旅行建议更新'] },
+    markets: [{ name: '上证指数', price: 3354.36, change: -3.21, unusual: true }, { name: '美元兑人民币', price: 6.6841, change: 0.05, unusual: false }],
     reminders: [{ id: 'rem_1', title: '交供暖费', next_at: now + 20 * HOUR }],
     problems: [], ...change,
   }

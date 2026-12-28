@@ -25,6 +25,14 @@ describe('TodayPage', () => {
     expect(within(await section('提醒')).getByRole('link', { name: '新建提醒' })).toHaveAttribute('href', '/#/reminders?new=1')
   })
 
+  it('shows a few prices and marks an unusual move', async () => {
+    show(today(now))
+    const items = within(await screen.findByRole('region', { name: '行情' })).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual(['上证指数3,354-3.21%', '美元兑人民币6.6841+0.05%'])
+    expect(items[0]).toHaveClass('unusual')
+    expect(items[1]).not.toHaveClass('unusual')
+  })
+
   it('mentions the system only when something needs a hand', async () => {
     const { unmount } = show(today(now))
     await section('推送给你的')
@@ -37,9 +45,10 @@ describe('TodayPage', () => {
   })
 
   it('reads well on a day when nothing happened', async () => {
-    show(today(now, { weather: null, pushes: [], events: [], social: [], digest: null, reminders: [] }))
+    show(today(now, { weather: null, pushes: [], events: [], social: [], digest: null, markets: [], reminders: [] }))
     expect(await screen.findByText('过去 24 小时没有需要打断你的事。')).toBeVisible()
     expect(screen.getByText('今天还没有其他重要的事。')).toBeVisible()
     expect(screen.queryByRole('region', { name: '日报' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '行情' })).not.toBeInTheDocument()
   })
 })

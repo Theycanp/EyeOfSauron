@@ -232,6 +232,11 @@ section:first-child > .day-heading, .page-stack .day-heading { margin-top: 0; }
 .today-section h2 svg { color: var(--accent); }
 .today-section > :is(.read-list, .today-digest-row, .quiet-note) { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
 .today-section > .quiet-note { padding: 13px 16px; }
+.market-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 1px; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); background: var(--border); box-shadow: var(--shadow-sm); overflow: hidden; }
+.market-strip li { display: grid; gap: 1px; padding: 9px 12px; background: var(--surface); font-variant-numeric: tabular-nums; }
+.market-strip :is(span, small) { color: var(--text-soft); font-size: 13px; }
+.market-strip strong { font-size: 15px; font-weight: 600; }
+.market-strip .unusual small { color: var(--accent); font-weight: 650; }
 .today-new-reminder { width: 100%; margin-top: 8px; }
 .today-weather-card { display: flex; align-items: center; gap: 13px; padding: 13px 16px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); background: linear-gradient(125deg, var(--accent-soft), var(--surface) 65%); text-decoration: none; }
 .today-weather-card > div { min-width: 0; flex: 1; display: grid; gap: 2px; }

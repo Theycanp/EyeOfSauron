@@ -1003,6 +1003,7 @@ export interface TodayResponse {
   pushes: Message[]
   events: TodayEvent[]
   social: Array<{ key: string | number; title: string; reason: string; heat: number }>
+  markets: Array<{ name: string; price: number; change: number; unusual: boolean }>
   digest: { digest_key: string; date: string; title: string; headlines: string[] } | null
   reminders: Array<{ id: string; title: string; next_at: number }>
   problems: ConsoleProblem[]
