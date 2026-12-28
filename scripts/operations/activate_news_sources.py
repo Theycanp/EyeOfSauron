@@ -1,4 +1,4 @@
-"""Preview, probe and explicitly activate the reviewed official news rollout."""
+"""Preview, probe and explicitly activate the broad news coverage reviewed in December 2026."""
 from __future__ import annotations
 
 import argparse
@@ -11,13 +11,7 @@ from argus.admin import ManagedConfigStore
 from argus.config import load_config, parse_source_config
 from argus.database import Database
 from argus.models import SourceState
-from argus.news_rollout import (
-    plan_coverage,
-    plan_disaster_signal_policy,
-    plan_event_metadata,
-    plan_official_news,
-)
-from argus.runtime_rollout import plan_runtime_audit
+from argus.news_rollout import plan_coverage
 
 
 def main() -> None:
@@ -25,14 +19,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--expect-revision", type=int, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--runtime-audit", action="store_true", help="apply the reviewed v0.15 runtime fixes")
-    mode.add_argument("--event-metadata", action="store_true", help="fill missing legacy Fed source metadata")
-    mode.add_argument(
-        "--disaster-signal-policy", action="store_true",
-        help="retain only globally significant JMA evidence while preserving global alerts",
-    )
-    mode.add_argument("--coverage", action="store_true", help="broad coverage reviewed in December 2026")
+    parser.add_argument("--coverage", action="store_true", required=True, help="the only rollout this script still knows")
     parser.add_argument("--skip-failing", action="store_true",
                         help="leave out additions that cannot be read now instead of refusing the whole rollout")
     args = parser.parse_args()
@@ -46,17 +33,9 @@ def main() -> None:
         if revision != args.expect_revision:
             parser.error(f"configuration changed: expected {args.expect_revision}, found {revision}")
         current = active["payload"] if active else {}
-        if args.disaster_signal_policy:
-            planned, additions = plan_disaster_signal_policy(current)
-        elif args.event_metadata:
-            planned, additions = plan_event_metadata(current)
-        elif args.coverage:
-            planned, changes = plan_coverage(current, base.sources)
-            additions = changes["added"]
-            print(json.dumps({name: changes[name] for name in ("faster", "retired")}, ensure_ascii=False), flush=True)
-        else:
-            planned, additions = (plan_runtime_audit(current) if args.runtime_audit
-                                  else plan_official_news(current, base.sources))
+        planned, changes = plan_coverage(current, base.sources)
+        additions = changes["added"]
+        print(json.dumps({name: changes[name] for name in ("faster", "retired")}, ensure_ascii=False), flush=True)
         config = load_config(args.config, managed_override=planned)
         print(json.dumps({"revision": revision, "additions": [item["id"] for item in additions],
                           "enabled_after": sum(s.enabled for s in config.sources)}, ensure_ascii=False), flush=True)
@@ -101,19 +80,8 @@ def main() -> None:
             {source.id for source in base.sources}, {rule.id for rule in base.rules}, database,
         )
         revision = store.write(planned, actor="operations:news-rollout",
-                               reason=("reduce JMA to low-frequency globally significant evidence"
-                                       if args.disaster_signal_policy else
-                                       "fill legacy Fed source metadata" if args.event_metadata else
-                                       "broaden news coverage after the December 2026 source review" if args.coverage else
-                                       "runtime audit: host monitoring, API digest, official sources and JMA correction"
-                                       if args.runtime_audit else "activate user-requested CN/JP/US/international official sources"),
+                               reason="broaden news coverage after the December 2026 source review",
                                expected_revision=args.expect_revision)
-        if args.runtime_audit:
-            repaired = database.backfill_default_topics({
-                source.id: str(source.settings.get("topic", "general"))
-                for source in config.sources
-            })
-            print(f"repaired default topics on {repaired} existing observations")
         print(f"activated configuration revision {revision}; verify daemon acknowledgement and source baselines")
     finally:
         database.close()

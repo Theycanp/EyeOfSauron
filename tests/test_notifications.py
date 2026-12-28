@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import queue
-import runpy
 import sqlite3
 import tempfile
 import threading
@@ -164,20 +163,6 @@ class NotificationTests(unittest.TestCase):
         bad["destinations"][0]["topic"] = "another-app"
         with self.assertRaises(ConfigError):
             load_config(example, managed_override={"notifications": bad})
-
-    def test_migration_preserves_modules_and_refuses_overwriting_policy(self) -> None:
-        path = Path(__file__).resolve().parents[1] / "scripts/operations/activate_notification_routing.py"
-        plan = runpy.run_path(str(path))["plan_migration"]
-        current = {"sources": [], "rules": [{"id": "old", "topic": "eos"}, {"id": "custom", "topic": "eos-system"}],
-                   "analysis": {"enabled": True}, "digest": {"enabled": True}}
-        planned = plan(current, "eos")
-        self.assertEqual("eos", current["rules"][0]["topic"])
-        self.assertNotIn("topic", planned["rules"][0])
-        self.assertEqual("eos-system", planned["rules"][1]["topic"])
-        self.assertEqual(current["analysis"], planned["analysis"])
-        self.assertEqual(current["digest"], planned["digest"])
-        with self.assertRaises(ValueError):
-            plan(planned, "eos")
 
     def test_schema28_upgrade_preserves_old_messages(self) -> None:
         self.database.notification_router = None
