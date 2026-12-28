@@ -440,6 +440,20 @@ class AttentionEngineTests(EngineFixture):
         self.assertEqual(("hold", 1), (held[0], held[1]))
         self.assertIn("可能和已推送的是同一件事", held[2])
 
+    def test_a_headline_close_to_a_pushed_event_waits_even_inside_another_event(self) -> None:
+        """The oil headline came as part of an event about talks with Iran, which was not like the strike at all."""
+        self.enable_review()
+        self.engine.judge = _Judge(None, resting=True)
+        for step, publisher in enumerate(("FT", "Bloomberg", "CNA", "BBC")):
+            self.arrive("Turkey declares war on Greece, troops cross border", publisher, at=NOW + step)
+        self.assertEqual(1, self.run_once(NOW + 4))
+        pending = self.engine._pending(self.alerts()[0]["event_key"], NOW + 600, AttentionSettings())
+        assert pending is not None
+        twin = replace(pending, event_key="another", previous=None, recent=(), printed_at=None)
+        self.assertEqual("hold", self.engine._decide(twin, NOW + 600, AttentionSettings(), None, unreviewed=True).outcome)
+        far = replace(twin, reports=tuple(replace(item, title="Earthquake of magnitude 8.4 kills 900 in Chile", summary="", casualties=900) for item in twin.reports))
+        self.assertEqual("push", self.engine._decide(far, NOW + 600, AttentionSettings(), None, unreviewed=True).outcome)
+
     def test_a_review_for_the_digest_knows_what_was_pushed(self) -> None:
         self.enable_review()
         self.engine.judge = _Judge(EventJudgement(5, True, "美国袭击古巴", "美古直接交火"))

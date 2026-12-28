@@ -15,6 +15,7 @@ from .attention import (
     UNREVIEWED, AttentionDecision, AttentionReport, AttentionSettings, EventJudgement, RecentPush, attention_message,
     decide_attention, reported_tolls, with_similarity,
 )
+from .event_linker import LinkCandidate
 from .event_judge import JUDGE_PROMPT, EventJudge, JudgeCandidate, ToldItem
 from .sqlite_attention import SQLiteAttention, StoredJudgement
 from .util import now_epoch, sanitize_error
@@ -40,6 +41,8 @@ DIGEST_REVIEW_BATCH = 20
 
 class EventSimilarityIndex(Protocol):
     def event_similarity(self, event_key: str, others: Sequence[str]) -> Mapping[str, float]: ...
+
+    def nominate(self, title: str, detail: str, at: int, *, floor: float, limit: int) -> Sequence[LinkCandidate]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,10 +137,17 @@ class AttentionEngine:
             previous = self.repository.last_push(same) or self.repository.direct_alert(same, now - TOLD_SECONDS)
         decision = decide_attention(pending.reports, now=now, settings=settings, recent_pushes=pending.recent,
                                     previous_push=previous, judgement=judgement, printed_at=pending.printed_at)
-        if unreviewed and decision.outcome == "push" and previous is None and _close_push(pending, now - TOLD_SECONDS):
+        if unreviewed and decision.outcome == "push" and previous is None and (
+                _close_push(pending, now - TOLD_SECONDS) or self._told_in_other_words(decision.headline, now)):
             # Perhaps what was just told, in other words or another language. It waits for one who can read both.
             return replace(decision, outcome="hold", priority=None, reasons=(*decision.reasons, "可能和已推送的是同一件事"))
         return decision
+
+    def _told_in_other_words(self, headline: AttentionReport, now: int) -> bool:
+        """Whether this one headline is close to an event that was pushed; an event may have
+        gathered reports of another matter that hide the likeness."""
+        told = {push.event_key for push in self.repository.list_recent_pushes(now - TOLD_SECONDS)}
+        return any(item.event_key in told for item in self.similarity.nominate(headline.title, headline.summary, now, floor=RELATED, limit=12))
 
     async def review(self, events: Mapping[str, Sequence[AttentionReport]], *, purpose: str, now: int) -> Mapping[str, EventJudgement]:
         """One bounded question; any failure leaves the rules in charge."""

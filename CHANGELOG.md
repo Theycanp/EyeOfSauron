@@ -5,6 +5,17 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-28
+
+### Fixed
+
+- A headline about a market move no longer weighs like the event it names as the reason: “oil
+  edges up as U.S. strike on Cuba adds risk” is news about oil.
+- While no model answers, the headline itself is compared with what was pushed, not only the
+  event it was filed under.
+- The greatest stories of a day are joined too. A limit of 120 reports kept the strike on Cuba
+  in three pieces although the model had called them one event.
+
 ## [0.38.1] - 2026-12-28
 
 ### Fixed

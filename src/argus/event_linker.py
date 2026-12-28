@@ -28,7 +28,9 @@ GROWN = "linked_events"
 ACTOR = "ai"
 MAX_CANDIDATES = 10
 BATCH = 12
-MAX_REPORTS = 120
+# Only what the model called one event is joined, so this is a last guard against a chain of
+# mistakes. At 120 the greatest stories of a day stayed in pieces: the strike on Cuba in three.
+MAX_REPORTS = 400
 # Push decisions wait for this pass, so it stays short; a backlog takes several.
 EVENTS_PER_PASS = 24
 # The whole list of the day: how often, how far back and how many of the best.
