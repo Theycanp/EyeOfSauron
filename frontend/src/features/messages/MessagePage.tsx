@@ -3,7 +3,7 @@ import { ChevronRight, CloudSun, ExternalLink, FileText, Radar } from 'lucide-re
 import type { AlertDetailResponse, ContentFetchState } from '../../shared/types'
 import { useConsole } from '../../shared/console'
 import { useResource } from '../../shared/resource'
-import { hrefTo, localHref } from '../../shared/routes'
+import { hrefTo, localHref, parseRoute, type PageId } from '../../shared/routes'
 import { shortTime } from '../../shared/time'
 import { Link } from '../../shared/ui/Link'
 import { ResourceView } from '../../shared/ui/ResourceView'
@@ -35,12 +35,14 @@ function MessageReader({ detail, onVerdict }: { detail: AlertDetailResponse; onV
   </article>
 }
 
+const leads: Partial<Record<PageId, string>> = { digests: '打开这期日报', reminders: '打开这条提醒' }
+
 /** Where a message that is no news leads: the source that broke, the digest, the reminder. */
 function Onward({ detail: { alert, incident } }: { detail: AlertDetailResponse }) {
   const source = alert.rule_id?.startsWith('system.source') ? incident?.source_ids?.[0] : undefined
   if (source) return <Link className="button subtle wide" href={hrefTo('sources', null, { source })}><Radar size={17} />看这个来源的情况</Link>
   const inside = localHref(alert.source_url, '')
-  if (inside && inside !== '/') return <Link className="button subtle wide" href={inside}>打开相关页面<ChevronRight size={17} /></Link>
+  if (inside && inside !== '/') return <Link className="button subtle wide" href={inside}>{leads[parseRoute(inside).page] || '打开相关页面'}<ChevronRight size={17} /></Link>
   return null
 }
 

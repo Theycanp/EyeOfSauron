@@ -53,7 +53,7 @@ describe('the page behind a notification', () => {
   it('leads from a digest or a reminder to what it is about, but never to a foreign address', async () => {
     const plain = { ...sourceAlert(now), incident: null }
     open({ ...plain, alert: { ...plain.alert, rule_id: 'digest.daily', source_url: `${window.location.origin}/digests/daily%3A2026-12-27` } })
-    expect(await screen.findByRole('link', { name: '打开相关页面' })).toHaveAttribute('href', '/digests/daily%3A2026-12-27')
+    expect(await screen.findByRole('link', { name: '打开这期日报' })).toHaveAttribute('href', '/digests/daily%3A2026-12-27')
   })
 
   it.each([['attention.morning', 'news', '昨夜要闻：利雅得遭导弹袭击 等 2 条'], ['system.absence', 'system', 'EOS 停了 3 小时，刚恢复'], ['system.channel_recovery', 'system', '通知中断了 2 小时，已恢复'], ['digest.late', 'system', '今天的日报还没有写出来']])('shows title and message of %s and nothing it does not have', async (rule, category, title) => {

@@ -40,8 +40,8 @@ function Installation() {
     <p><strong>苹果（Safari）：</strong>点下面的分享按钮，选“添加到主屏幕”。</p></>}</Card>
 }
 
-/** Settings are saved whole, so everything this page does not show is sent back unchanged. */
-function useSection<T extends object>(path: string, saved: T, stored: object, revision: number, reload: () => Promise<boolean>): { draft: Draft<T>; value: T; edit: (patch: Partial<T>) => void; action: ReturnType<typeof useAction>; save: () => void } {
+/** The server keeps every field that is not sent, so only what was changed travels. It wants to hear each time whether the whole is on. */
+function useSection<T extends object>(path: string, saved: T, enabled: boolean, revision: number, reload: () => Promise<boolean>): { draft: Draft<T>; value: T; edit: (patch: Partial<T>) => void; action: ReturnType<typeof useAction>; save: () => void } {
   const { api } = useConsole()
   const draft = useDraft(saved, revision)
   const action = useAction()
@@ -50,7 +50,7 @@ function useSection<T extends object>(path: string, saved: T, stored: object, re
     draft, value, action, edit: (patch) => draft.edit({ ...value, ...patch }),
     save: () => void action.run(async () => {
       const changed = Object.fromEntries(Object.entries(value).filter(([name, now]) => JSON.stringify(now) !== JSON.stringify(saved[name as keyof T])))
-      await api.configMutate(path, 'POST', draft.revision, { enabled: false, ...stored, ...changed })
+      await api.configMutate(path, 'POST', draft.revision, { enabled, ...changed })
       await reload()
       draft.reset()
       return '已保存，几秒内生效'
@@ -79,7 +79,7 @@ function ServerSettings({ config, reload }: { config: ConfigResponse; reload: ()
 interface SectionProps<T> { stored: T; revision: number; locked: boolean; reload: () => Promise<boolean> }
 
 function DigestSettings({ stored, revision, locked, reload }: SectionProps<DigestConfig>) {
-  const { draft, value, edit, action, save } = useSection('/api/digest-config', { ...digestDefaults, ...stored }, stored, revision, reload)
+  const { draft, value, edit, action, save } = useSection('/api/digest-config', { ...digestDefaults, ...stored }, Boolean(stored.enabled), revision, reload)
   return <Card title="日报" icon={FileText}>
     <label className="switch-field"><input type="checkbox" checked={Boolean(value.enabled)} disabled={locked} onChange={(event) => edit({ enabled: event.target.checked })} /><span><strong>每天生成日报</strong></span></label>
     <label className="switch-field"><input type="checkbox" checked={Boolean(value.notify)} disabled={locked || !value.enabled} onChange={(event) => edit({ notify: event.target.checked })} /><span><strong>生成后发到手机</strong></span></label>
@@ -94,7 +94,7 @@ function DigestSettings({ stored, revision, locked, reload }: SectionProps<Diges
 }
 
 function RegionSettings({ stored, revision, locked, reload }: SectionProps<AnalysisConfig>) {
-  const { draft, value, edit, action, save } = useSection('/api/analysis', { region_weights: regionWeights(stored) }, stored, revision, reload)
+  const { draft, value, edit, action, save } = useSection('/api/analysis', { region_weights: regionWeights(stored) }, Boolean(stored.enabled), revision, reload)
   return <Card title="更关心哪里" icon={Globe2} hint="数字越大，那里的事越容易进日报。1 到 5。">
     <div className="weight-grid">{Object.entries(value.region_weights).map(([region, weight]) => <label key={region}><span>{regionLabel(region)}</span><input type="number" min="1" max="5" aria-label={regionLabel(region)} value={weight} disabled={locked} onChange={(event) => edit({ region_weights: { ...value.region_weights, [region]: Number(event.target.value) } })} /></label>)}</div>
     <DraftActions draft={draft} action={action} label="保存地区偏好" locked={locked} onSave={save} />
@@ -104,7 +104,7 @@ function RegionSettings({ stored, revision, locked, reload }: SectionProps<Analy
 function InterfaceSettings({ stored, revision, locked, reload }: SectionProps<AnalysisConfig>) {
   const { draft, value, edit, action, save } = useSection('/api/analysis', {
     enabled: Boolean(stored.enabled), api_enabled: Boolean(stored.api_enabled), api_base_url: stored.api_base_url || '', api_key_env: stored.api_key_env || '', timeout_seconds: stored.timeout_seconds ?? 20,
-  }, stored, revision, reload)
+  }, Boolean(stored.enabled), revision, reload)
   return <Card title="AI 接口" icon={Network}>
     <label className="switch-field"><input type="checkbox" checked={value.enabled && value.api_enabled} disabled={locked} onChange={(event) => edit(event.target.checked ? { enabled: true, api_enabled: true } : { api_enabled: false })} /><span><strong>使用 AI 接口</strong><small>关掉后只用规则判断</small></span></label>
     <label><span>接口地址</span><input type="url" value={value.api_base_url} disabled={locked} onChange={(event) => edit({ api_base_url: event.target.value })} placeholder="https://api.example.com/v1" /></label>

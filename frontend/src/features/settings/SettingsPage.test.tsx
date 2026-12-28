@@ -24,7 +24,7 @@ describe('SettingsPage', () => {
     await userEvent.type(card.getByLabelText('最多等几秒'), '46')
     await userEvent.click(card.getByRole('button', { name: '保存接口设置' }))
     await waitFor(() => expect(configMutate).toHaveBeenCalledOnce())
-    expect(configMutate).toHaveBeenCalledWith('/api/analysis', 'POST', 27, { ...config(now).managed.analysis, timeout_seconds: 46 })
+    expect(configMutate).toHaveBeenCalledWith('/api/analysis', 'POST', 27, { enabled: true, timeout_seconds: 46 })
   })
 
   it('shows exactly the regions that are stored, and the defaults only when there are none', async () => {
@@ -49,7 +49,7 @@ describe('SettingsPage', () => {
     expect(await digest.findByText(/刚在别处改过/)).toBeVisible()
     configMutate.mockRejectedValue(new ApiError('配置已在别处修改。请先刷新数据，核对后再改一次。', 409, 'revision_conflict'))
     await userEvent.click(digest.getByRole('button', { name: '保存日报设置' }))
-    expect(configMutate).toHaveBeenCalledWith('/api/digest-config', 'POST', 27, expect.objectContaining({ item_limit: 30, prompt_id: 'digest', observation_limit: 5000 }))
+    expect(configMutate).toHaveBeenCalledWith('/api/digest-config', 'POST', 27, { enabled: true, item_limit: 30 })
     expect(await digest.findByText(/配置已在别处修改/)).toBeVisible()
     expect(digest.getByLabelText(/最多多少条/)).toHaveValue(30)
     await userEvent.click(digest.getByRole('button', { name: '放弃修改' }))

@@ -77,6 +77,15 @@ describe('EventPage', () => {
     expect(screen.getByText('没有为这件事打断过你。')).toBeVisible()
   })
 
+  it('folds the reports of a long story', async () => {
+    const [report] = eventDetail(now).reports
+    renderPage(<EventPage eventKey="truce" />, { newsEvent: vi.fn().mockResolvedValue(eventDetail(now, { reports: Array.from({ length: 172 }, () => report!) })) })
+    const reports = within(await screen.findByRole('region', { name: '全部报道' }))
+    expect(reports.getAllByRole('link')).toHaveLength(8)
+    await userEvent.click(reports.getByRole('button', { name: '显示全部 172 篇' }))
+    expect(reports.getAllByRole('link')).toHaveLength(172)
+  })
+
   it('remembers the verdict, takes it back and says when it was not saved', async () => {
     const eventFeedback = vi.fn().mockResolvedValue({ saved: true })
     renderPage(<EventPage eventKey="truce" />, { newsEvent: vi.fn().mockResolvedValue(eventDetail(now, { verdict: 'push' })), eventFeedback })

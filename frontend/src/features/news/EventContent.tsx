@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { ArrowUpRight, ChevronRight } from 'lucide-react'
 import type { EventDetail, Verdict } from '../../shared/types'
 import { certainties } from '../../shared/certainty'
@@ -37,9 +38,18 @@ export function EventContent({ event, reason, doubtTold = false, currentMessage,
     {brief && brief.developments.length > 0 && <section className="event-block" aria-label="新进展"><h2>新进展</h2>
       <ol className="developments">{brief.developments.map((item) => <li key={`${item.at}:${item.headline}`} className={item.change >= 3 ? 'major' : undefined}><time>{shortTime(item.at)}</time><strong>{item.headline}</strong>{item.text && item.text !== item.headline && <p>{item.text}</p>}</li>)}</ol></section>}
     {brief?.earlier && <Link className="event-earlier" href={hrefTo('news', brief.earlier.event_key)}><span><small>这件事的前情 · {shortTime(brief.earlier.at)}</small><strong>{brief.earlier.headline}</strong></span><ChevronRight size={18} /></Link>}
-    <section className="event-block" aria-label="全部报道"><h2>全部报道<small>{event.reports.length} 篇</small></h2>
-      <ul className="report-list">{event.reports.map((report) => <li key={`${report.url}:${report.published_at}`}><a href={report.url} target="_blank" rel="noreferrer">
-        <small><b>{report.publisher}</b>{report.official && <span className="status-pill positive">官方</span>}<time>{shortTime(report.published_at)}</time></small>
-        <span>{report.title}<ArrowUpRight size={15} /></span></a></li>)}</ul></section>
+    <Reports reports={event.reports} />
   </>
+}
+
+const FIRST = 8
+
+/** A long story gathers hundreds of reports; the first few say who carries it. */
+function Reports({ reports }: { reports: EventDetail['reports'] }) {
+  const [all, setAll] = useState(false)
+  return <section className="event-block" aria-label="全部报道"><h2>全部报道<small>{reports.length} 篇</small></h2>
+    <ul className="report-list">{(all ? reports : reports.slice(0, FIRST)).map((report, index) => <li key={`${report.url}:${index}`}><a href={report.url} target="_blank" rel="noreferrer">
+      <small><b>{report.publisher}</b>{report.official && <span className="status-pill positive">官方</span>}<time>{shortTime(report.published_at)}</time></small>
+      <span>{report.title}<ArrowUpRight size={15} /></span></a></li>)}</ul>
+    {!all && reports.length > FIRST && <button className="button subtle" onClick={() => setAll(true)}>显示全部 {reports.length} 篇</button>}</section>
 }
