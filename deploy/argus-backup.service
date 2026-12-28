@@ -1,13 +1,18 @@
 [Unit]
 Description=EyeOfSauron verified daily SQLite backup
 Documentation=file:/opt/eyeofsauron/current/docs/OPERATIONS.md
+StartLimitIntervalSec=6h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
 Environment=PYTHONPATH=/opt/eyeofsauron/current/src
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 /opt/eyeofsauron/current/scripts/operations/daily_backup.py
-TimeoutStartSec=5min
+# A release or a busy disk may be in the way: try again instead of waiting a day.
+Restart=on-failure
+RestartSec=20min
+TimeoutStartSec=20min
 UMask=0077
 Nice=10
 IOSchedulingClass=idle
@@ -18,7 +23,8 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/argus /var/backups/eyeofsauron
 RestrictAddressFamilies=AF_UNIX
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+# CHOWN: the companion files SQLite opens beside the database must stay with argus.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
