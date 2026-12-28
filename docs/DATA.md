@@ -14,101 +14,42 @@ The production database is `/var/lib/argus/state.db`. It uses WAL mode and
 `synchronous=FULL`. Both `argus.service` and `argus-admin.service` are SQLite
 writers and must be stopped for an offline restore or schema downgrade.
 
-Major table groups include:
-
-- observations, source cursor/runtime/quality state, and incidents;
-- alerts/outbox delivery leases and audit history;
-- content documents and independent content-fetch jobs;
-- analysis attempts, Prompt versions, and API usage;
-- immutable configuration revisions and applied runtime state;
-- admin users, server sessions, throttling, and authentication audit;
-- reminders and occurrence scheduling;
-- versioned digests, digest items, source coverage, retry state, digest API usage,
-  and consecutive failure state;
-- stable events, parallel source reports, claims, claim evidence, and timeline
-  items.
-- local weather subscription, durable forecast/alert state, and settings audit.
-
-Eligible `digest` and `immediate` observations are continuously projected into
-the event tables. The projector works in small batches and compares each new
-report with recent events that share its unusual words; administration reads are
-read-only and use cursor pagination rather than clustering on demand. The daily
-digest and the default 28-hour event reader consume this same projection.
+| Tables | Hold |
+|---|---|
+| `observations`, `seen_items`, `content_*` | reports with their assessment and headline grade, what was seen before, page texts and the queue that fetches them |
+| `collector_state`, `source_runtime`, `source_watch`, `source_polls` | where each source stands and how it has done |
+| `events`, `event_reports`, `event_attention`, `event_judgements`, `event_developments`, `event_continuations`, … | events, their reports, the decision about each, and how it developed |
+| `hot_topics`, `hot_topic_boards`, `digest_social` | hot-list topics and their digest snapshots |
+| `alerts`, `incidents` | every message with its delivery, and conditions that can clear |
+| `digests`, `digest_items`, … | digest versions with their items and coverage |
+| `weather_*` | place, settings, readings, forecasts on record, messages, channel health |
+| `reminders`, `reminder_occurrences`, `reminder_tokens` | reminders, each time one was due, and the buttons under it |
+| `ai_*` | model choice, catalogue, health, calls, same-event answers |
+| `market_quotes`, `loop_health`, `preferences` | latest prices, the service's own health, quiet hours |
+| `config_revisions`, `config_audit` | immutable configuration and who changed it |
+| `admin_*` | accounts, sessions, throttling, audit |
 
 ## Schema and migrations
 
 `SCHEMA_VERSION` in `database.py` and `PRAGMA user_version` are authoritative.
 Startup applies forward-only, transactional, idempotent migrations in order and
-refuses a database newer than the running code. Schema 30 adds per-report
-assessments, event attention decisions, optional model judgements and their call
-log, reader feedback, the learned vocabulary prior and attention settings; see
-`NEWS_QUALITY.md`. It is additive, re-assesses old news rows in the background and
-regroups only the most recent 48 hours of machine-made events. Schema 31
-gathers model settings, catalogue, health and call accounting in `ai_*` tables and
-keeps same-event verdicts; see `AI_MODELS.md`. Schema 32 adds hot-list topics and
-their digest snapshots; see `SOCIAL_TOPICS.md`. Returning to schema 29 needs the
-pre-release backup or, with both services stopped,
-`scripts/operations/downgrade_attention_schema.py`. Schema 15 adds persistent digest
-AI attempt usage, retry state, and consecutive failure state; schema 16 adds
-source-tier evidence to digest items; schema 17 adds the event/report/claim/
-timeline projection and links digest items to stable events. Schema 18 adds the
-event workspace preferences/editorial choices, aliases, review audit and frozen
-historical report snapshots. Schema 19 adds bounded digest generation attempt
-history and provider diagnostics. Release metadata records the required schema.
+refuses a database newer than the running code.
 
-A code rollback that cannot read the current schema must restore the matching
-pre-release backup; changing only the `current` symlink is unsafe in that case.
-Schema 23 adds the local weather tables and seeds one subscription;
-it does not add a weather feed to the news-source catalog. Migration tests
-construct older schemas and verify upgrade behavior. See `WEATHER.md` for the
-weather state machine and source limitations.
-Schema 24 separates optional air-quality and astronomical observations into
-typed weather tables instead of embedding them in the forecast state JSON.
-Their source timestamps and local dates govern freshness; changing location
-clears both records. Upgrade from schema 23 is additive and must preserve the
-existing subscription, forecast baseline, and alert history. A rollback to
-schema-23 code requires its matching pre-release backup, not only a code switch.
-Schema 25 adds nullable `solar_noon_elevation` and `solar_noon_at` columns to
-the typed astronomy table. Existing records retain their poll-time angle and
-read as noon-unavailable until a fresh sample; the forecast state is unchanged.
-Rollback to code that supports only schema 25 requires its matching backup;
-schema-24 code also requires the matching schema-24 backup.
-Schema 33 replaces the weather caches of schemas 23 to 26 with readings, forecasts on
-record, messages and channel health; see `WEATHER.md`. The way back to schema 32 is
-`scripts/operations/downgrade_weather_schema.py`, with both services stopped.
-Schema 27 adds reminder acknowledgement settings, one row per scheduled reminder
-occurrence, and an optional outbox-to-occurrence reference. Only the reminder
-repository reads or writes these tables. Existing reminders retain their prior
-single-send behavior because acknowledgement defaults off. The migration is
-additive and does not rewrite historical alerts. Occurrences carry their own
-message snapshot and survive parent deletion so delivered links stay readable;
-unreferenced old occurrences are removed by normal retention cleanup. Code supporting only schema 26
-requires the matching pre-release backup for rollback.
+**Schema 34** (v0.33.0) adds columns and tables for headline grades, event developments,
+quiet hours, reminder rules, source records, market prices and the service's own health, and
+empties tables nothing uses any more without dropping them. Going back to schema 33 needs
+`scripts/operations/downgrade_audit_schema.py` with both services stopped; v0.32
+then runs as before, with the emptied tables empty. Older steps, newest first:
 
-Schema 28 adds weather provider policy and UTC-day request accounting, extractor
-version history boundaries, human event-quality labels, manual fact-correction
-audit, and nullable frozen facts on digest items. New storage operations live in
-feature adapters behind repository protocols. The control-plane port composes
-the content, fact-job, quality, correction and weather-policy contracts without
-requiring administration code to know the SQLite adapter. Persistence/event
-contracts are included in the strict type gate. Existing digests retain NULL
-facts rather than importing present-day claims on read or AI retry. New extractor
-versions process new reports by default; bounded history backfill is explicit.
-Weather HTTP reservations are durable and atomic before each request, including
-individual astronomy calls. Usage older than 90 days is eligible for cleanup.
-Concurrent startup migration is covered by regression tests. Rollback to schema
-27 code requires the matching pre-release database backup; a code switch alone
-is not supported.
+| Schema | Added | Way back |
+|---|---|---|
+| 33 | weather readings, forecasts on record, messages, channel health instead of the caches of 23–26 | `downgrade_weather_schema.py` |
+| 32, 31 | hot-list topics; model settings, health and accounting | see `SOCIAL_TOPICS.md`, `AI_MODELS.md` |
+| 30 | report assessments, event decisions, model reviews, feedback, the vocabulary prior | `downgrade_attention_schema.py` |
+| 29, 27, 24–23 | message categories and routing revision; reminder acknowledgement; weather | the backup made before the release |
+| 19–15 | digest attempts and retries, the event projection, frozen report snapshots | the backup made before the release |
 
 ## Retention and backup
-
-Schema 29 adds typed `alerts.notification_category` and nullable
-`alerts.routing_revision`, plus a topic/id index. Existing destinations, dedupe
-keys, message bodies and delivery states are unchanged; recognizable historical
-rule families are classified, with unknown historical messages left as news and
-no fabricated routing revision. Notification routing is audited configuration,
-stored in immutable managed revisions rather than a separate policy authority.
-Rollback to schema-28 code requires its matching pre-release recovery point.
 
 Observations and delivered alerts are normally retained for 90 days; operational
 audit and configuration history have their own cleanup rules. Cleanup never

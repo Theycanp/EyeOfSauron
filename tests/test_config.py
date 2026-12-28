@@ -86,6 +86,21 @@ class ConfigTests(unittest.TestCase):
             config = load_config(path)
         self.assertEqual(("backup", "primary"), config.analysis.api_model_fallbacks)
 
+    def test_settings_of_parts_that_are_gone_are_ignored_and_others_refused(self) -> None:
+        source = (PROJECT_ROOT / "config" / "argus.example.toml").read_text()
+        old = source.replace("[analysis]\n", '[analysis]\nshadow_mode = true\nlocal_model = ""\ndaily_api_budget = 2\nprompt_id = "triage"\n', 1).replace(
+            "[digest]\n", '[digest]\nprompt_id = "digest"\nprompt_version = 4\n', 1).replace(
+            "[service]\n", "[service]\nmax_delivery_attempts = 12\nmax_delivery_age_seconds = 604800\n", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.toml"
+            path.write_text(source)
+            now = load_config(path)
+            path.write_text(old)
+            self.assertEqual(now, load_config(path))
+            path.write_text(source.replace("[analysis]\n", "[analysis]\nshadowmode = true\n", 1))
+            with self.assertRaises(ConfigError):
+                load_config(path)
+
     def test_analysis_model_fallbacks_reject_more_than_eight(self) -> None:
         source = (PROJECT_ROOT / "config" / "argus.example.toml").read_text()
         models = ", ".join(f'"m{i}"' for i in range(9))

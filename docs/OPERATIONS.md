@@ -53,9 +53,6 @@ usage and configuration availability, never credentials; mutations require
 `settings:write`, origin and CSRF checks. Disabled, unconfigured and exhausted-budget
 states are not upstream outages.
 
-Fact diagnostics, fact correction, parser repair, quality labels and prompt
-editing no longer have an HTTP endpoint; the recorded data shows no use of them.
-
 Install the unit from `deploy/argus-admin.service`, then check that `[admin]` is
 enabled in `/etc/argus/config.toml`. Keep the application listener on loopback:
 
@@ -187,28 +184,11 @@ context, including reminders and digest publication notices, keep their existing
 click targets. Changing this setting affects future deliveries only because ntfy
 messages already accepted by the server cannot be rewritten.
 
-Model secrets remain in `/etc/argus/providers.env`; configuration stores only
-the variable name. Local model HTTP endpoints are restricted to loopback.
-Remote endpoints require HTTPS. The default `shadow_mode = true` records model
-advice without changing the deterministic result; disable shadow mode only
-after reviewing model behavior and false positives.
-
-`analysis.api_enabled` supplies the remote adapter used by the daily summary;
-`digest.api_summary` controls that low-frequency stage. Keep
-`analysis.api_triage_enabled = false` unless individual-item advisory calls are
-worth their separate daily budget. The daily digest has an independent allowance
-of five attempts. If the first attempt fails, the algorithmic digest is published
-on time; Argus retries four times at hourly intervals within five hours and
-publishes a new AI version if one succeeds. Three consecutive fully failed digest
-days enqueue an operator alert. All state survives restart and errors are logged
-without response secrets. Set
-`analysis.api_model_fallbacks` and `analysis.local_model_fallbacks` to ordered
-arrays of model IDs when more than one model is available. A call consumes one
-budget unit regardless of how many candidates are attempted; transport errors,
-timeouts, invalid JSON, and invalid digest citations advance to the next model.
-`send_full_text` uses
-only content already retained under its source rights policy; it never triggers
-an extra crawl or bypasses a paywall.
+Model secrets remain in `/etc/argus/providers.env`; configuration stores only the variable
+name. Which model does what, what happens when none answers and what it costs are on the
+console's model page, see `AI_MODELS.md`. A digest whose model fails is sent on time as a
+list of headlines, tried again hourly for five hours and replaced once it succeeds; three
+such days in a row are reported.
 
 Reviewed source changes are previewed with `activate_news_sources.py --coverage` or
 `--audit`, both with `--expect-revision N`; add `--apply` only after every new source

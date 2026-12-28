@@ -29,16 +29,17 @@ creates another revision; it never edits history.
   application cannot change ntfy ACLs; provision matching write-only permissions
   first. The default topic must be in this list. See `NOTIFICATIONS.md`.
 
-- `[digest].enabled`: daily digest scheduler.
-- `[digest].api_summary`: optional remote AI synthesis after deterministic
-  selection. Disabling this still produces algorithmic digests.
-- `[digest].notify`: enqueue digest notifications.
-- `[digest].item_limit`: hard safety ceiling. Actual daily count is adaptive.
-- `analysis.enabled`: analysis subsystem master switch.
-- `analysis.api_enabled`: remote OpenAI-compatible adapter availability.
-- `analysis.api_triage_enabled`: per-observation remote advisory calls; normally off.
-- `analysis.local_enabled`: local-model adapter; normally off until evaluated.
-- `analysis.shadow_mode`: retain model advice without changing deterministic fields.
+- `[digest].enabled`, `daily_time`, `timezone`: when the digest is written.
+- `[digest].api_summary`: whether a model writes the overview; without it the digest is the
+  list of headlines.
+- `[digest].notify`: whether it goes to the phone. `item_limit` is a ceiling, not a target.
+- `analysis.enabled` and `analysis.api_enabled`: whether models are used at all;
+  `api_base_url` and `api_key_env` say where. `api_model` and `api_model_fallbacks` only seed
+  the digest's choice: models are chosen on the console, see `AI_MODELS.md`.
+- `analysis.region_weights`: how much a region interests the reader, see below.
+- Files and stored revisions may still hold settings of parts that are gone (local analysis,
+  shadow mode, prompt numbers, the per-item budget, a limit on delivery attempts); they are
+  accepted and ignored.
 - individual source `enabled`: collector activation.
 - reminders, host checks and the heartbeat are independent.
 - local weather settings live in `weather_subscriptions` (place, morning message,
@@ -123,8 +124,3 @@ base Bloomberg set; reviewed managed sources are installed by the rollout tools
 and live in SQLite. This separation prevents a package upgrade from replacing
 operator choices. Use the status API/CLI to inspect the effective merged
 configuration and applied revision.
-
-Model order is configured as a primary model plus ordered fallbacks. One logical
-digest attempt may try those adapters in order. Transport errors, timeouts,
-invalid JSON, and invalid citations move to the next candidate; model failover
-inside one attempt does not weaken validation or deterministic routing.
