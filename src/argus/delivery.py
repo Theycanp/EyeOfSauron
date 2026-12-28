@@ -76,6 +76,12 @@ def channel_gap_message(since: int, until: int, expired: Sequence[str], zone: Zo
             f"{span}还有用的已补发，这些已经过时，没有再发：\n{_titles(expired)}")
 
 
+def morning_message(titles: Sequence[str]) -> tuple[str, str]:
+    """What arrived silently during the night, once, when the day begins."""
+    first = titles[0] if len(titles) == 1 else f"{titles[0]} 等 {len(titles)} 条"
+    return f"昨夜要闻：{first}", _titles(titles)
+
+
 def absence_message(since: int, until: int, zone: ZoneInfo, *, detail: str = "") -> tuple[str, str]:
     """Told after EOS itself was off: silence must not look like a quiet day."""
     return (f"EOS 停了 {lasting(until - since)}，刚恢复",

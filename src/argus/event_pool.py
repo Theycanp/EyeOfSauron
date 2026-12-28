@@ -221,7 +221,7 @@ class EventPoolProjector:
         floor = LINK_FLOOR_IMPORTANT if strongest >= LINK_IMPORTANT else LINK_FLOOR
         found: dict[str, tuple[float, EventGroup]] = {}
         for _, vector, at in self._leading(group, 3):
-            for other in grouper.candidates(vector, at, limit=60):
+            for other in grouper.candidates(vector, at, limit=60, earlier=True):
                 if other.key == event_key or not other.rows:
                     continue
                 closeness = max(report_similarity(vector, member) for _, member, _ in other.members[-self.policy.recent_members:])

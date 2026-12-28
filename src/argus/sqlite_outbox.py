@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from .delivery import (
-    CHANNEL_FAULTS, GAP_WORTH_TELLING, absence_message, channel_gap_message, night_priority, useful_until,
+    CHANNEL_FAULTS, GAP_WORTH_TELLING, absence_message, channel_gap_message, morning_message, night_priority, useful_until,
 )
 from .models import AlertCandidate, OutboxMessage
-from .sqlite_preferences import within_quiet_hours
+from .sqlite_preferences import last_quiet_span, within_quiet_hours
 from .util import sanitize_error
 
 if TYPE_CHECKING:
@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from .sqlite_preferences import SQLitePreferences
 
 _OUTAGE = "delivery_outage"
+_MORNING = "morning_news"
+MORNING_SECONDS = 3 * 3600
 SAME_STATE_SECONDS = 1800
 
 
@@ -363,6 +365,23 @@ class OutboxStore:
             return self._insert_alert(AlertCandidate(
                 rule_id="system.channel_recovery", category="system", dedupe_key=f"channel-recovery:{since}", title=title,
                 message=message, priority=3, tags=("satellite",), click_url="", topic=topic), None, now)
+
+    def queue_morning_news(self, topic: str, now: int) -> bool:
+        """News of the night lies silent in the drawer; the morning names it once."""
+        span = last_quiet_span(now, self.zone, *self.preferences.quiet_hours())
+        if span is None or now - span[1] > MORNING_SECONDS or self.preferences.get(_MORNING) == span[1]:
+            return False
+        with self.unit_of_work():
+            self.preferences.set(_MORNING, span[1], "engine", now)
+            titles = [str(row[0]) for row in self.connection.execute(
+                "SELECT title FROM alerts WHERE notification_category='news' AND priority<=2 AND event_key IS NOT NULL AND created_at>=? "
+                "AND created_at<? AND status IN ('pending','sending','delivered') ORDER BY confidence DESC,created_at", span)]
+            if not titles:
+                return False
+            title, message = morning_message(titles)
+            return self._insert_alert(AlertCandidate(
+                rule_id="attention.morning", category="news", dedupe_key=f"morning:{span[1]}", title=title, message=message, priority=3,
+                tags=("sunrise",), click_url="", topic=topic), None, now)
 
     def report_absence(self, start: int, end: int, now: int, *, topic: str, detail: str = "") -> bool:
         """EOS itself was off; without a word the silence looks like a quiet day."""

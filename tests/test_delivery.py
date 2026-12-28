@@ -135,6 +135,18 @@ class QueueTests(unittest.TestCase):
         self.put(alert("不设静音"))
         self.assertEqual(4, self.database.list_alerts()[0]["priority"])
 
+    def test_the_night_is_told_once_in_the_morning(self) -> None:
+        self.now = at(4, 2)
+        for key in ("美联储加息", "日本强震"):
+            self.put(alert(key, event_key=key))
+        self.put(alert("战争爆发", event_key="war", priority=5, wakes=True))
+        self.assertFalse(self.database.queue_morning_news("eos", at(4, 6.5)), "still night")
+        self.assertTrue(self.database.queue_morning_news("eos", at(4, 7.1)))
+        self.assertFalse(self.database.queue_morning_news("eos", at(4, 7.2)))
+        row = self.database.list_alerts()[0]
+        self.assertEqual(("昨夜要闻：美联储加息 等 2 条", "· 美联储加息\n· 日本强震", 3), (row["title"], row["message"], row["priority"]))
+        self.assertFalse(self.database.queue_morning_news("eos", at(5, 7.1)), "a quiet night")
+
     def test_a_relapse_is_told_and_a_needless_recovery_is_not(self) -> None:
         def host(key: str, *, recovery: bool = False) -> bool:
             return self.put(alert(key, rule="host", category="system", incident_key="host:ssh", incident_kind="stateful", recovery=recovery))

@@ -180,7 +180,9 @@ class EventGrouper:
         self.groups: dict[str, EventGroup] = {}
         self._index: dict[str, set[str]] = {}
 
-    def candidates(self, vector: ReportVector, at: int, limit: int = 60) -> list[EventGroup]:
+    def candidates(self, vector: ReportVector, at: int, limit: int = 60, *, earlier: bool = False) -> list[EventGroup]:
+        """Groups this report may join; with ``earlier`` also those long closed,
+        which it can only continue."""
         votes: Counter[str] = Counter()
         for token, value in vector.title.items():
             for key in self._index.get(token, ()):
@@ -190,7 +192,7 @@ class EventGrouper:
         result = []
         for key, _ in ranked:
             group = self.groups[key]
-            if (at - group.last_at <= window and group.first_at - at <= window
+            if (earlier and group.last_at <= at) or (at - group.last_at <= window and group.first_at - at <= window
                     and max(group.last_at, at) - min(group.first_at, at) <= self.policy.span_seconds):
                 result.append(group)
                 if len(result) == limit:
@@ -250,18 +252,3 @@ class EventGrouper:
                         if not keys:
                             del self._index[token]
         return len(old)
-
-
-def group_reports(rows: Sequence[Mapping[str, object]], weights: CorpusWeights,
-                  policy: GroupingPolicy | None = None) -> dict[int, str]:
-    """Group rows in publication order; used by replay and evaluation."""
-    grouper = EventGrouper(weights, policy)
-    result: dict[int, str] = {}
-    for row in sorted(rows, key=lambda item: (int(item["published_at"]), int(item["id"]))):  # type: ignore[call-overload]
-        at, identifier = int(row["published_at"]), int(row["id"])  # type: ignore[call-overload]
-        vector = vectorize(str(row["title"]), str(row.get("summary", "")), weights, issuer=report_issuer(row))
-        group, _ = grouper.match(vector, at)
-        key = group.key if group is not None else f"g{identifier}"
-        grouper.insert(key, str(identifier), vector, at, str(row.get("publisher", "")))
-        result[identifier] = key
-    return result

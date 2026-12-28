@@ -18,8 +18,9 @@ def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_briefs import create_brief_tables
     from .sqlite_outbox import extend_alerts
     from .sqlite_preferences import create_preferences_table
+    from .sqlite_social import extend_social
 
-    return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai)
+    return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai, extend_social)
 
 
 def upgrade_34(database: Database) -> None:

@@ -776,6 +776,7 @@ class ArgusService:
                 grown = self.event_linker.grown()
                 await self.attention.process_once(also=grown)
                 self.event_linker.settle_grown(grown)
+                self.database.queue_morning_news(self.config.ntfy.default_topic, now_epoch())
             except asyncio.CancelledError:
                 raise
             except TimeoutError:

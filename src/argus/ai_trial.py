@@ -92,7 +92,7 @@ def run_trial(transport: ChatTransport, model: str, *, timeout: float = 90) -> d
         result["input_tokens"] += answer.input_tokens or 0
         result["output_tokens"] += answer.output_tokens or 0
         result.update(link_total=sum(len(options) for _, options in _LINK), link_right=sum(
-            (f"q{index}c{number}" in links[f"q{index}"]) is same
+            (f"q{index}c{number}" in links[f"q{index}"].same) is same
             for index, (_, options) in enumerate(_LINK) if f"q{index}" in links for number, (_, same) in enumerate(options)))
         day = _sample_day()
         answer = transport.chat(model, OVERVIEW_PROMPT.system_text, overview_payload(day), max_tokens=6000, timeout=timeout)
