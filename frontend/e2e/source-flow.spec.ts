@@ -69,7 +69,7 @@ test('going back returns to the same line of a long list', async ({ page }) => {
 async function openDigests(page: Page) {
   if (!isPhone(page)) return menu(page).getByRole('link', { name: '日报' }).click()
   await menu(page).getByRole('link', { name: '更多' }).click()
-  await page.getByRole('link', { name: /^日报每晚/ }).click()
+  await page.getByRole('link', { name: /^日报 每晚/ }).click()
 }
 
 test('the menu closes an open digest and a citation jumps to its item and back', async ({ page }) => {
