@@ -72,6 +72,12 @@ def _session(code: str, at: int) -> tuple[int, int] | None:
     return start + opens * 60, start + closes * 60
 
 
+def _is_trading(code: str, at: int, now: int) -> bool:
+    """A fresh price between the bells; some indices keep renewing their time after the close."""
+    session = _session(code, now)
+    return now - at < LIVE_SECONDS and (session is None or session[0] <= now <= session[1])
+
+
 def _move(code: str, price: float, base: float) -> float:
     return (price - base) * 100 if is_yield(code) else (price / base - 1) * 100
 
@@ -137,7 +143,7 @@ def price_tile(row: Mapping[str, Any], readings: Sequence[Reading], now: int) ->
     month = month_course(code, price, threshold, at, readings)
     return {
         "code": code, "name": row["name"], "title": lookup(code).name if lookup(code).name != code else row["name"],
-        "price": price_text(code, price), "at": at, "live": now - at < LIVE_SECONDS, "unusual": bool(row["unusual"]),
+        "price": price_text(code, price), "at": at, "live": _is_trading(code, at, now), "unusual": bool(row["unusual"]),
         "day": day_course(code, price, float(row["change_percent"]), threshold, at, readings, now).payload(code),
         "month": None if month is None else month.payload(code),
         "mood": mood(price) if code == VIX else None,

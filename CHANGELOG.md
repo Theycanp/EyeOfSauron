@@ -5,6 +5,11 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+### Fixed
+
+- A price no longer counts as live after the closing bell because its source keeps renewing
+  the time.
+
 ## [0.35.0] - 2026-12-28
 
 ### Added

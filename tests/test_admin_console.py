@@ -219,9 +219,9 @@ class PageTests(ConsoleTestCase):
         self.assertEqual([("indices", "股指", 1), ("yields", "国债收益率", 1)], [(group["id"], group["name"], len(group["items"])) for group in payload["markets"]])
         shares, bond = (group["items"][0] for group in payload["markets"])
         self.assertEqual({"code", "name", "title", "price", "at", "live", "unusual", "day", "month", "mood"}, set(shares))
-        self.assertEqual(("上证", "上证指数", "3,300", True, True, None), tuple(shares[name] for name in ("name", "title", "price", "live", "unusual", "month")))
+        self.assertEqual(("上证", "上证指数", "3,300", True, None), tuple(shares[name] for name in ("name", "title", "price", "unusual", "month")))
         self.assertEqual({"change": "-5.7%", "direction": -1, "heat": 1.0, "points": [], "base": 0}, shares["day"])
-        self.assertEqual(("5.02%", "+2 基点", 1, False), (bond["price"], bond["day"]["change"], bond["day"]["direction"], bond["unusual"]))
+        self.assertEqual(("5.02%", "+2 基点", 1, False, True), (bond["price"], bond["day"]["change"], bond["day"]["direction"], bond["unusual"], bond["live"]))
         self.assertEqual([f"会议 {hours}" for hours in range(1, 24, 3)], [item["text"] for item in payload["agenda"]])  # eight at most
         self.assertRegex(payload["agenda"][0]["when"], r"\d\d:\d\d$")
         self.assertIsNone(payload["weather"])
