@@ -223,7 +223,9 @@ class _Judge:
         return {item.event_key: self.answer for item in candidates}, "test-model"
 
 
-class AttentionEngineTests(unittest.TestCase):
+class EngineFixture(unittest.TestCase):
+    """A database, a projector and an engine; holds no tests of its own."""
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.config = production_config(Path(self.temp.name))
@@ -256,6 +258,8 @@ class AttentionEngineTests(unittest.TestCase):
     def alerts(self) -> list[sqlite3.Row]:
         return self.database.connection.execute("SELECT * FROM alerts WHERE rule_id='attention.event' ORDER BY id").fetchall()
 
+
+class AttentionEngineTests(EngineFixture):
     def test_important_event_is_pushed_once_and_reaches_the_outbox(self) -> None:
         self.arrive("Bank of Japan raises rates to 31-year high")
         self.assertEqual(1, self.run_once())

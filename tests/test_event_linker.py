@@ -58,7 +58,7 @@ class LinkParsingTests(unittest.TestCase):
         self.assertNotIn("event_key", json.dumps(payload))
 
 
-class EventLinkerTests(fixtures.AttentionEngineTests):
+class EventLinkerTests(fixtures.EngineFixture):
     """Runs the attention suite's fixtures with linking in front."""
 
     def setUp(self) -> None:
@@ -301,11 +301,6 @@ class EventLinkerTests(fixtures.AttentionEngineTests):
         projector.project_pending(now=NOW + 61)
         self.assertEqual(1, asyncio.run(linker.process_once(NOW + 62)))
 
-
-# The inherited cases belong to test_attention; run only the new ones here.
-for _name in [name for name in dir(fixtures.AttentionEngineTests) if name.startswith("test_")]:
-    setattr(EventLinkerTests, _name, None)
-del fixtures.AttentionEngineTests
 
 if __name__ == "__main__":
     unittest.main()

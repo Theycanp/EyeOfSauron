@@ -39,7 +39,7 @@ class _Gateway:
         return ChatAnswer(json.dumps({"r": rows}))
 
 
-class TriageTests(fixtures.AttentionEngineTests):
+class TriageTests(fixtures.EngineFixture):
     """Runs the fixtures of the attention suite with a graded headline in front."""
 
     def triage(self, grades: dict[str, tuple[int, int]]) -> tuple[HeadlineTriage, _Gateway]:
