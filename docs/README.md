@@ -39,7 +39,6 @@ Reference documents:
 - `PROVIDERS.md` defines provider adapters and the reviewed catalog.
 - `RELEASES.md` defines versioning, artifacts, rollout, and rollback.
 - `COMPATIBILITY.md` records supported runtime versions.
-- `AUDIT-0.7.md` is historical audit evidence, not current configuration.
 
 Secrets are intentionally absent. The authoritative production configuration is
 the active SQLite configuration revision plus `/etc/argus/config.toml`; the docs
