@@ -13,6 +13,14 @@ if TYPE_CHECKING:
     from .database import Database
 
 
+def empty_retired_tables(connection: sqlite3.Connection) -> None:
+    """Rows of features that were removed: copies of the rule result that nothing
+    read, and the work queue of a fact extractor that found 18 facts in 63,614
+    reports. The tables stay, so v0.32 can still open the database."""
+    for table in ("analysis_runs", "event_fact_jobs"):
+        connection.execute(f"DELETE FROM {table}")
+
+
 def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_ai import extend_ai
     from .sqlite_briefs import create_brief_tables
@@ -20,7 +28,7 @@ def _steps() -> tuple[Callable[[sqlite3.Connection], None], ...]:
     from .sqlite_preferences import create_preferences_table
     from .sqlite_social import extend_social
 
-    return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai, extend_social)
+    return (create_preferences_table, create_brief_tables, extend_alerts, extend_ai, extend_social, empty_retired_tables)
 
 
 def upgrade_34(database: Database) -> None:
