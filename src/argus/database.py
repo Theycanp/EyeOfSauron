@@ -1551,7 +1551,7 @@ class Database(ReminderStore, OutboxStore, IngestStore, ContentStore, Operations
                 self.connection.execute(
                     "INSERT OR IGNORE INTO weather_subscriptions(id,label,latitude,longitude,timezone,"
                     "daily_time,daily_enabled,alerts_enabled,revision,updated_at,updated_by) "
-                    "VALUES('home','北京邮电大学沙河校区',40.1561163,116.2835626,"
+                    "VALUES('home','北京',39.9042,116.4074,"
                     "'Asia/Shanghai','07:00',1,1,1,0,'system')"
                 )
                 self.connection.execute(

@@ -110,7 +110,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(self.sent()))
         self.assertTrue(self.sent()[0].startswith("daily:今天 -5~5℃ 晴"))
         message = self.database.connection.execute("SELECT message FROM alerts").fetchone()[0]
-        for expected in ("现在", "空气优（AQI 32）", "未来三天", "日出 07:36", "和风天气"):
+        for expected in ("现在", "空气优（AQI 32）", "未来三天", "日出 07:35", "和风天气"):
             self.assertIn(expected, message)
         self.engine = self.make()
         await self.until(12, step=1200)
@@ -224,7 +224,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         rain = {at(1, 10): 2.0, at(1, 11): 2.0}
         self.forecast.members = tuple(member(name, low=5, high=15, rain=rain) for name in "abc")
         await self.until(20.6, step=1200)
-        self.assertEqual("evening:明天有雨 · 北京邮电大学沙河校区", self.sent()[-1])
+        self.assertEqual("evening:明天有雨 · 北京", self.sent()[-1])
         self.now = at(1, 9.7)
         self.local.replies["fetch_minutely"] = lambda now: nowcast(now, {20: 0.3, 25: 0.3})
         await self.engine.step()
@@ -342,7 +342,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.database.connection.execute("UPDATE weather_state SET hazard_state_json='{\"version\":2,\"alerts_ready\":true}'")
         self.database.connection.commit()
         await self.engine.step()
-        self.assertEqual(["official:大风橙色预警 · 北京邮电大学沙河校区"], self.sent())
+        self.assertEqual(["official:大风橙色预警 · 北京"], self.sent())
 
     async def test_moving_refetches_everything_at_once(self) -> None:
         await self.engine.step()

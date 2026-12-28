@@ -58,7 +58,7 @@ history and provider diagnostics. Release metadata records the required schema.
 
 A code rollback that cannot read the current schema must restore the matching
 pre-release backup; changing only the `current` symlink is unsafe in that case.
-Schema 23 adds the local weather tables and seeds the Shahe campus subscription;
+Schema 23 adds the local weather tables and seeds one subscription;
 it does not add a weather feed to the news-source catalog. Migration tests
 construct older schemas and verify upgrade behavior. See `WEATHER.md` for the
 weather state machine and source limitations.

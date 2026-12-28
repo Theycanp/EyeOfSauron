@@ -484,7 +484,7 @@ airport reports; see `docs/evidence/2026-12-28-weather.md`.
 
 ### Added
 
-- Add local weather subscription for the BUPT Shahe campus, an authenticated
+- Add local weather subscription for one place, an authenticated
   responsive management page, hourly validated Open-Meteo forecasts, one daily
   forecast, and durable rain-change / significant-weather alerts. Model forecasts
   are explicitly distinguished from official warnings.

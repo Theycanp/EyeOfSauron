@@ -102,11 +102,11 @@ class BlendTests(unittest.TestCase):
 
 class SolarTests(unittest.TestCase):
     def test_sun_times_match_published_beijing_times(self) -> None:
-        sun = solar_day(MIDNIGHT + 12 * HOUR, 40.156, 116.284)
+        sun = solar_day(MIDNIGHT + 12 * HOUR, 39.904, 116.407)
         self.assertAlmostEqual(at(0, 7 + 36 / 60), sun.sunrise or 0, delta=60)
         self.assertAlmostEqual(at(0, 16 + 56 / 60), sun.sunset or 0, delta=60)
-        self.assertAlmostEqual(26.6, sun.noon_elevation, delta=0.1)
-        self.assertAlmostEqual(180, solar_position(sun.noon_at, 40.156, 116.284)[1], delta=0.2)
+        self.assertAlmostEqual(26.8, sun.noon_elevation, delta=0.1)
+        self.assertAlmostEqual(180, solar_position(sun.noon_at, 39.904, 116.407)[1], delta=0.2)
 
     def test_polar_day_has_no_sunrise(self) -> None:
         sun = solar_day(MIDNIGHT - 190 * DAY + 12 * HOUR, 80, 116)

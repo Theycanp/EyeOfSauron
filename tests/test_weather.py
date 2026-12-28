@@ -37,8 +37,8 @@ class WeatherStoreTests(unittest.TestCase):
         return self.database.connection.execute("SELECT * FROM alerts ORDER BY id").fetchall()
 
     def test_default_place_and_short_name(self) -> None:
-        self.assertEqual("北京邮电大学沙河校区", self.place.label)
-        self.assertEqual("昌平", replace(self.place, label="北京市 · 昌平").place)
+        self.assertEqual("北京", self.place.label)
+        self.assertEqual("东城", replace(self.place, label="北京市 · 东城").place)
 
     def test_settings_are_validated_versioned_and_audited(self) -> None:
         settings = asdict(self.store.settings())

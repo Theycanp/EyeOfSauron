@@ -7,7 +7,7 @@ from unittest.mock import patch
 from argus.open_meteo import MODELS, OpenMeteoProvider, WeatherProviderError
 from argus.weather import WeatherSubscription
 
-PLACE = WeatherSubscription("home", "昌平", 40.156254, 116.283581, "Asia/Shanghai", "07:00", True, True, 1)
+PLACE = WeatherSubscription("home", "东城", 39.9042, 116.4074, "Asia/Shanghai", "07:00", True, True, 1)
 START = datetime(2026, 12, 1)
 
 

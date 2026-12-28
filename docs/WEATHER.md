@@ -51,7 +51,7 @@ high, rain drawn by strength with a label, and the hours of any of the next seve
 on tapping it. The morning message also names humidity, UV, sun, moon and moon phase.
 
 Readings come from QWeather's current weather. Around Beijing it follows the
-district's national station (checked against station 54499). They are stored
+district's national station. They are stored
 hourly for 400 days. For a new place or after an outage the last ten days are
 fetched once from the provider's history.
 
@@ -184,7 +184,7 @@ The operator will obtain a Key later; do not purchase services, replace the map,
 or change the active subscription as part of recording this plan.
 
 Current search uses Open-Meteo's settlement-oriented geocoding API. A read-only
-query for Beijing University of Posts and Telecommunications Shahe campus in
+query for a university campus in
 Chinese returned no results, while `Beijing` returned city results. The current
 Leaflet/OpenStreetMap picker supports manual coordinates and QWeather
 city/district naming, but does not provide detailed reverse geocoding.
@@ -217,7 +217,7 @@ Implementation and acceptance:
 1. Obtain the chosen provider's required browser-map and server API credentials
    as applicable. Keep secrets outside Git and admin responses; restrict browser
    credentials to the EOS origin and backend calls to authenticated users.
-2. Test the Shahe campus, a shop, same-name places in different cities and an
+2. Test a campus, a shop, same-name places in different cities and an
    empty query result. Show candidate names, addresses and city context; never
    silently select the first match. Set explicit search/request limits.
 3. Separate place search/reverse-geocoding adapters from `WeatherProvider`.

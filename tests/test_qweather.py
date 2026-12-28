@@ -37,7 +37,7 @@ class QWeatherTests(unittest.TestCase):
         path.chmod(0o600)
         self.provider = QWeatherProvider("test.xy.qweatherapi.com", "Q123456789", "P123456789",
                                         "C123456789", str(path))
-        self.subscription = WeatherSubscription("home", "Test", 40.16, 116.28,
+        self.subscription = WeatherSubscription("home", "Test", 39.90, 116.41,
                                                 "Asia/Shanghai", "07:00", True, True, 1)
 
     def tearDown(self) -> None:
@@ -55,20 +55,20 @@ class QWeatherTests(unittest.TestCase):
 
     def test_place_lookup_names_region_without_snapping_the_coordinates(self) -> None:
         from urllib.parse import parse_qs, urlsplit
-        payload = {"location": [{"name": "昌平", "adm1": "北京市", "country": "中国",
+        payload = {"location": [{"name": "东城", "adm1": "北京市", "country": "中国",
                                  "tz": "Asia/Shanghai", "lat": "40.21809", "lon": "116.23591"}]}
         with patch.object(self.provider, "_request", return_value=payload) as request:
-            result = self.provider.resolve_place(40.1563, 116.2836)
-        self.assertEqual("北京市 · 昌平", result.label)
+            result = self.provider.resolve_place(39.9042, 116.4074)
+        self.assertEqual("北京市 · 东城", result.label)
         self.assertEqual("administrative", result.precision)
         self.assertEqual("Asia/Shanghai", result.timezone)
         query = parse_qs(urlsplit(request.call_args.args[0]).query)
-        self.assertEqual(["116.283600,40.156300"], query["location"])
+        self.assertEqual(["116.407400,39.904200"], query["location"])
         self.assertEqual(5, request.call_args.kwargs["timeout"])
 
     def test_place_lookup_rejects_missing_names_and_invalid_timezones(self) -> None:
         for payload in ({}, {"location": []}, {"location": ["invalid"]},
-                        {"location": [{"name": "昌平", "tz": "Invalid/Zone"}]},
+                        {"location": [{"name": "东城", "tz": "Invalid/Zone"}]},
                         {"location": [{"name": "", "tz": "Asia/Shanghai"}]}):
             with self.subTest(payload=payload), patch.object(self.provider, "_request", return_value=payload):
                 with self.assertRaises(PlaceLookupError):

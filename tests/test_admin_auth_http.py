@@ -153,19 +153,19 @@ class AdminAuthHttpTests(unittest.TestCase):
                 )
                 with urllib.request.urlopen(weather_request) as response:
                     weather = json.loads(response.read())
-                self.assertEqual("北京邮电大学沙河校区", weather["subscription"]["label"])
+                self.assertEqual("北京", weather["subscription"]["label"])
                 from argus.places import PlaceResolution
                 with patch("argus.admin_context.QWeatherProvider.from_environment") as provider:
                     provider.return_value.resolve_place.return_value = PlaceResolution(
-                        "北京市 · 昌平", "Asia/Shanghai", "QWeather", "administrative",
+                        "北京市 · 东城", "Asia/Shanghai", "QWeather", "administrative",
                     )
                     for _ in range(2):
                         with urllib.request.urlopen(urllib.request.Request(
-                            f"{base_url}/api/weather/place-resolution?lat=40.1563&lon=116.2836",
+                            f"{base_url}/api/weather/place-resolution?lat=39.9042&lon=116.4074",
                             headers={"Cookie": cookie_values},
                         )) as response:
                             resolved_place = json.loads(response.read())
-                            self.assertEqual("北京市 · 昌平", resolved_place["label"])
+                            self.assertEqual("北京市 · 东城", resolved_place["label"])
                             self.assertEqual("Asia/Shanghai", resolved_place["timezone"])
                             self.assertNotIn("latitude", resolved_place)
                     provider.return_value.resolve_place.assert_called_once()

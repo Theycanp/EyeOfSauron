@@ -243,12 +243,12 @@ class SocialDeskTests(unittest.TestCase):
         def answer(category: str):  # type: ignore[no-untyped-def]
             return lambda payload: {"topics": [{"id": item["id"], "social": True, "category": category, "value": 5, "title_zh": item["t"], "why_zh": "",
                                                 "same": None} for item in payload["topics"]]}
-        self.read("百度", "北京地铁昌平线两列车追尾 102人受伤")
+        self.read("百度", "北京地铁东城线两列车追尾 102人受伤")
         asyncio.run(self.desk(answer("交通出行")).process_once(NOW))
         self.read("知乎", "某公司裁员补偿引争议", at=NOW + 60)
         asyncio.run(self.desk(answer("劳动就业")).process_once(NOW + 60))
         rows = self.database.connection.execute("SELECT * FROM observations").fetchall()
-        self.assertEqual(["北京地铁昌平线两列车追尾 102人受伤"], [row["title"] for row in rows])
+        self.assertEqual(["北京地铁东城线两列车追尾 102人受伤"], [row["title"] for row in rows])
         self.assertEqual("热榜（百度）", rows[0]["publisher"])
         EventPoolProjector(self.database).project_pending(now=NOW + 120)
         self.assertEqual(1, len(self.database.list_events()))

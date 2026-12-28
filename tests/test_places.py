@@ -9,7 +9,7 @@ from argus.places import PlaceLookupError, PlaceLookupLimited, PlaceResolution, 
 class PlaceResolutionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.now = 100.0
-        self.result = PlaceResolution("北京市 · 昌平", "Asia/Shanghai", "QWeather", "administrative")
+        self.result = PlaceResolution("北京市 · 东城", "Asia/Shanghai", "QWeather", "administrative")
         self.provider = Mock()
         self.provider.resolve_place.return_value = self.result
         self.timezone = Mock(return_value="Asia/Shanghai")
@@ -17,11 +17,11 @@ class PlaceResolutionTests(unittest.TestCase):
 
     def test_caches_success_and_expires_after_a_day(self) -> None:
         for _ in range(3):
-            self.assertEqual(self.result, self.service.resolve(40.1563, 116.2836))
-        self.provider.resolve_place.assert_called_once_with(40.1563, 116.2836)
+            self.assertEqual(self.result, self.service.resolve(39.9042, 116.4074))
+        self.provider.resolve_place.assert_called_once_with(39.9042, 116.4074)
         self.timezone.assert_not_called()
         self.now += 86400
-        self.service.resolve(40.1563, 116.2836)
+        self.service.resolve(39.9042, 116.4074)
         self.assertEqual(2, self.provider.resolve_place.call_count)
 
     def test_falls_back_to_timezone_and_retries_missing_name_after_a_minute(self) -> None:
