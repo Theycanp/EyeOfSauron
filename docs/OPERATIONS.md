@@ -88,6 +88,8 @@ weather location button to request browser permission, not to bypass consent.
 An existing browser denial still requires changing that site's permission.
 Release activation does not install Nginx virtual hosts: apply reviewed template
 changes separately, run `nginx -t`, reload, and verify the actual public header.
+`nginx -t` does not notice a counting zone whose key changed; look at the error log after
+the reload, because a refused one leaves the old configuration running.
 Install `deploy/certbot/nginx-reload` as an executable Certbot deploy hook so a
 successfully renewed certificate is loaded only after `nginx -t` succeeds.
 

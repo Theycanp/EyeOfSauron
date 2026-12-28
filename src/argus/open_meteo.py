@@ -178,8 +178,9 @@ class OpenMeteoProvider:
             if (lat is None or lon is None or not -90 <= lat <= 90 or not -180 <= lon <= 180
                     or not isinstance(item.get("name"), str)):
                 continue
-            places.append({"label": " · ".join(str(item[key]) for key in ("name", "admin1", "country")
-                                                  if item.get(key)),
+            # The last part names the place in every message.
+            parts = [str(item[key]) for key in ("country", "admin1", "name") if item.get(key)]
+            places.append({"label": " · ".join(dict.fromkeys(parts[1:] if parts[0] == "中国" else parts)),
                            "latitude": lat, "longitude": lon,
                            "timezone": str(item.get("timezone") or "UTC")})
         return places

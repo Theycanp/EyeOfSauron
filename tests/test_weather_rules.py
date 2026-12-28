@@ -95,6 +95,29 @@ class HazardTests(unittest.TestCase):
         self.assertEqual([], hazards(PLAIN, air=spike))
 
 
+class WordingTests(unittest.TestCase):
+    def detail(self, **values: object) -> tuple[str, str]:
+        [item] = hazards(days(d1=dict(low=15, high=22, wet_from=at(1, 14), wet_until=at(1, 19), weather_code=63, wet_probability=95, **values),
+                              d0=dict(low=15, high=22), d2=dict(low=15, high=22), d3=dict(low=15, high=22)))
+        return item.phrase, item.detail
+
+    def test_title_and_text_name_the_same_grade(self) -> None:
+        phrase, detail = self.detail(precipitation=49.0, heavy_amount=69.0)
+        self.assertEqual("可能有暴雨", phrase)
+        self.assertIn("大雨，可能到暴雨，约 49–69 毫米", detail)
+
+    def test_an_even_chance_is_not_a_fact(self) -> None:
+        phrases = [hazards(days(d1=dict(wet_probability=share, snow_probability=share, precipitation=0.6, snow_amount=0.6, heavy_amount=0.8)))[0].phrase
+                   for share in (55, 90)]
+        self.assertEqual(["可能有小雪", "有小雪"], phrases)
+
+    def test_one_provider_gives_no_probability(self) -> None:
+        self.assertNotIn("概率", self.detail(precipitation=4.0, heavy_amount=6.0, models=1)[1])
+
+    def test_rain_that_turns_to_snow_says_so(self) -> None:
+        self.assertIn("后期可能转成雪", self.detail(precipitation=6.0, heavy_amount=8.0, snow_probability=60, snow_amount=1.0)[1])
+
+
 class TimingTests(unittest.TestCase):
     def test_evening_message_only_when_tomorrow_needs_one_and_once(self) -> None:
         memory = WeatherMemory()
@@ -200,7 +223,7 @@ class TimingTests(unittest.TestCase):
 
     def test_near_rain_is_told_here_when_the_minute_forecast_is_away(self) -> None:
         items = hazards(days(d0={**WET, "wet_from": at(0, 15), "wet_until": at(0, 18), "low": 5, "high": 12}))
-        self.assertEqual(1, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5), minute_rain=False)))
+        self.assertEqual(1, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5), minute_rain=None)))
 
     def test_before_the_morning_message_only_severe_weather_is_told(self) -> None:
         snow = {**WET, "wet_from": at(1, 3), "wet_until": at(1, 6), "snow_probability": 100}
@@ -224,7 +247,55 @@ class TimingTests(unittest.TestCase):
         told.tell(items[0], at(0, 7), "daily")
         self.assertEqual([], today_notices(items, told, SETTINGS, PLACE, ZONE, at(0, 10)))
         # Within the hour the minute forecast is better informed.
-        self.assertEqual([], today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5)))
+        self.assertEqual([], today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 14.5), minute_rain=2.0))
+
+    def test_the_hours_after_midnight_carry_their_date(self) -> None:
+        """Rain on the 30th from one to five belongs to the weather day of the 29th."""
+        late = {**WET, "wet_from": at(2, 1), "wet_until": at(2, 5), "low": 5, "high": 12}
+        items = days(d0=dict(low=5, high=12), d1=late)
+        notice = evening_notice(hazards(items), items, WeatherMemory(), SETTINGS, PLACE, ZONE, at(0, 20.6))
+        assert notice is not None
+        self.assertEqual("明天夜里有雨 · 东城", notice.title)
+        self.assertIn("30 日凌晨 1–5 点，小雨", notice.message)
+
+    def test_a_gale_that_comes_a_day_early_is_told(self) -> None:
+        items = hazards(days(d0=dict(wind_gust=80)))
+        memory = confirmed(items)
+        memory.told["wind:2026-12-29"] = {"level": 2, "at": at(-1, 20), "kind": "wind", "date": "2026-12-29"}
+        self.assertEqual(1, len(today_notices(items, memory, SETTINGS, PLACE, ZONE, at(0, 10))))
+
+    def test_one_snowfall_across_six_in_the_morning_is_told_once(self) -> None:
+        snow = dict(wet_probability=95, snow_probability=95, precipitation=0.6, snow_amount=0.6, heavy_amount=0.8, weather_code=71)
+        items = days(d0={**snow, "wet_from": at(1, 5), "wet_until": at(1, 6)}, d1={**snow, "wet_from": at(1, 6), "wet_until": at(1, 10)})
+        memory = confirmed(hazards(items))
+        memory.told["snow:2026-12-29"] = {"level": 1, "at": at(0, 20.5), "kind": "snow", "date": "2026-12-29"}
+        self.assertEqual([], today_notices(hazards(items), memory, SETTINGS, PLACE, ZONE, at(0, 21.6)))
+        [notice] = today_notices(hazards(items), confirmed(hazards(items)), SETTINGS, PLACE, ZONE, at(0, 21.6))
+        self.assertEqual("今晚有小雪 · 东城", notice.title)
+
+    def test_one_degree_more_is_no_change(self) -> None:
+        for high, count in ((35.0, 0), (38.0, 1)):
+            items = hazards(days(d0=dict(low=26, high=high)))
+            self.assertEqual(count, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 12))), high)
+
+    def test_light_snow_the_radar_does_not_see_is_told(self) -> None:
+        items = hazards(days(d0=dict(wet_probability=95, snow_probability=95, precipitation=0.8, snow_amount=0.8, heavy_amount=1.0,
+                                     weather_code=71, wet_from=at(0, 11), wet_until=at(0, 14))))
+        for seen, count in ((0.1, 1), (0.6, 0)):
+            self.assertEqual(count, len(today_notices(items, confirmed(items), SETTINGS, PLACE, ZONE, at(0, 10.5), minute_rain=seen)), seen)
+
+    def test_perhaps_is_no_promise(self) -> None:
+        items = days(d1={**COLD, "wet_probability": 40, "precipitation": 0.4, "heavy_amount": 0.6})
+        notice = evening_notice(hazards(items), items, WeatherMemory(), SETTINGS, PLACE, ZONE, at(0, 20.6))
+        assert notice is not None
+        self.assertEqual(("cold:2026-12-29",), notice.claims)
+
+    def test_rain_told_twice_already_is_no_evening_message(self) -> None:
+        mild = {"low": 5, "high": 12}
+        items = days(d0={**WET, **mild, "wet_from": at(0, 22), "wet_until": at(1, 1)}, d1=mild, d2=mild, d3=mild)
+        memory = WeatherMemory()
+        memory.tell(hazards(items)[0], at(0, 14), "today")
+        self.assertIsNone(evening_notice(hazards(items), items, memory, SETTINGS, PLACE, ZONE, at(0, 20.6)))
 
     def test_memory_survives_a_restart_and_ignores_the_old_format(self) -> None:
         items = hazards(days(d2=COLD, d3=COLD))
@@ -281,6 +352,14 @@ class NowcastTests(unittest.TestCase):
         assert notice is not None
         self.assertIn("雨要变大", notice.title)
         self.assertEqual(4, notice.priority)
+
+    def test_a_downpour_after_rain_says_when(self) -> None:
+        memory, now = WeatherMemory(), at(0, 15)
+        self.assertIsNotNone(self.notice(memory, now, {5: 0.75, 10: 0.75}, temperature=20))
+        notice = self.notice(memory, now + 600, {0: 0.75, 5: 0.75, 80: 1.8, 85: 1.8}, raining=True, temperature=20)
+        assert notice is not None
+        self.assertEqual("约 80 分钟后雨要变大 · 东城", notice.title)
+        self.assertIn("短时强降雨", notice.message)
 
     def test_rain_that_began_unannounced_is_mentioned_only_while_it_is_new(self) -> None:
         self.assertIn("正在下雨", self.notice(WeatherMemory(), at(0, 10), {0: 0.3, 5: 0.3}, raining=True).title)

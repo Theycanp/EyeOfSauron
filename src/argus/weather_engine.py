@@ -23,7 +23,7 @@ from .weather_blend import Blend, ForecastMember, blend, daily_extremes, weather
 from .weather_report import daily_notice, snapshot, with_early
 from .weather_rules import (
     Hazard, WeatherMemory, early_notices, evening_notice, find_hazards, nowcast_notice, observe, official_covers, official_notices,
-    today_notices,
+    today_notices, warnings_in_force,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -152,6 +152,9 @@ class WeatherEngine:
             # A new place or schedule: old replies may describe somewhere else.
             self.revision = subscription.revision
             self.latest = _Latest()
+            for _, task in self.in_flight.values():
+                task.cancel()  # it would hold its channel until the next regular poll
+            self.in_flight.clear()
             self.watching_since = self.clock()
             for clock in self.clocks.values():
                 clock.next_at = 0
@@ -166,7 +169,13 @@ class WeatherEngine:
                 if not task.done():
                     continue
                 del self.in_flight[key]
-                value = task.result()
+                try:
+                    value = task.result()
+                except Exception as exc:
+                    # What else arrived in this round, an official warning perhaps, still counts.
+                    LOGGER.error("weather_reply_lost provider=%s kind=%s error=%s", *key, sanitize_error(exc))
+                    self.clocks[key].next_at = self.clock() + RETRY_FIRST
+                    continue
                 if value is not None and revision == subscription.revision:
                     arrived[key] = value
             if arrived:
@@ -339,7 +348,7 @@ class WeatherEngine:
         hazards, days = latest.hazards, latest.blend.days
         official = official_covers(memory, now)
         early = early_notices(hazards, memory, settings, place, zone, now, official) if subscription.alerts_enabled else []
-        daily = daily_notice(subscription, days, hazards, past, current, air, latest.days, now)
+        daily = daily_notice(subscription, days, hazards, past, current, air, latest.days, now, warnings_in_force(memory, now))
         daily_date = None
         if daily is not None and self._daily_is_due(subscription, now):
             daily_date = datetime.fromtimestamp(now, zone).date().isoformat()
@@ -349,12 +358,15 @@ class WeatherEngine:
                 if hazard.date == daily_date:
                     memory.tell(hazard, now, "daily")
         if subscription.alerts_enabled:
-            if evening := evening_notice(hazards, days, memory, settings, place, zone, now):
+            # After a start the first reply may come from one provider alone; wait for the models.
+            settled = latest.members_at > 0 or now - self.watching_since >= 600
+            if settled and (evening := evening_notice(hazards, days, memory, settings, place, zone, now)):
                 notices.append(evening)
             notices += early
             notices += today_notices(
                 hazards, memory, settings, place, zone, now, official, raining=_is_wet(current, now),
-                minute_rain=settings.nowcast_enabled and latest.nowcast is not None and now - latest.nowcast.issued_at < 2400,
+                minute_rain=sum(slot.precipitation for slot in latest.nowcast.slots if slot.at >= now - 300)
+                if settings.nowcast_enabled and latest.nowcast is not None and now - latest.nowcast.issued_at < 2400 else None,
                 minimum_level=1 if self._morning_is_over(subscription, now, daily_date) else 3)
         if page is not None:
             page = snapshot(subscription, latest.blend, hazards, current, air, latest.days,

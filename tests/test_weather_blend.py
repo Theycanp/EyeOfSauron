@@ -100,6 +100,16 @@ class BlendTests(unittest.TestCase):
         self.assertEqual((), blend([], readings(), zone=ZONE, now=at(0, 6)).days)
 
 
+class HoursTests(unittest.TestCase):
+    def test_a_wet_day_without_a_wet_hour_still_has_a_time(self) -> None:
+        drizzle = {at(1, 13) + HOUR * number: 0.12 for number in range(5)}
+        members = [member(name, days=3, rain=drizzle) for name in ("a", "b", "c")]
+        day = next(item for item in blend(members, readings(), zone=ZONE, now=at(0, 9)).days if item.date == "2026-12-29")
+        self.assertEqual(3, day.models)
+        self.assertIsNotNone(day.wet_from)
+        self.assertTrue(at(1, 13) <= (day.wet_from or 0) < (day.wet_until or 0) <= at(1, 18))
+
+
 class SolarTests(unittest.TestCase):
     def test_sun_times_match_published_beijing_times(self) -> None:
         sun = solar_day(MIDNIGHT + 12 * HOUR, 39.904, 116.407)
