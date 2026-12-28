@@ -5,6 +5,15 @@ Semantic Versioning and the Keep a Changelog structure.
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-28
+
+### Fixed
+
+- Two events of one matter that come up in the same round are told once: the second is put to
+  the model again, which then knows the first.
+- While no model answers, news close to something already pushed waits for one instead of
+  going out in other words.
+
 ## [0.38.0] - 2026-12-28
 
 ### Changed
