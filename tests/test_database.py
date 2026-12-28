@@ -290,15 +290,14 @@ class DatabaseTests(unittest.TestCase):
             ))
 
 
-    def test_config_revision_history_and_activation(self) -> None:
+    def test_config_revision_history(self) -> None:
         payload = {"sources": [], "rules": []}
         self.database.record_config_revision(1, payload, "tester", "initial")
         self.database.record_config_revision(2, payload, "tester", "change")
         revisions = self.database.list_config_revisions()
         self.assertEqual([2, 1], [item["revision"] for item in revisions])
         self.assertEqual(1, revisions[0]["active"])
-        self.assertTrue(self.database.activate_config_revision(1, "tester"))
-        self.assertEqual(1, self.database.status()["config_revision"]["revision"])
+        self.assertEqual(2, self.database.status()["config_revision"]["revision"])
 
     def test_prometheus_metrics_include_source_and_incident_counts(self) -> None:
         self._success("bloomberg_markets", observation("baseline", "Ordinary market article"))

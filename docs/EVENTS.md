@@ -188,14 +188,11 @@ event_timeline
 
 ## 事件质量批次（schema 18）
 
-事件页现在提供边界清楚的质量抽样和人工工作台：
+关于单个事件的接口：
 
-- `GET /api/news-events/quality?hours=28` 只读取最多 1000 个窗口事件，报告单出版方比例、多个出版方覆盖、泛化栏目标题和重复标题线索。单一来源比例反映当前覆盖，不等于误聚类率；没有人工标注集时不输出伪精确的准确率。
-- 质量抽样可附带固定人工标签：`correct_merge`（正确合并）、`false_merge`（误合并）、`missed_merge`（漏合并）、`duplicate_support`（重复支持）和 `conflict`（冲突）。系统分别返回样本数、各标签计数以及带明确分子/分母的方向性合并精确率、召回率和冲突率；`duplicate_support` 不进入合并指标分母，样本不足时指标为 `null`。这些指标只描述人工样本，不能外推为全量准确率。
-- 合并结果标签相互排斥，重新标注会替换当前结果并保留修改审计；重复支持与冲突标签可并存。样本窗口以人工审查时间为准，不是某篇文章的发布时间；人工抽样与窗口内最多 1000 个事件的覆盖统计拥有不同分母，不应互相混用。标签只做诊断，不直接训练聚类规则或提高通知等级。
-- 事件详情显示当前规则重放证据：标题相似度、共享实体/数字、时间距离、明确语义身份和原始 `match_score`。当前重放不是历史决策的替代，不能把分数当成概率。
-- `POST /api/news-events/<key>/preference` 是账户范围的已读、关注和忽略；它不会改变信源、即时通知或全局日报。
-- `POST /api/news-events/<key>/digest-choice` 是全局、审计化的 `auto` / `include` / `exclude`；日报 reader 通过 `get_event_digest_choices(keys)` 获取选择。`include` 仍服从时间窗、启用来源、权限、动态数量和硬上限；个人忽略不影响日报。
+- `GET /api/news-events/<key>` 返回一个事件的报道、推送记录、AI 简报和用户的“该推/不该推”判断；已合并事件的旧 key 仍可打开。
+- `POST /api/news-events/<key>/feedback` 保存 `push`、`no_push`，`null` 表示撤回。
+- 人工聚合标签、质量抽样、已读/关注/忽略和日报取舍的接口已删除：上线以来没有一条记录。
 - 合并/拆分必须先 `POST /api/news-events/repair/preview`，再携带证据 revision 和人工原因调用 `/repair/apply`。操作保留 Observation、通知和日报 ID，保存旧日报所引用的 `reports` JSON 快照，创建旧事件到目标事件的 alias，并写入审计。存在 Claim、报告关联 Timeline、冲突日报选择或证据超过安全上限时拒绝。
 - 分页游标包含人工调整高水位；事件归属变动后旧游标要求刷新，避免把旧页面误当作一致快照。
 

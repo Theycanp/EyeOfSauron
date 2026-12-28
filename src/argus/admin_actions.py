@@ -292,7 +292,7 @@ def retry_digest(console: Console, request: Request) -> Reply:
     except KeyError as exc:
         raise not_found("找不到这一期日报。") from exc
     except ValueError as exc:
-        raise HttpError(409, "这一期日报现在不能重做。", "invalid_state", detail=str(exc)) from exc
+        raise HttpError(409, "这一期日报现在不能重做。", "invalid_state") from exc
     return Reply({"job": job})
 
 
@@ -381,7 +381,7 @@ def _lookup(console: Console, work: Any, code: str, message: str) -> Any:
     except PlaceLookupLimited as exc:
         raise HttpError(429, "这一小时查找地点的次数太多，请稍后再试，或者手动填写名称与时区。", "place_lookup_limited") from exc
     except WeatherProviderError as exc:
-        raise HttpError(502, message, code, detail=str(exc)) from exc
+        raise HttpError(502, message, code) from exc
 
 
 @route("GET", "/api/weather/places", "settings:write")

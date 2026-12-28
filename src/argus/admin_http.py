@@ -304,10 +304,10 @@ def file_reply(path: Path) -> Reply:
     )
 
 
-def _spoken(exc: Exception, fallback: str) -> dict[str, str]:
-    """Chinese for the reader; the technical wording goes beside it."""
+def _spoken(exc: Exception, fallback: str) -> str:
+    """Chinese for the reader; other wording is only added to what it means."""
     text = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
-    return {"error": text} if _CHINESE.search(text) else {"error": fallback, "detail": sanitize_error(text)}
+    return text if _CHINESE.search(text) else f"{fallback}（{sanitize_error(text)[:300]}）"
 
 
 def _is_busy(exc: BaseException) -> bool:
@@ -328,15 +328,15 @@ def failure_reply(exc: Exception, *, writing: bool, request_id: str) -> Reply:
     if isinstance(exc, LoginBlockedError):
         return Reply({"error": str(exc), "code": "login_blocked"}, 429, (("Retry-After", str(exc.retry_after)),))
     if isinstance(exc, EventWorkspaceConflict):
-        return Reply({**_spoken(exc, "这个事件刚刚有变化，请刷新后再试。"), "code": "event_revision_conflict"}, 409)
+        return Reply({"error": _spoken(exc, "这个事件刚刚有变化，请刷新后再试。"), "code": "event_revision_conflict"}, 409)
     if isinstance(exc, (RevisionConflictError, AttentionConflict, AiSettingsConflict)):
-        return Reply({**_spoken(exc, "设置已经在别处改过，请刷新后再试。"), "code": "revision_conflict"}, 409)
+        return Reply({"error": "设置已经在别处改过，请刷新后再试。", "code": "revision_conflict"}, 409)
     if isinstance(exc, TimeoutError):
         return Reply({"error": "请求没有传完就超时了。", "code": "request_timeout"}, 408)
     # Validation speaks through these types. When nothing was submitted there
     # is nothing to validate, and they mean a fault on this side.
     if isinstance(exc, (AdminError, AuthError)) or writing and isinstance(exc, (KeyError, ValueError, TypeError, OverflowError)):
-        return Reply({**_spoken(exc, "内容没有通过检查，没有保存。"), "code": "invalid_request"}, 400)
+        return Reply({"error": _spoken(exc, "内容没有通过检查，没有保存。"), "code": "invalid_request"}, 400)
     place = next((f"{Path(frame.filename).name}:{frame.lineno}" for frame in reversed(traceback.extract_tb(exc.__traceback__))
                   if "argus" in frame.filename), "?")
     LOGGER.error("admin_request_failed request_id=%s error_type=%s at=%s error=%s",

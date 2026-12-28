@@ -53,15 +53,8 @@ usage and configuration availability, never credentials; mutations require
 `settings:write`, origin and CSRF checks. Disabled, unconfigured and exhausted-budget
 states are not upstream outages.
 
-The event workspace provides version-scoped fact diagnostics, bounded active-
-version retry/backfill and audited human quality labels. Historical versions are
-read-only because the worker runs the active extractor only. See `EVENT_FACTS.md`
-for the denominator and manual correction preview/apply contract. Content parser
-repair is available through the authenticated API documented in `CONTENT.md`;
-it does not revive blocked or dead upstream URLs. Manual fact correction requires
-primary proof, explicit reading confirmation and a revision-bound preview. It
-is not automatic semantic correction. These two repair operations currently use
-the API rather than a dedicated browser editor.
+Fact diagnostics, fact correction, parser repair, quality labels and prompt
+editing no longer have an HTTP endpoint; the recorded data shows no use of them.
 
 Install the unit from `deploy/argus-admin.service`, then check that `[admin]` is
 enabled in `/etc/argus/config.toml`. Keep the application listener on loopback:
@@ -72,9 +65,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now argus-admin
 ```
 
-Create or reset the initial administrator from a local root shell. The helper
-reads the password interactively or from a protected file; never place it in
-the command line:
+Create the initial administrator, or get back in after losing access, from a
+local root shell. The helper reads the password interactively or from a protected
+file; never place it in the command line. A reset also re-enables the account and
+restores the admin role. The helper refuses a path without a database; add
+`--create-database` only on a new installation whose service never started:
 
 ```bash
 sudo -u argus env PYTHONPATH=/opt/eyeofsauron/current/src \
@@ -83,7 +78,10 @@ sudo -u argus env PYTHONPATH=/opt/eyeofsauron/current/src \
 
 Install `deploy/nginx/eos-rate-limits.conf` under `/etc/nginx/conf.d/` and the
 dedicated `deploy/nginx/eos.juggler.cc.conf` virtual host under
-`/etc/nginx/sites-available/`, enable it, test Nginx, then reload. The public
+`/etc/nginx/sites-available/`, enable it, test Nginx, then reload. Install both
+together: the site uses the zones and the caller key of the limits file. The site
+compresses text (a first visit falls from about 1.1 MB to 0.27 MB) and keeps the
+one-time keys of reminder buttons out of the access log. The public
 origin is `https://eos.juggler.cc:10008`; it reuses the existing TLS port through
 SNI while ntfy retains its own hostname. No firewall rule is added, and
 `127.0.0.1:18080` remains unreachable from the network.
@@ -103,12 +101,22 @@ disabling a user, resetting a password, or
 using “force logout” revokes applicable sessions immediately. `admin` can manage
 users and every setting, `operator` can manage sources, reminders, events, source
 quality, and queue operations, and `viewer` is read-only. The final enabled
-administrator cannot be disabled or demoted.
+administrator cannot be disabled or demoted. The user page lists logins and failed
+attempts with address and browser.
+
+Every route is registered in `admin_pages.py` (reading) or `admin_actions.py`
+(changing) with its permission beside it; a path without a route has no access.
+The process answers with eight threads that take turns on one database
+connection and release it during place lookups and password checks. A busy
+database is answered with 503 and `Retry-After`, any unexpected failure with 500
+and the request number that is also in the log.
 
 The API supports `GET /api/config`, `POST /api/source-bundles` (a source plus its
 notification rule in one revision), the individual `POST /api/sources` and
-`POST /api/rules` compatibility routes, and DELETE on the corresponding ID
-paths. POST bodies are validated against the same configuration parser as the
+`POST /api/rules`, and DELETE on source bundles and rules. Deleting a source takes
+it out of rules that watch others too and deletes only rules left without a
+source. Every change of the configuration must name the revision it was made on
+in `If-Match`. POST bodies are validated against the same configuration parser as the
 service. SQLite stores the authoritative immutable revision; the old JSON file
 is a one-time migration input, not a live export. Argus notices a desired
 revision change, exits with status 75, and systemd starts a fresh process that
@@ -116,8 +124,9 @@ loads it. The UI may briefly show “waiting for Argus” until the new process
 reports the revision as applied. The listener stays loopback-only. Cookie-backed
 state changes require both a session-bound CSRF token and an exact same-origin
 request. Login attempts are limited at both the reverse proxy and application;
-the application tracks account/address and address-wide failures without storing
-raw addresses. The legacy bearer credential works only on a direct loopback
+the application tracks account/address and address-wide failures, counting an IPv6
+/64 as one address. Five failures lock for five minutes, every further one twice
+as long up to an hour, until a day without failures. The legacy bearer credential works only on a direct loopback
 request and the public reverse proxy removes incoming Authorization headers.
 
 Security review (2026-09-21, source review and regression tests): these controls
@@ -134,9 +143,13 @@ and must not be claimed as deployed controls. Any future password-cost upgrade
 should use a conditional hash update after successful verification, preserving
 concurrent password resets and existing valid sessions.
 
-The same API also provides `POST /api/validate`, `POST /api/test-source`,
+The same API also provides `POST /api/test-source`,
 `GET /api/revisions`, `POST /api/revisions/<id>/rollback`,
 `POST /api/sources/<id>/enable|disable`, `GET /api/incidents`, and `/metrics`.
+`GET /api/status` is the small answer a page may poll: engine state, revision and
+the problems the owner should act on. `GET /api/today`, `GET /api/messages`,
+`GET /api/alerts/<id>`, `GET /api/news-events/<key>` and
+`GET /api/source-report?days=30` feed the pages of the same names.
 Every accepted change receives a revision and audit record; rollback creates a
 new revision rather than mutating history.
 
@@ -157,10 +170,10 @@ with the unified daily event pool. The read-only pool uses
 more rows remain. Operators must not query or edit the event tables directly.
 Capacity limits, diagnostics, and acceptance tests are maintained in `EVENTS.md`.
 
-Analysis policy uses `POST /api/analysis`; Prompt versions use
-`GET/POST /api/prompts`. Daily publication policy uses
-`POST /api/digest-config`. The authenticated read surface is
-`GET /api/digests` and `GET /api/digests/<digest-key>`; browser routes under
+Analysis policy uses `POST /api/analysis`, daily publication policy
+`POST /api/digest-config`. Both need `enabled` and keep every field that is not
+sent. The authenticated read surface is
+`GET /api/digests?before=<date>` and `GET /api/digests/<digest-key>`; browser routes under
 `/digests` support direct refresh. Configure `[digest].public_base_url` as the
 externally reachable HTTPS origin before enabling notifications.
 
@@ -250,7 +263,7 @@ The reminders panel writes directly to SQLite and does not require a service
 restart. It supports a specific future date/time, a relative countdown, and a
 daily time in an IANA timezone such as `Asia/Shanghai`. Reminder messages publish
 to the configured reminder destination (normally `eos-reminders`). API routes are `GET/POST
-/api/reminders`, `GET/DELETE /api/reminders/<id>`, and `POST
+/api/reminders`, `DELETE /api/reminders/<id>`, and `POST
 /api/reminders/<id>/enable|disable`. One-time reminders missed while the host is
 offline are sent after recovery; daily downtime is coalesced to one missed
 notification rather than replaying every elapsed day.
@@ -267,7 +280,10 @@ stored reminders. Click **已收到** on the linked page to stop repeats
 for that occurrence; for daily reminders, tomorrow's occurrence remains
 independent. The read endpoint is `GET /api/reminders/occurrences/<id>` and the
 CSRF-protected write endpoint is `POST
-/api/reminders/occurrences/<id>/acknowledge`. Editing or disabling the parent
+/api/reminders/occurrences/<id>/acknowledge`. The buttons in the notification
+itself use `POST /api/reminders/ack/<key>` and `/api/reminders/snooze/<key>?minutes=N`:
+they need no sign-in because the key belongs to one occurrence and opens nothing
+else, and every key that does not work gets the same answer. Editing or disabling the parent
 reminder ends outstanding repeat schedules; an in-flight notification cannot
 be recalled. Deleting a reminder also stops future sends, while delivered
 occurrence details remain accessible from earlier ntfy links until normal
@@ -289,7 +305,10 @@ For a stock source, use `kind = "market"` and put symbols and thresholds in
 `volume_multiplier`, and `cooldown_seconds`. Keep provider secrets in a root
 owned environment file and reference only its variable names. X sources must
 use the platform numeric `user_id`; YouTube sources use `channel_id`; IMAP
-sources use `username_env` and `password_env`.
+sources use `username_env` and `password_env`. The names must start with `X_` or
+`TWITTER_`, `ALPACA_` or `APCA_`, and `IMAP_` or `MAIL_` respectively, and X and
+Alpaca requests go only to their own API hosts: a source cannot send the
+credentials of another service, or its own, anywhere else.
 
 Host checks can be enabled with `kind = "host"` and a `settings` table containing
 `paths`, `units`, `disk_used_percent`, `inode_used_percent`,

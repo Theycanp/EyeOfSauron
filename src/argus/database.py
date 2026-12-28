@@ -3154,24 +3154,6 @@ class Database(OutboxStore, IngestStore):
             )
         return revision_id
 
-    def activate_config_revision(self, revision: int, actor: str = "admin", reason: str = "rollback") -> bool:
-        now = int(time.time())
-        with self.connection:
-            row = self.connection.execute(
-                "SELECT id FROM config_revisions WHERE revision = ?", (int(revision),)
-            ).fetchone()
-            if row is None:
-                return False
-            self.connection.execute("UPDATE config_revisions SET active = 0")
-            self.connection.execute(
-                "UPDATE config_revisions SET active = 1 WHERE revision = ?", (int(revision),)
-            )
-            self.connection.execute(
-                "INSERT INTO config_audit(revision_id, action, actor, details_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                (int(row["id"]), "rollback", actor[:128], json.dumps({"reason": reason[:512]}), now),
-            )
-        return True
-
     def list_config_revisions(self, limit: int = 50) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 200))
         return [dict(row) for row in self.connection.execute(

@@ -191,8 +191,7 @@ class ErrorTests(ConsoleTestCase):
             status, payload, _ = self.call("/api/reminders", data)
             self.assertEqual((400, "invalid_request"), (status, payload["code"]))
         status, payload, _ = self.call("/api/reminders", {"title": 5})
-        self.assertRegex(payload["error"], "[\u4e00-\u9fff]")
-        self.assertIn("title", payload["detail"])
+        self.assertRegex(payload["error"], "^内容没有通过检查，没有保存。（.*title.*）$")
         with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) as raw:
             raw.sendall(b"POST /api/reminders HTTP/1.0\r\nContent-Length: 999999999\r\n\r\n")
             self.assertIn(b" 400 ", raw.recv(200))

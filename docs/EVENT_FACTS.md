@@ -55,9 +55,8 @@ Claim 为 5 条；这是历史回填和有限词表的状态，不是通用事�
 
 `SQLiteEventCorrections` 是独立持久化适配器。业务端口先调用
 `preview_event_fact_correction`，再以证据 revision 调用
-`apply_event_fact_correction`。管理 API 为
-`POST /api/event-facts/correction/preview` 和 `/apply`；需要事实管理的写权限、
-登录 Cookie 和 CSRF 验证。请求选择事件、旧/新 Claim key 和支持新 Claim 的
+`apply_event_fact_correction`。后台不再提供对应的 HTTP 接口（从未有人使用）。
+请求选择事件、旧/新 Claim key 和支持新 Claim 的
 一手 Report ID；apply 还必须带预览 revision 和明确人工原因。
 apply 的 `confirmed_primary_correction` 必须是 JSON 布尔值 `true`，明确表示
 操作者已经阅读一手原文并确认是更正；缺失、false、数字或字符串都拒绝。

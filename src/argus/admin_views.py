@@ -243,7 +243,7 @@ def _digest_problem(queries: ConsoleQueries, managed: Mapping[str, Any], now: in
     due = (local - timedelta(hours=hour + 1, minutes=minute)).date().isoformat()
     latest, total = queries.digests(limit=1)
     if total and latest[0]["date"] < due:
-        return _problem("digest", f"{int(due[5:7])} 月 {int(due[8:])} 日的日报没有做出来，正常应该在 {hour:02d}:{minute:02d} 发出。", "/digests")
+        return _problem("digest", f"{int(due[5:7])} 月 {int(due[8:])} 日的日报没有做出来，正常应该在 {hour:02d}:{minute:02d} 发出。", "/#/digest-runs")
     days = queries.digest_failure_days()
     return _problem("digest", f"日报已经连续 {days} 天没有 AI 总结，只有新闻列表。", "/#/ai") if days >= 2 else None
 
@@ -260,10 +260,10 @@ def problems(database: Any, queries: ConsoleQueries, managed: Mapping[str, Any],
         found.append(_problem("engine", f"后台程序{since}，新闻、天气和提醒都收不到。", "/#/settings"))
     delivery = queries.delivery(lost_since=now - LOST_WINDOW, stuck_before=now - 1800)
     if delivery["lost"]:
-        found.append(_problem("delivery", f"最近两天有 {delivery['lost']} 条消息没能送到手机。", "/#/messages"))
+        found.append(_problem("delivery", f"最近两天有 {delivery['lost']} 条消息没能送到手机。", "/#/notifications"))
     if delivery["stuck"]:
-        found.append(_problem("delivery", f"有 {delivery['stuck']} 条消息一直发不出去，最早的一条已经等了 {lasting(now - delivery['stuck_since'])}。", "/#/messages"))
-    found += [_problem("host", f"这台服务器有异常：{text}", "/#/messages") for text in queries.open_host_problems()]
+        found.append(_problem("delivery", f"有 {delivery['stuck']} 条消息一直发不出去，最早的一条已经等了 {lasting(now - delivery['stuck_since'])}。", "/#/notifications"))
+    found += [_problem("host", f"这台服务器有异常：{text}", "/events") for text in queries.open_host_problems()]
     if not running:
         return found  # everything below only repeats that nothing is running
     if (missing := _digest_problem(queries, managed, now)) is not None:

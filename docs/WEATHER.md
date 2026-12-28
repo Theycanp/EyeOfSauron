@@ -136,9 +136,10 @@ with an airport; run it before changing a threshold.
   evening time, minute rain, quiet hours, temperature drop. Both need
   `settings:write`, same origin, CSRF token and the current revision, and are audited.
 - `GET /api/weather/providers`, `POST /api/weather/providers/{provider}/{kind}`.
-- `GET /api/weather/places`, `/place-timezone`, `/place-resolution`: operator-initiated
+- `GET /api/weather/places`, `/place-resolution` (`settings:write`): user-initiated
   search and naming. QWeather GeoAPI names the district; its city-centre coordinates
-  never replace the pin. 60 uncached lookups an hour, cached for 24 hours. Without
+  never replace the pin. Both share 60 uncached lookups an hour, answer within five
+  seconds per provider and are cached for 24 hours. Without
   QWeather the user names the place.
 
 Moving the place deletes readings, forecasts on record and message history, because

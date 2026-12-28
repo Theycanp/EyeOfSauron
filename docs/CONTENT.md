@@ -102,12 +102,10 @@ The notification-detail frontend tests verify blocked/deferred explanations
 alongside readable saved excerpts.
 
 Existing historical dead tasks are not automatically requeued after an extractor
-upgrade. In 0.27.0 the authenticated `GET /api/content-jobs?source_id=...`
-returns up to 100 recent task identifiers/statuses. `POST /api/content-jobs/retry`
-accepts 1..50 distinct `ids` and a nonempty `reason`. Only terminal
-`empty_content`/`invalid_pdf` jobs are eligible; missing, live, completed,
-access-denied, unsupported and 404/410 jobs reject the entire batch without
-partial changes. `operations:write`, origin/CSRF and an audit record are required.
+upgrade. `retry_content_parser_jobs` accepts 1..50 distinct `ids` and a nonempty
+`reason`. Only terminal `empty_content`/`invalid_pdf` jobs are eligible; missing, live,
+completed, access-denied, unsupported and 404/410 jobs reject the entire batch without
+partial changes, and an audit record is written. It has no HTTP endpoint any more.
 The existing queue, URL allowlist, rights policy and bounded worker remain in
 use; no second queue or automatic historical recrawl is introduced.
 Host pauses use recent task records and their normal retention;
